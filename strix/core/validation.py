@@ -82,6 +82,32 @@ def make_validator_spawner(
             is_whitebox=is_whitebox,
         )
 
+    count = verification.validator_count
+
+    async def _spawn_one(report_id: str, report: dict[str, Any], suffix: str) -> dict[str, Any]:
+        result = await spawn_child_agent(
+            coordinator=coordinator,
+            factory=_factory,
+            agents_db_path=agents_db_path,
+            sessions_to_close=sessions_to_close,
+            run_config=validator_run_config,
+            max_turns=verification.validator_max_turns,
+            interactive=interactive,
+            parent_ctx={
+                **root_context(),
+                VALIDATION_REPORT_KEY: report_id,
+                MODEL_NAME_KEY: model,
+            },
+            name=f"Validator {report_id}{suffix}",
+            task=validator_task(report),
+            skills=[],
+            parent_history=[],
+            event_sink=event_sink,
+            hooks=hooks,
+            role="validator",
+        )
+        return result  # noqa: RET504
+
     async def spawn_validator(report_id: str) -> str | None:
         state = get_global_report_state()
         report = next(
@@ -97,40 +123,51 @@ def make_validator_spawner(
             )
             return "independent validation skipped: the scan budget reserve was reached"
 
-        state.set_system_fields(report_id, {"validation": {"verdict": "pending"}})
-        result = await spawn_child_agent(
-            coordinator=coordinator,
-            factory=_factory,
-            agents_db_path=agents_db_path,
-            sessions_to_close=sessions_to_close,
-            run_config=validator_run_config,
-            max_turns=verification.validator_max_turns,
-            interactive=interactive,
-            parent_ctx={
-                **root_context(),
-                VALIDATION_REPORT_KEY: report_id,
-                MODEL_NAME_KEY: model,
-            },
-            name=f"Validator {report_id}",
-            task=validator_task(report),
-            skills=[],
-            parent_history=[],
-            event_sink=event_sink,
-            hooks=hooks,
-            role="validator",
-        )
-        agent_id = result.get("agent_id")
-        current = report.get("validation") or {}
-        if current.get("verdict") == "pending":  # it may already have recorded one
-            state.set_system_fields(
-                report_id, {"validation": {**current, "validator_agent_id": agent_id}}
+        if count == 1:
+            # Single-validator: backwards-compatible flat dict
+            state.set_system_fields(report_id, {"validation": {"verdict": "pending"}})
+            result = await _spawn_one(report_id, report, "")
+            agent_id = result.get("agent_id")
+            current = report.get("validation") or {}
+            if current.get("verdict") == "pending":
+                state.set_system_fields(
+                    report_id, {"validation": {**current, "validator_agent_id": agent_id}}
+                )
+            return (
+                f"independent validator {agent_id} started; it re-checks this finding without "
+                "your reasoning and records its verdict on the report"
             )
+
+        # Panel mode: spawn N validators
+        pending_slots = [{"verdict": "pending", "validator_agent_id": None} for _ in range(count)]
+        state.set_system_fields(
+            report_id,
+            {"validation": {"validators": pending_slots, "expected_count": count}},
+        )
+        agent_ids = []
+        for i in range(count):
+            result = await _spawn_one(report_id, report, f" #{i + 1}")
+            aid = result.get("agent_id")
+            agent_ids.append(aid)
+            pending_slots[i]["validator_agent_id"] = aid
+        state.set_system_fields(
+            report_id,
+            {"validation": {"validators": pending_slots, "expected_count": count}},
+        )
         return (
-            f"independent validator {agent_id} started; it re-checks this finding without "
-            "your reasoning and records its verdict on the report"
+            f"{count} independent validators ({', '.join(str(a) for a in agent_ids)}) started; "
+            "their majority verdict is recorded when all finish"
         )
 
     return spawn_validator
+
+
+def _is_pending(validation: dict[str, Any]) -> bool:
+    """True when at least one validator has not recorded."""
+    validators = validation.get("validators")
+    if isinstance(validators, list):
+        return any(v.get("verdict") == "pending" for v in validators)
+    return validation.get("verdict") == "pending"
 
 
 def pending_validation_ids() -> list[str]:
@@ -139,5 +176,5 @@ def pending_validation_ids() -> list[str]:
     return [
         str(r["id"])
         for r in (state.vulnerability_reports if state else [])
-        if (r.get("validation") or {}).get("verdict") == "pending"
+        if _is_pending(r.get("validation") or {})
     ]

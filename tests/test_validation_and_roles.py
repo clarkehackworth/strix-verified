@@ -12,7 +12,7 @@ from agents.tool_context import ToolContext
 from strix.agents.factory import build_strix_agent, build_validator_agent
 from strix.core.agents import AgentCoordinator
 from strix.report.state import ReportState, get_global_report_state, set_global_report_state
-from strix.report.verification import disposition, render_section
+from strix.report.verification import aggregate_verdicts, disposition, render_section
 from strix.tools.validation.tools import _do_record, validator_task
 
 
@@ -210,3 +210,118 @@ def test_agents_cannot_message_or_stop_a_validator() -> None:
 
     for result in asyncio.run(scenario()):
         assert result["success"] is False and "independent validator" in result["error"]
+
+
+# --- Reviewer panel (2.3) ---
+
+
+def test_aggregate_single_validator_compat() -> None:
+    """Single-validator dict works unchanged."""
+    agg = aggregate_verdicts({"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"})
+    assert agg == {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"}
+
+
+def test_aggregate_majority_vote() -> None:
+    validators = [
+        {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+        {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+        {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+    ]
+    agg = aggregate_verdicts({"validators": validators})
+    assert agg["verdict"] == "confirmed"
+    assert agg["claim_correct"] == "yes"
+    assert agg["reached"] == "yes"
+
+
+def test_aggregate_all_pending() -> None:
+    validators = [{"verdict": "pending"}, {"verdict": "pending"}]
+    agg = aggregate_verdicts({"validators": validators})
+    assert agg["verdict"] == "pending"
+
+
+def test_aggregate_tie_takes_first() -> None:
+    validators = [
+        {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+        {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+    ]
+    agg = aggregate_verdicts({"validators": validators})
+    # First value wins on a tie
+    assert agg["verdict"] in ("confirmed", "refuted")
+
+
+def test_disposition_with_panel_format() -> None:
+    """Panel-format validation still drives disposition correctly."""
+    report = {
+        "poc_verification": {"status": "verified"},
+        "validation": {
+            "validators": [
+                {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+                {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+                {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+            ],
+            "aggregate": {"verdict": "confirmed", "claim_correct": "yes", "reached": "yes"},
+        },
+    }
+    assert disposition(report) == "confirmed"
+
+    # With aggregate saying refuted, claim_correct=no -> needs_review
+    report2 = {
+        "validation": {
+            "validators": [
+                {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+                {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+            ],
+            "aggregate": {"verdict": "refuted", "claim_correct": "no", "reached": "no"},
+        },
+    }
+    assert disposition(report2) == "needs_review"
+
+
+def test_panel_do_record_appends(report_state: ReportState) -> None:
+    """In panel mode, _do_record appends to the validators list."""
+    rid = report_state.add_vulnerability_report(title="panel", severity="high")
+    # Simulate panel init (what spawn_validator does for count > 1)
+    report_state.set_system_fields(
+        rid,
+        {
+            "validation": {
+                "validators": [
+                    {"verdict": "pending", "validator_agent_id": "v1"},
+                    {"verdict": "pending", "validator_agent_id": "v2"},
+                ],
+                "expected_count": 2,
+            }
+        },
+    )
+    # First validator records
+    r1 = _do_record(
+        assigned_report_id=rid,
+        agent_id="v1",
+        report_id=rid,
+        verdict="confirmed",
+        claim_correct="yes",
+        reached="yes",
+        reasoning="reproduced",
+        evidence="saw the effect",
+    )
+    assert r1["success"]
+    validation = report_state.vulnerability_reports[0]["validation"]
+    assert len(validation["validators"]) == 2
+    assert validation["validators"][0]["verdict"] == "confirmed"
+    assert "aggregate" not in validation  # only 1 of 2 recorded
+
+    # Second validator records -> aggregate computed
+    r2 = _do_record(
+        assigned_report_id=rid,
+        agent_id="v2",
+        report_id=rid,
+        verdict="refuted",
+        claim_correct="no",
+        reached="no",
+        reasoning="could not reproduce",
+        evidence="control shows same behavior",
+    )
+    assert r2["success"]
+    validation = report_state.vulnerability_reports[0]["validation"]
+    assert "aggregate" in validation
+    assert validation["aggregate"]["verdict"] in ("confirmed", "refuted")

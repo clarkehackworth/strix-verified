@@ -56,6 +56,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from strix.report.proof import proof_fidelity
 from strix.report.verification import disposition
 
 
@@ -578,10 +579,16 @@ def _result_properties(
             poc["script_available"] = True
         strix["poc"] = poc
 
+    if report.get("axes"):
+        strix["axes"] = report["axes"]
+    if report.get("priority_score") is not None:
+        strix["priority_score"] = report["priority_score"]
+
     poc_status = (report.get("poc_verification") or {}).get("status")
     verdict = (report.get("validation") or {}).get("verdict")
     strix["verification"] = {
         "disposition": disposition(report),
+        "proof_fidelity": proof_fidelity(report),
         **({"poc_status": poc_status} if poc_status else {}),
         **({"validator_verdict": verdict} if verdict else {}),
         **({"reachability": report["reachability"]} if report.get("reachability") else {}),

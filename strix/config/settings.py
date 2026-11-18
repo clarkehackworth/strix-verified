@@ -174,6 +174,8 @@ class VerificationSettings(BaseSettings):
     validate_reports: bool = Field(default=True, alias="STRIX_VALIDATE_REPORTS")
     validator_model: str | None = Field(default=None, alias="STRIX_VALIDATOR_MODEL")
     validator_max_turns: int = Field(default=80, ge=5, alias="STRIX_VALIDATOR_MAX_TURNS")
+    # How many independent validators judge each finding (majority vote).
+    validator_count: int = Field(default=1, ge=1, le=5, alias="STRIX_VALIDATOR_COUNT")
     # Hard cap on concurrently running worker sub-agents (validators excluded:
     # they are bounded by the number of reports). 0 disables the cap.
     max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")

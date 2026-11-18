@@ -223,8 +223,7 @@ def test_sarif_carries_verification() -> None:
             "validation": {"verdict": "confirmed"},
         }
     )
-    assert props["strix"]["verification"] == {
-        "disposition": "confirmed",
-        "poc_status": "verified",
-        "validator_verdict": "confirmed",
-    }
+    v = props["strix"]["verification"]
+    assert v["disposition"] == "confirmed"
+    assert v["poc_status"] == "verified"
+    assert v["validator_verdict"] == "confirmed"

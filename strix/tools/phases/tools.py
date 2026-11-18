@@ -11,6 +11,13 @@ from strix.core import phases
 from strix.core.agents import ACTIVE_STATUSES, coordinator_from_context
 
 
+def _validation_pending(validation: dict[str, Any]) -> bool:
+    validators = validation.get("validators")
+    if isinstance(validators, list):
+        return any(v.get("verdict") == "pending" for v in validators)
+    return validation.get("verdict") == "pending"
+
+
 async def gather_facts(inner: dict[str, Any]) -> tuple[dict[str, Any], float]:
     """Recorded facts the phase checks read, plus the scan's spend so far."""
     from strix.report.state import get_global_report_state
@@ -43,7 +50,7 @@ async def gather_facts(inner: dict[str, Any]) -> tuple[dict[str, Any], float]:
         "active_validators": validators,
         "open_static": len(open_candidate_ids()),
         "pending_validations": sum(
-            1 for r in reports if (r.get("validation") or {}).get("verdict") == "pending"
+            1 for r in reports if _validation_pending(r.get("validation") or {})
         ),
         "budget_ended": budget_ended,
     }

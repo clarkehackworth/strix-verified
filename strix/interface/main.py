@@ -68,6 +68,7 @@ Additional commands:
   strix verify [RUN]       Check a run's artifacts for consistency (no model calls)
   strix trace [RUN] ID     Show the model exchanges behind one finding
   strix reprove [RUN]      Re-run a run's stored PoCs in a fresh sandbox
+  strix disposition ...    Manage human dispositions on persistent findings
 """
 
 
@@ -482,6 +483,11 @@ def main() -> None:
         from strix.interface import run_tools
 
         sys.exit(getattr(run_tools, f"run_{sys.argv[1]}")(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "disposition":
+        from strix.interface.disposition_cli import run_disposition
+
+        sys.exit(run_disposition(sys.argv[2:]))
 
     start_import_warmup()
 

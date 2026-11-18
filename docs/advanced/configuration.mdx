@@ -166,6 +166,11 @@ in `run.json` (`verification_summary`).
   Turn limit for each validator agent.
 </ParamField>
 
+<ParamField path="STRIX_VALIDATOR_COUNT" type="integer" default="1">
+  How many independent validators judge each finding (1–5). With more than
+  one, verdicts are aggregated by majority vote and stored as a panel.
+</ParamField>
+
 <ParamField path="STRIX_MAX_ACTIVE_AGENTS" type="integer" default="16">
   Hard cap on concurrently running sub-agents (validators excluded). `0`
   disables the cap.

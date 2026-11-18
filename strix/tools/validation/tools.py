@@ -99,14 +99,23 @@ def validator_task(report: dict[str, Any]) -> str:
             for k in ("status", "reason", "exit_code", "evidence_line", "control", "output_tail")
             if verdict.get(k) is not None
         }
-    return (
+    text = (
         f"Validate finding {report.get('id')}. The claim and proof of concept follow as "
         "JSON. `system_poc_run` is the system's own execution of the PoC at filing time.\n\n"
         + json.dumps(claim, indent=2, ensure_ascii=False, default=str)
     )
+    try:
+        from strix.report.history import history_note_for_validator
+
+        note = history_note_for_validator(report)
+        if note:
+            text += f"\n\n{note}"
+    except Exception:
+        pass  # ponytail: best-effort
+    return text
 
 
-def _do_record(
+def _do_record(  # noqa: PLR0912
     *,
     assigned_report_id: str | None,
     agent_id: str | None,
@@ -152,7 +161,36 @@ def _do_record(
         "validator_agent_id": agent_id,
         "recorded_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
     }
-    if state is None or not state.set_system_fields(report_id, {"validation": record}):
+    if state is None:
+        return {"success": False, "error": f"Report {report_id} not found"}
+    report = next((r for r in state.vulnerability_reports if r.get("id") == report_id), None)
+    if report is None:
+        return {"success": False, "error": f"Report {report_id} not found"}
+    existing = report.get("validation") or {}
+    # Panel mode: validation has a "validators" list
+    if isinstance(existing.get("validators"), list):
+        validators = existing["validators"]
+        # Replace the pending slot for this agent
+        replaced = False
+        for i, v in enumerate(validators):
+            if v.get("validator_agent_id") == agent_id:
+                validators[i] = record
+                replaced = True
+                break
+        if not replaced:
+            validators.append(record)
+        # Compute aggregate when all have recorded
+        expected = existing.get("expected_count", len(validators))
+        recorded = [v for v in validators if v.get("verdict") and v["verdict"] != "pending"]
+        update: dict[str, Any] = {"validators": validators, "expected_count": expected}
+        if len(recorded) >= expected:
+            from strix.report.verification import aggregate_verdicts
+
+            update["aggregate"] = aggregate_verdicts({"validators": validators})
+        if not state.set_system_fields(report_id, {"validation": update}):
+            return {"success": False, "error": f"Report {report_id} not found"}
+    elif not state.set_system_fields(report_id, {"validation": record}):
+        # Single-validator mode (backwards compat)
         return {"success": False, "error": f"Report {report_id} not found"}
     logger.info("Validation verdict for %s: %s", report_id, verdict)
     return {"success": True, "report_id": report_id, "verdict": verdict}

@@ -25,12 +25,61 @@ DISPOSITIONS: dict[str, str] = {
 VERIFIED_DISPOSITIONS = frozenset({"confirmed", "validated", "poc_verified"})
 
 
+def _majority(values: list[str]) -> str:
+    """Most common value, or the first value when tied."""
+    if not values:
+        return "inconclusive"
+    counts: dict[str, int] = {}
+    for v in values:
+        counts[v] = counts.get(v, 0) + 1
+    return max(counts, key=lambda k: counts[k])
+
+
+def aggregate_verdicts(validation: dict[str, Any] | None) -> dict[str, str | None]:
+    """Return ``(verdict, claim_correct, reached)`` from a validation record.
+
+    Handles both the single-validator dict (verdict/claim_correct/reached at
+    top level) and the panel format (``validators`` list + ``aggregate``).
+    When an ``aggregate`` is already computed, trust it; otherwise compute
+    from the validators list.
+    """
+    if not isinstance(validation, dict):
+        return {"verdict": None, "claim_correct": None, "reached": None}
+    # Panel format
+    validators = validation.get("validators")
+    if isinstance(validators, list):
+        agg = validation.get("aggregate")
+        if isinstance(agg, dict) and agg.get("verdict"):
+            return {
+                "verdict": agg.get("verdict"),
+                "claim_correct": agg.get("claim_correct"),
+                "reached": agg.get("reached"),
+            }
+        recorded = [v for v in validators if v.get("verdict") and v["verdict"] != "pending"]
+        if not recorded:
+            return {"verdict": "pending", "claim_correct": None, "reached": None}
+        return {
+            "verdict": _majority([v["verdict"] for v in recorded]),
+            "claim_correct": _majority(
+                [v["claim_correct"] for v in recorded if v.get("claim_correct")]
+            ),
+            "reached": _majority([v["reached"] for v in recorded if v.get("reached")]),
+        }
+    # Single-validator (backwards compat)
+    return {
+        "verdict": validation.get("verdict"),
+        "claim_correct": validation.get("claim_correct"),
+        "reached": validation.get("reached"),
+    }
+
+
 def disposition(report: dict[str, Any]) -> str:
     if report.get("finding_class") == "dependency_cve":
         return "dependency"
     poc = (report.get("poc_verification") or {}).get("status")
-    verdict = (report.get("validation") or {}).get("verdict")
-    claim = (report.get("validation") or {}).get("claim_correct")
+    agg = aggregate_verdicts(report.get("validation") or {})
+    verdict = agg["verdict"]
+    claim = agg["claim_correct"]
     if verdict == "refuted" and claim != "yes":
         return "needs_review"  # never deleted by a machine verdict alone
     if report.get("reachability") == "not_demonstrated" or (
@@ -82,6 +131,7 @@ def render_section(reports: list[dict[str, Any]], static: dict[str, Any] | None 
             continue
         lines += [f"## {meaning} ({len(rows)})", ""]
         lines += ["| ID | Title | Severity | PoC run | Validator |", "|---|---|---|---|---|"]
+        rows.sort(key=lambda r: float(r.get("priority_score") or 0), reverse=True)
         lines += [_row(r) for r in rows]
         if band == "dormant":
             lines.append("")
@@ -90,6 +140,20 @@ def render_section(reports: list[dict[str, Any]], static: dict[str, Any] | None 
                 for r in rows
             ]
         lines.append("")
+    # Proof fidelity summary
+    if reports:
+        from strix.report.proof import FIDELITY_DESCRIPTIONS, fidelity_summary
+
+        counts = fidelity_summary(reports)
+        if counts:
+            lines += ["## Proof Fidelity", ""]
+            lines += ["| Level | Count | Meaning |", "|---|---|---|"]
+            for level, desc in FIDELITY_DESCRIPTIONS.items():
+                n = counts.get(level, 0)
+                if n:
+                    lines.append(f"| {level} | {n} | {desc} |")
+            lines.append("")
+
     if not reports:
         lines += ["No findings were filed.", ""]
     if static:

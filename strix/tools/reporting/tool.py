@@ -247,7 +247,7 @@ async def _verify_http_exchange_ids(
 
     try:
         existing_ids = await existing_request_ids(ctx, request_ids)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "Could not verify HTTP exchange IDs against the current Caido project",
             exc_info=True,
@@ -1021,16 +1021,40 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
             cvss_score,
             title,
         )
-        return {
+        result: dict[str, Any] = {
             "success": True,
             "message": f"Vulnerability report '{title}' created successfully",
             "report_id": report_id,
             "severity": severity,
             "cvss_score": cvss_score,
-            **(
-                {"poc_verification": _verdict_summary(poc_verification)} if poc_verification else {}
-            ),
         }
+        if poc_verification:
+            result["poc_verification"] = _verdict_summary(poc_verification)
+            try:
+                from strix.report.proof import proof_fidelity
+
+                report_obj_for_fidelity = next(
+                    (r for r in report_state.vulnerability_reports if r.get("id") == report_id),
+                    None,
+                )
+                if report_obj_for_fidelity:
+                    result["proof_fidelity"] = proof_fidelity(report_obj_for_fidelity)
+            except Exception:
+                pass  # ponytail: best-effort
+        try:
+            from strix.report.history import history_context_for_report
+
+            report_obj = next(
+                (r for r in report_state.vulnerability_reports if r.get("id") == report_id),
+                None,
+            )
+            if report_obj:
+                note = history_context_for_report(report_obj)
+                if note:
+                    result["history"] = note
+        except Exception:
+            pass  # ponytail: best-effort
+        return result
 
 
 def _verdict_summary(verdict: dict[str, Any]) -> dict[str, Any]:
@@ -1092,7 +1116,7 @@ async def _request_validation(ctx: RunContextWrapper, report_id: str) -> str | N
         return None
     try:
         note = await spawn(report_id)
-    except Exception:  # noqa: BLE001 - validation is additive; never lose the finding
+    except Exception:
         logger.warning("could not start validator for %s", report_id, exc_info=True)
         return None
     return note if isinstance(note, str) else None

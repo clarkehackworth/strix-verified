@@ -440,8 +440,25 @@ class ReportState:
         if poc_verification:
             report["poc_verification"] = poc_verification
 
+        try:
+            from strix.report.axes import classify_and_score
+
+            scored = classify_and_score(report)
+            report["axes"] = scored["axes"]
+            report["priority_score"] = scored["priority_score"]
+            report["priority_band"] = scored["priority_band"]
+        except Exception:
+            logger.debug("axes classification failed (non-fatal)", exc_info=True)
+
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
+
+        try:
+            from strix.report.history import record_finding
+
+            record_finding(self.run_id, report)
+        except Exception:
+            logger.debug("finding history update failed (non-fatal)", exc_info=True)
 
         self.vulnerability_reports.append(report)
         logger.info(f"Added vulnerability report: {report_id} - {title}")
@@ -1288,7 +1305,7 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
                 completion_response={"model": resolved, "usage": usage_payload},
                 model=resolved,
             )
-        except Exception:  # nosec B112  # noqa: BLE001, S112
+        except Exception:  # nosec B112  # noqa: S112
             continue
         if isinstance(value, int | float) and value > 0:
             return float(value)
