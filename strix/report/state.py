@@ -17,6 +17,7 @@ from strix.report.coverage import write_coverage
 from strix.report.pricing import resolve_litellm_model
 from strix.report.sarif import write_sarif
 from strix.report.writer import (
+    atomic_write_text,
     read_run_record,
     write_executive_report,
     write_run_record,
@@ -95,6 +96,9 @@ UPDATABLE_REPORT_FIELDS = frozenset(
         "http_exchange_ids",
         "fix_verification",
         "fix_pr_body",
+        "reachability",
+        "reachability_gap",
+        "poc_verification",
     }
 )
 
@@ -361,6 +365,9 @@ class ReportState:
         dependency_metadata: dict[str, str] | None = None,
         agent_id: str | None = None,
         agent_name: str | None = None,
+        reachability: str | None = None,
+        reachability_gap: str | None = None,
+        poc_verification: dict[str, Any] | None = None,
     ) -> str:
         report_id = self._next_report_id()
 
@@ -426,6 +433,12 @@ class ReportState:
             report["agent_id"] = agent_id
         if agent_name:
             report["agent_name"] = agent_name
+        if reachability:
+            report["reachability"] = reachability
+        if reachability_gap:
+            report["reachability_gap"] = reachability_gap.strip()
+        if poc_verification:
+            report["poc_verification"] = poc_verification
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -553,6 +566,22 @@ class ReportState:
 
         self.save_run_data()
         return report
+
+    def set_system_fields(self, report_id: str, fields: dict[str, Any]) -> bool:
+        """Set fields the system owns (PoC verdict, validation verdict).
+
+        These are observations about a report, not revisions of it, so they skip
+        the agent update history. Returns ``False`` for an unknown id.
+        """
+        report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), None)
+        if report is None:
+            return False
+        report.update(fields)
+        if self.vulnerability_updated_callback:
+            self.vulnerability_updated_callback(report)
+        self._saved_vuln_ids.discard(report_id)
+        self.save_run_data()
+        return True
 
     def delete_vulnerability_report(
         self,
@@ -867,8 +896,25 @@ class ReportState:
             except OSError:
                 logger.exception("coverage.json write failed (non-fatal)")
 
+        from strix.agents.fingerprint import prompt_fingerprint
+        from strix.report.verification import render_section, summary
+        from strix.tools.static_candidates.tools import get_static_candidates, static_summary
+
+        static = static_summary()
+        self.run_record["verification_summary"] = summary(self.vulnerability_reports)
+        self.run_record["prompt_fingerprint"] = prompt_fingerprint()
+        if static is not None:
+            self.run_record["static_candidates"] = static
+            atomic_write_text(
+                run_dir / "static_candidates.json",
+                json.dumps(get_static_candidates(), ensure_ascii=False, indent=2, default=str),
+            )
+
         if self.final_scan_result:
-            write_executive_report(run_dir, self.final_scan_result)
+            write_executive_report(
+                run_dir,
+                f"{self.final_scan_result}\n\n{render_section(self.vulnerability_reports, static)}",
+            )
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.

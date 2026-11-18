@@ -1,0 +1,192 @@
+"""Validator agents: a second, decorrelated look at every filed finding.
+
+The reporting agent's own counterevidence pass shares its context and its
+conclusions. A validator starts clean: it gets the claim and the PoC, never the
+reporter's reasoning (technical analysis, counterevidence, confidence, evidence
+narrative), and its job is to refute. The runner spawns it in code after each
+filing, so it happens whether or not any prompt remembered to ask.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+from agents import RunContextWrapper, function_tool
+
+
+logger = logging.getLogger(__name__)
+
+VALIDATION_REPORT_KEY = "validation_report_id"
+
+_VERDICTS = frozenset({"confirmed", "refuted", "inconclusive"})
+_AXES = frozenset({"yes", "no", "unclear"})
+
+# What the validator sees. Everything else on the report is the reporter's
+# reasoning, which is exactly what must not anchor the second opinion.
+_CLAIM_FIELDS = (
+    "title",
+    "target",
+    "endpoint",
+    "method",
+    "cwe",
+    "cve",
+    "description",
+    "impact",
+    "poc_description",
+    "poc_script_code",
+    "http_exchange_ids",
+    "reachability",
+    "reachability_gap",
+)
+
+VALIDATOR_PROMPT = """You are a VALIDATOR agent in an authorized security assessment.
+
+Another agent filed the finding in your task. Your job is to try to REFUTE it.
+You were deliberately not given that agent's reasoning, only its claim and its
+proof of concept, so you can judge them without inheriting its assumptions.
+
+Work like this:
+1. Read the claim. Name, for yourself, the exact security effect it asserts.
+2. Reproduce it independently: re-run or adapt the PoC with exec_command, replay
+   the cited proxy exchanges (view_request / repeat_request), or read the cited
+   code. Run a control case: the same action without the exploit, or as the
+   legitimate user. If the effect also appears in the control, the exploit is not
+   what causes it.
+3. Look for the strongest reason it is NOT real: a guard on the path, a
+   precondition the attacker cannot meet, a response that only looks like
+   success, a scanner artifact, an effect that requires another unproven bug.
+4. Record exactly one verdict with record_validation_verdict, then call
+   agent_finish.
+
+Verdicts:
+- confirmed: you reproduced the security effect yourself and found no control
+  that defeats it.
+- refuted: you can point to the specific reason the claim is wrong (the control
+  at a location, the response that shows the effect is absent, the control case
+  showing the same behavior). Name it in the evidence.
+- inconclusive: you could neither reproduce nor refute it. Say what blocked you.
+
+Judge whether the weakness is real separately from whether an attacker can reach
+it. A finding filed with reachability "not_demonstrated" claims only the
+weakness: confirm it if the weakness is real, and report reach in `reached`.
+
+Stay on this one finding. Do not hunt for new vulnerabilities, file reports, or
+spawn agents. Missing information is not proof of safety, and a failed attempt
+is not a refutation unless you can name why the claim is wrong.
+"""
+
+
+def validator_task(report: dict[str, Any]) -> str:
+    """The validator's first message: the claim and PoC, without the reasoning."""
+    claim = {k: report[k] for k in _CLAIM_FIELDS if report.get(k) not in (None, "", [], {})}
+    locations = [
+        {k: loc.get(k) for k in ("file", "start_line", "end_line") if loc.get(k) is not None}
+        for loc in report.get("code_locations") or []
+        if isinstance(loc, dict)
+    ]
+    if locations:
+        claim["code_locations"] = locations
+    verdict = report.get("poc_verification") or {}
+    if verdict:
+        claim["system_poc_run"] = {
+            k: verdict.get(k)
+            for k in ("status", "reason", "exit_code", "evidence_line", "control", "output_tail")
+            if verdict.get(k) is not None
+        }
+    return (
+        f"Validate finding {report.get('id')}. The claim and proof of concept follow as "
+        "JSON. `system_poc_run` is the system's own execution of the PoC at filing time.\n\n"
+        + json.dumps(claim, indent=2, ensure_ascii=False, default=str)
+    )
+
+
+def _do_record(
+    *,
+    assigned_report_id: str | None,
+    agent_id: str | None,
+    report_id: str,
+    verdict: str,
+    claim_correct: str,
+    reached: str,
+    reasoning: str,
+    evidence: str,
+) -> dict[str, Any]:
+    from strix.report.state import get_global_report_state
+
+    report_id = (report_id or "").strip()
+    verdict = (verdict or "").strip().lower()
+    claim_correct = (claim_correct or "").strip().lower()
+    reached = (reached or "").strip().lower()
+    errors: list[str] = []
+    if assigned_report_id is None:
+        errors.append("Only validator agents can record a validation verdict")
+    elif report_id != assigned_report_id:
+        errors.append(f"You were assigned {assigned_report_id}, not {report_id!r}")
+    if verdict not in _VERDICTS:
+        errors.append(f"verdict must be one of {sorted(_VERDICTS)}")
+    for name, value in (("claim_correct", claim_correct), ("reached", reached)):
+        if value not in _AXES:
+            errors.append(f"{name} must be one of {sorted(_AXES)}")
+    if verdict == "confirmed" and claim_correct != "yes":
+        errors.append("a 'confirmed' verdict requires claim_correct='yes'")
+    if verdict == "refuted" and claim_correct == "yes" and reached != "no":
+        errors.append("'refuted' with claim_correct='yes' needs reached='no' (say why)")
+    if not (reasoning or "").strip() or not (evidence or "").strip():
+        errors.append("reasoning and evidence are both required")
+    if errors:
+        return {"success": False, "error": "Validation failed", "errors": errors}
+
+    state = get_global_report_state()
+    record = {
+        "verdict": verdict,
+        "claim_correct": claim_correct,
+        "reached": reached,
+        "reasoning": reasoning.strip()[:4000],
+        "evidence": evidence.strip()[:4000],
+        "validator_agent_id": agent_id,
+        "recorded_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    if state is None or not state.set_system_fields(report_id, {"validation": record}):
+        return {"success": False, "error": f"Report {report_id} not found"}
+    logger.info("Validation verdict for %s: %s", report_id, verdict)
+    return {"success": True, "report_id": report_id, "verdict": verdict}
+
+
+@function_tool(timeout=30)
+async def record_validation_verdict(
+    ctx: RunContextWrapper,
+    report_id: str,
+    verdict: str,
+    claim_correct: str,
+    reached: str,
+    reasoning: str,
+    evidence: str,
+) -> str:
+    """Record your verdict on the finding you were assigned. Call once, then agent_finish.
+
+    Args:
+        report_id: The finding id from your task.
+        verdict: ``confirmed``, ``refuted``, or ``inconclusive``.
+        claim_correct: Is the weakness real? ``yes`` / ``no`` / ``unclear``.
+        reached: Did you see an attacker reach it? ``yes`` / ``no`` /
+            ``unclear``. Independent of ``claim_correct``.
+        reasoning: Why, in a few sentences.
+        evidence: What you ran and observed: commands, request/response
+            excerpts, the control case result, or the code location of the
+            control that refutes the claim.
+    """
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    result = _do_record(
+        assigned_report_id=inner.get(VALIDATION_REPORT_KEY),
+        agent_id=inner.get("agent_id"),
+        report_id=report_id,
+        verdict=verdict,
+        claim_correct=claim_correct,
+        reached=reached,
+        reasoning=reasoning,
+        evidence=evidence,
+    )
+    return json.dumps(result, ensure_ascii=False, default=str)

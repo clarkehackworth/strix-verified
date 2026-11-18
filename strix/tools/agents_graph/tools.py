@@ -12,6 +12,7 @@ from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
+from strix.config import load_settings
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal
 from strix.core.hooks import LLM_TURN_KEY
@@ -559,6 +560,22 @@ async def create_agent(
             {
                 "success": False,
                 "error": "Scan runner did not provide a child-agent spawner in context",
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    cap = load_settings().verification.max_active_agents
+    if cap and await coordinator.active_worker_count() >= cap:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    f"Agent cap reached: {cap} sub-agents are already running "
+                    "(STRIX_MAX_ACTIVE_AGENTS). Wait for one to finish (wait_for_agents) "
+                    "or stop one before spawning another."
+                ),
+                "agent_id": None,
             },
             ensure_ascii=False,
             default=str,

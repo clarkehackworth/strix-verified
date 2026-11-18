@@ -263,6 +263,8 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
     lines.append(report.get("description") or "No description provided.")
     lines.append("")
 
+    lines.extend(_render_verification(report))
+
     if report.get("evidence"):
         lines.append("## Evidence\n")
         lines.append(str(report["evidence"]))
@@ -359,6 +361,37 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
     lines.extend(render_update_history(report.get("update_history")))
 
     return "\n".join(lines)
+
+
+def _render_verification(report: dict[str, Any]) -> list[str]:
+    """How the system checked this finding: its PoC run, the validator, the reach claim."""
+    from strix.report.verification import DISPOSITIONS, disposition
+
+    poc = report.get("poc_verification") or {}
+    val = report.get("validation") or {}
+    if not poc and not val and report.get("reachability") != "not_demonstrated":
+        return []
+    band = disposition(report)
+    lines = ["## Verification\n", f"**Status:** {DISPOSITIONS.get(band, band)}"]
+    if poc:
+        lines.append(f"**System PoC run:** {poc.get('status')} — {poc.get('reason', '')}")
+        if poc.get("evidence_line"):
+            lines.append(f"**PoC evidence line:** `{poc['evidence_line']}`")
+    if val:
+        lines.append(
+            f"**Independent validator:** {val.get('verdict')}"
+            + (
+                f" (weakness real: {val['claim_correct']}, reached: {val['reached']})"
+                if val.get("claim_correct")
+                else ""
+            )
+        )
+        if val.get("reasoning"):
+            lines += ["", str(val["reasoning"])]
+    if report.get("reachability") == "not_demonstrated":
+        lines.append(f"**Attacker path not demonstrated:** {report.get('reachability_gap', '')}")
+    lines.append("")
+    return lines
 
 
 def render_update_history(history: Any) -> list[str]:

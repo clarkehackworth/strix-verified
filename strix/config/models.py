@@ -45,6 +45,7 @@ from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
 from strix.llm import request_log
+from strix.llm.audit_log import record_exchange
 
 
 if TYPE_CHECKING:
@@ -322,6 +323,7 @@ class _TurnGuardModel(Model):
     ) -> ModelResponse:
         sanitized = _sanitize_input(input)
         rewriter = TurnCallIdRewriter(sanitized)
+        audit_system, audit_input = system_instructions, sanitized
         system_instructions, sanitized = _split_cached_prefix(
             system_instructions, sanitized, model_settings
         )
@@ -340,7 +342,16 @@ class _TurnGuardModel(Model):
         limiter = self._limiter()
         response.output = limiter.filter_items(rewriter.rewrite_items(list(response.output)))
         self._log_dropped(limiter)
+        self._audit(audit_system, audit_input, response.output)
         return response
+
+    def _audit(self, system: str | None, model_input: Any, output: Any) -> None:
+        record_exchange(
+            model=str(getattr(self._inner, "model", "") or type(self._inner).__name__),
+            system_instructions=system.replace(CACHE_POINT, "") if system else system,
+            model_input=model_input,
+            output=output,
+        )
 
     async def stream_response(
         self,
@@ -358,6 +369,7 @@ class _TurnGuardModel(Model):
     ) -> AsyncIterator[TResponseStreamEvent]:
         sanitized = _sanitize_input(input)
         rewriter = TurnCallIdRewriter(sanitized)
+        audit_system, audit_input = system_instructions, sanitized
         system_instructions, sanitized = _split_cached_prefix(
             system_instructions, sanitized, model_settings
         )
@@ -382,6 +394,12 @@ class _TurnGuardModel(Model):
         ):
             guarded = _guard_event(event, rewriter, limiter)
             if guarded is not None:
+                if getattr(guarded, "type", None) == "response.completed":
+                    self._audit(
+                        audit_system,
+                        audit_input,
+                        getattr(getattr(guarded, "response", None), "output", None),
+                    )
                 yield guarded
         self._log_dropped(limiter)
 

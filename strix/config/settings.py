@@ -140,6 +140,53 @@ class DedupeSettings(BaseSettings):
         return _lowercase(value)
 
 
+PocVerifyMode = Literal["off", "warn", "enforce"]
+
+
+class VerificationSettings(BaseSettings):
+    """Code-enforced checks on findings, agents, and scope.
+
+    These move rules the prompt used to ask for into code: the system re-runs
+    each PoC, an independent validator agent re-checks each finding, roles are
+    limited by toolset, and out-of-scope hosts are refused.
+    """
+
+    model_config = _BASE_CONFIG
+
+    # ``enforce`` rejects a report whose runnable PoC does not demonstrate the
+    # finding, and refuses ``confidence: high`` without a verified PoC.
+    # ``warn`` records the verdict and never rejects. ``off`` skips execution.
+    poc_verify: PocVerifyMode = Field(default="enforce", alias="STRIX_POC_VERIFY")
+    poc_timeout_seconds: int = Field(default=120, ge=5, le=1800, alias="STRIX_POC_TIMEOUT")
+    # Spawn a fresh-context validator agent for every filed finding.
+    validate_reports: bool = Field(default=True, alias="STRIX_VALIDATE_REPORTS")
+    validator_model: str | None = Field(default=None, alias="STRIX_VALIDATOR_MODEL")
+    validator_max_turns: int = Field(default=80, ge=5, alias="STRIX_VALIDATOR_MAX_TURNS")
+    # Hard cap on concurrently running worker sub-agents (validators excluded:
+    # they are bounded by the number of reports). 0 disables the cap.
+    max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")
+    # Refuse proxy replays and reports aimed at hosts outside the authorized
+    # targets. Applies to headless runs only: interactively the user can widen
+    # scope in conversation, which no allowlist computed at start can follow.
+    scope_enforce: bool = Field(default=True, alias="STRIX_SCOPE_ENFORCE")
+    # Comma-separated hosts (and their subdomains) to allow beyond the targets.
+    scope_extra_hosts: str = Field(default="", alias="STRIX_SCOPE_EXTRA_HOSTS")
+    # Run the white-box static baseline (opengrep, gitleaks, trivy) in code
+    # before the agents start, and require every candidate to be closed.
+    static_prepass: bool = Field(default=True, alias="STRIX_STATIC_PREPASS")
+    static_max_candidates: int = Field(default=150, ge=1, alias="STRIX_STATIC_MAX_CANDIDATES")
+    # Verbatim, redacted LLM request/response log (opt-in).
+    audit_log: bool = Field(default=False, alias="STRIX_AUDIT_LOG")
+
+    @field_validator("poc_verify", mode="before")
+    @classmethod
+    def _normalize_case(cls, value: object) -> object:
+        return _lowercase(value)
+
+    def extra_hosts(self) -> list[str]:
+        return [h.strip().lower() for h in self.scope_extra_hosts.split(",") if h.strip()]
+
+
 class ContextSettings(BaseSettings):
     """Context-window management: per-tool-output caps and history compaction."""
 
@@ -231,6 +278,7 @@ class Settings(BaseSettings):
 
     llm: LlmSettings = Field(default_factory=LlmSettings)
     dedupe: DedupeSettings = Field(default_factory=DedupeSettings)
+    verification: VerificationSettings = Field(default_factory=VerificationSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)

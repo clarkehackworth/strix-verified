@@ -130,6 +130,96 @@ affecting the agents that do the actual testing.
   baseline when unset.
 </ParamField>
 
+## Finding Verification and Guardrails
+
+These settings move checks the prompt used to ask for into code. A finding's
+verification state appears in its markdown, in `vulnerabilities.json`, in the
+"Finding Verification" section of `penetration_test_report.md`, and as counts
+in `run.json` (`verification_summary`).
+
+<ParamField path="STRIX_POC_VERIFY" type="string" default="enforce">
+  Re-run each filed `poc_script_code` in the sandbox. The PoC prints
+  `STRIX_POC_START`, a control line `STRIX_POC_CONTROL: ok|failed`, and
+  `STRIX_POC_EVIDENCE: <line>`, and exits `0` (demonstrated), `3` (not
+  demonstrated) or `4` (precondition unmet). `enforce` refuses a runnable PoC
+  that does not demonstrate the finding, and refuses `confidence: high` without
+  a verified PoC. `warn` records the verdict only. `off` skips execution.
+</ParamField>
+
+<ParamField path="STRIX_POC_TIMEOUT" type="integer" default="120">
+  Seconds one PoC run may take.
+</ParamField>
+
+<ParamField path="STRIX_VALIDATE_REPORTS" type="boolean" default="true">
+  Spawn a fresh-context validator agent for every filed finding. It sees the
+  claim and PoC but not the reporter's reasoning, tries to refute it, and
+  records `confirmed`, `refuted` or `inconclusive`. A refuted finding is kept
+  and listed for human review; it is never deleted by the validator.
+</ParamField>
+
+<ParamField path="STRIX_VALIDATOR_MODEL" type="string">
+  Model for validator agents. A model different from `STRIX_LLM` decorrelates
+  their mistakes from the reporter's. Uses the main model's credentials.
+</ParamField>
+
+<ParamField path="STRIX_VALIDATOR_MAX_TURNS" type="integer" default="80">
+  Turn limit for each validator agent.
+</ParamField>
+
+<ParamField path="STRIX_MAX_ACTIVE_AGENTS" type="integer" default="16">
+  Hard cap on concurrently running sub-agents (validators excluded). `0`
+  disables the cap.
+</ParamField>
+
+<ParamField path="STRIX_SCOPE_ENFORCE" type="boolean" default="true">
+  In headless runs, refuse proxy replays and reports aimed at hosts outside the
+  authorized targets (their subdomains and local services are allowed). Shell
+  traffic is not filtered; out-of-scope hosts seen in proxy traffic are listed
+  in `run.json` as `out_of_scope_hosts`.
+</ParamField>
+
+<ParamField path="STRIX_SCOPE_EXTRA_HOSTS" type="string">
+  Comma-separated extra hosts (and their subdomains) to treat as in scope.
+</ParamField>
+
+<ParamField path="STRIX_STATIC_PREPASS" type="boolean" default="true">
+  For source targets, run opengrep, gitleaks and trivy before the agents start.
+  Grouped hits become static candidates that must each be closed (`confirmed`,
+  `ruled_out`, `open_proof_gap`, `not_applicable`) before `finish_scan` is
+  accepted, unless the budget ends the scan. `ruled_out` and `not_applicable`
+  closures are cached in `~/.strix/cache/static-closures.json` by rule, file
+  content hash and prompt fingerprint, and carried into later runs.
+</ParamField>
+
+<ParamField path="STRIX_STATIC_MAX_CANDIDATES" type="integer" default="150">
+  Most static candidates tracked per scan; the rest are counted in the report.
+</ParamField>
+
+<ParamField path="STRIX_AUDIT_LOG" type="boolean" default="false">
+  Write every LLM request and response, with secrets redacted, to
+  `llm_audit.jsonl` in the run directory. If the log cannot be written, new
+  findings are refused.
+</ParamField>
+
+`--max-budget` now defaults by scan mode (quick $10, standard $25, deep $50).
+Pass `--max-budget none` to run without a limit. A `--resume` keeps no limit
+unless you pass one.
+
+### Measuring runs
+
+```bash
+# Run-to-run variance across k runs of the same scan
+python -m strix.bench.variance strix_runs/run-a strix_runs/run-b strix_runs/run-c
+
+# Recall against known security fixes
+python -m strix.bench.ground_truth commands corpus.yaml --workdir /tmp/gt
+python -m strix.bench.ground_truth score corpus.yaml --case ID=VULN_RUN[,FIXED_RUN]
+```
+
+Prompt and skill files are pinned by `tests/prompt_baseline.json`. After
+changing them, measure, then re-record with
+`python -m strix.bench.prompt_baseline --benchmark "<what you measured>"`.
+
 ## Optional Features
 
 <ParamField path="PERPLEXITY_API_KEY" type="string">

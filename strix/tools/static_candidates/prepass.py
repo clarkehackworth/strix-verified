@@ -1,0 +1,236 @@
+"""Run the white-box static baseline in code and turn its output into candidates.
+
+The source-aware prompt used to ask each agent to remember to run opengrep,
+gitleaks and trivy. Here the runner runs them once, before any agent starts,
+and every grouped hit becomes a candidate that must be closed before the scan
+can finish. Coverage stops depending on an agent's diligence.
+
+Raw tool output also lands in ``/workspace/.source-aware/<subdir>/`` so agents
+read it instead of re-running the tools.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from typing import Any
+
+from strix.report.writer import atomic_write_text
+
+
+logger = logging.getLogger(__name__)
+
+_ART_ROOT = "/workspace/.source-aware"
+_PREPASS_TIMEOUT_S = 45 * 60
+
+# One shell script per source root: the three tools in parallel, each writing
+# JSON. Failures leave a missing or empty file, which parses to no candidates.
+_PREPASS_SCRIPT = r"""
+set -u
+src="$1"; art="$2"
+mkdir -p "$art"
+cd "$src" || exit 2
+opengrep scan --config /opt/opengrep-rules --taint-intrafile --quiet \
+  --json --output "$art/opengrep.json" . >/dev/null 2>"$art/opengrep.log" &
+gitleaks detect --no-git --source . --report-format json \
+  --report-path "$art/gitleaks.json" --exit-code 0 >/dev/null 2>"$art/gitleaks.log" &
+trivy fs --scanners vuln --severity HIGH,CRITICAL --timeout 30m --offline-scan \
+  --format json --output "$art/trivy-fs.json" . >/dev/null 2>"$art/trivy.log" &
+wait
+for f in opengrep gitleaks trivy-fs; do
+  printf '===%s===\n' "$f"; cat "$art/$f.json" 2>/dev/null; printf '\n'
+done
+"""
+
+_SEVERITY_RANK = {"critical": 0, "high": 1, "error": 1, "medium": 2, "warning": 2}
+
+
+def _split_sections(stdout: str) -> dict[str, Any]:
+    sections: dict[str, Any] = {}
+    name: str | None = None
+    buf: list[str] = []
+    for line in stdout.splitlines():
+        if line.startswith("===") and line.endswith("===") and len(line) > 6:
+            if name:
+                sections[name] = "\n".join(buf)
+            name, buf = line.strip("="), []
+        else:
+            buf.append(line)
+    if name:
+        sections[name] = "\n".join(buf)
+    parsed: dict[str, Any] = {}
+    for key, text in sections.items():
+        try:
+            parsed[key] = json.loads(text) if text.strip() else None
+        except json.JSONDecodeError:
+            logger.warning("static pre-pass: %s output is not JSON", key)
+            parsed[key] = None
+    return parsed
+
+
+def _cwe_of(metadata: dict[str, Any]) -> str | None:
+    raw = metadata.get("cwe")
+    first = raw[0] if isinstance(raw, list) and raw else raw
+    if isinstance(first, str) and first.upper().startswith("CWE-"):
+        return first.split(":")[0].strip().upper()
+    return None
+
+
+def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[str, Any]]:
+    """Group raw tool output into candidates. Pure, so it is testable without a sandbox.
+
+    opengrep hits group by (rule, file); gitleaks by (rule, file); trivy by
+    package and version. INFO-level opengrep hits are dropped as noise.
+    """
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def add(tool: str, rule: str, file: str, line: int | None, **fields: Any) -> None:
+        key = (tool, rule, file)
+        cand = grouped.get(key)
+        if cand is None:
+            cand = grouped[key] = {
+                "tool": tool,
+                "rule": rule,
+                "file": file,
+                "root": root,
+                "lines": [],
+                **fields,
+            }
+        if line is not None and line not in cand["lines"] and len(cand["lines"]) < 20:
+            cand["lines"].append(line)
+
+    for r in (outputs.get("opengrep") or {}).get("results") or []:
+        extra = r.get("extra") or {}
+        severity = str(extra.get("severity") or "").lower()
+        if severity not in ("error", "warning"):
+            continue
+        add(
+            "opengrep",
+            str(r.get("check_id") or "unknown"),
+            str(r.get("path") or ""),
+            (r.get("start") or {}).get("line"),
+            severity="high" if severity == "error" else "medium",
+            message=str(extra.get("message") or "")[:300],
+            cwe=_cwe_of(extra.get("metadata") or {}),
+        )
+
+    leaks = outputs.get("gitleaks")
+    for r in leaks if isinstance(leaks, list) else []:
+        add(
+            "gitleaks",
+            str(r.get("RuleID") or "secret"),
+            str(r.get("File") or ""),
+            r.get("StartLine"),
+            severity="high",
+            message=str(r.get("Description") or "possible hard-coded secret")[:300],
+            cwe="CWE-798",
+        )
+
+    for result in (outputs.get("trivy-fs") or {}).get("Results") or []:
+        target = str(result.get("Target") or "")
+        for v in result.get("Vulnerabilities") or []:
+            pkg = f"{v.get('PkgName')}@{v.get('InstalledVersion')}"
+            add("trivy", pkg, target, None, severity=str(v.get("Severity") or "high").lower())
+            ids = grouped[("trivy", pkg, target)].setdefault("advisories", [])
+            vid = v.get("VulnerabilityID")
+            if vid and vid not in ids:
+                ids.append(vid)
+            grouped[("trivy", pkg, target)]["message"] = (
+                f"{pkg} has known advisories: {', '.join(ids[:8])}"
+            )
+
+    return sorted(
+        grouped.values(),
+        key=lambda c: (_SEVERITY_RANK.get(c.get("severity", ""), 3), c["file"], c["rule"]),
+    )
+
+
+def cache_key(candidate: dict[str, Any], file_sha256: str | None, fingerprint: str) -> str | None:
+    """Content-addressed identity of a candidate, or ``None`` when the file hash is unknown.
+
+    The same rule on byte-identical file content, under the same prompts and
+    skills, is the same question; a closure for it can carry across runs.
+    """
+    if not file_sha256:
+        return None
+    raw = "|".join((candidate["tool"], candidate["rule"], file_sha256, fingerprint))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+async def run_static_prepass(
+    session: Any,
+    sources: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Run the baseline over each ``{"workspace_path", "subdir"}`` source and collect candidates.
+
+    Each candidate gets ``file_sha256`` for the cross-run closure cache.
+    Failures are logged and yield no candidates for that source: a broken
+    pre-pass must not block a scan, and the agents still have the skill.
+    """
+    found: list[dict[str, Any]] = []
+    for source in sources:
+        root = source["workspace_path"]
+        art = f"{_ART_ROOT}/{source['subdir']}"
+        try:
+            result = await session.exec(
+                "sh",
+                "-c",
+                _PREPASS_SCRIPT,
+                "sh",
+                root,
+                art,
+                timeout=_PREPASS_TIMEOUT_S,
+                shell=False,
+            )
+        except Exception:
+            logger.exception("static pre-pass failed for %s", root)
+            continue
+        outputs = _split_sections(result.stdout.decode("utf-8", "replace"))
+        candidates = candidates_from_outputs(outputs, root=root)
+        await _attach_hashes(session, root, candidates)
+        found.extend(candidates)
+        logger.info("static pre-pass: %d candidate(s) in %s", len(candidates), root)
+    return found
+
+
+async def _attach_hashes(session: Any, root: str, candidates: list[dict[str, Any]]) -> None:
+    files = sorted({c["file"] for c in candidates if c["file"]})
+    if not files:
+        return
+    try:
+        result = await session.exec(
+            "sh",
+            "-c",
+            'cd "$1" && shift && sha256sum -- "$@"',
+            "sh",
+            root,
+            *files,
+            timeout=300,
+            shell=False,
+        )
+    except Exception:  # noqa: BLE001 - hashes only feed the cache; never block the scan
+        logger.warning("could not hash candidate files in %s", root, exc_info=True)
+        return
+    hashes: dict[str, str] = {}
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        digest, _, name = line.partition("  ")
+        if name:
+            hashes[name] = digest
+    for c in candidates:
+        c["file_sha256"] = hashes.get(c["file"])
+
+
+def load_closure_cache(path: Any) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_closure_cache(path: Any, cache: dict[str, Any]) -> None:
+    try:
+        atomic_write_text(path, json.dumps(cache, ensure_ascii=False, indent=1))
+    except OSError:
+        logger.warning("could not write the static closure cache at %s", path, exc_info=True)

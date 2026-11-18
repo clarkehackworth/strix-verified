@@ -83,6 +83,37 @@ def _do_finish(
         return result
 
 
+def _open_static_candidates_refusal(coordinator: Any) -> dict[str, Any] | None:
+    """Refuse to finish while static candidates are open, unless the budget forced the end."""
+    from strix.tools.static_candidates.tools import open_candidate_ids
+
+    open_ids = open_candidate_ids()
+    if not open_ids:
+        return None
+    if coordinator is not None and (coordinator.reserve_stopped or coordinator.budget_stopped):
+        return None  # out of budget: they are reported as unreviewed instead
+    return {
+        "success": False,
+        "scan_completed": False,
+        "error": (
+            f"{len(open_ids)} static candidate(s) are still open. Close each with "
+            "close_static_candidates (confirmed / ruled_out / open_proof_gap / not_applicable) "
+            "before finishing. open_proof_gap is an honest answer when you ran out of ways "
+            "to test one."
+        ),
+        "open_static_candidates": open_ids[:25],
+    }
+
+
+def _record_scope_audit(out_of_scope: list[str]) -> None:
+    from strix.report.state import get_global_report_state
+
+    state = get_global_report_state()
+    if state is not None:
+        state.run_record["out_of_scope_hosts"] = out_of_scope
+        state.save_run_data()
+
+
 def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     """Coverage counts, unresolved surfaces, and gaps the runtime can see.
 
@@ -347,6 +378,15 @@ async def finish_scan(
             default=str,
         )
 
+    static_refusal = _open_static_candidates_refusal(coordinator)
+    if static_refusal is not None:
+        return json.dumps(static_refusal, ensure_ascii=False, default=str)
+
+    out_of_scope: list[str] | None = None
+    if parent_id is None:
+        from strix.tools.proxy.tools import out_of_scope_proxy_hosts
+
+        out_of_scope = await out_of_scope_proxy_hosts(ctx)
     result = await asyncio.to_thread(
         _do_finish,
         parent_id=parent_id,
@@ -356,6 +396,14 @@ async def finish_scan(
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
     )
+    if result.get("success") and out_of_scope is not None:
+        _record_scope_audit(out_of_scope)
+        if out_of_scope:
+            result["out_of_scope_hosts"] = out_of_scope
+            result["scope_warning"] = (
+                f"Proxy traffic reached {len(out_of_scope)} host(s) outside the authorized "
+                "targets. They are recorded in run.json; say so in the methodology."
+            )
     if (
         result.get("success")
         and result.get("scan_completed")

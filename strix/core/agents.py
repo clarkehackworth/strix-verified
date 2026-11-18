@@ -262,6 +262,7 @@ class AgentCoordinator:
         *,
         task: str | None = None,
         skills: list[str] | None = None,
+        role: str = "worker",
     ) -> None:
         async with self._lock:
             self.statuses[agent_id] = "running"
@@ -271,6 +272,7 @@ class AgentCoordinator:
             self.metadata[agent_id] = {
                 "task": task or "",
                 "skills": list(skills or []),
+                "role": role,
             }
             self.runtimes.setdefault(agent_id, AgentRuntime())
         logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
@@ -581,6 +583,17 @@ class AgentCoordinator:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if runtime.stream is stream:
                 runtime.stream = None
+
+    async def active_worker_count(self) -> int:
+        """Running sub-agents that count toward the agent cap (validators do not)."""
+        async with self._lock:
+            return sum(
+                1
+                for aid, status in self.statuses.items()
+                if status in ACTIVE_STATUSES
+                and self.parent_of.get(aid) is not None
+                and self.metadata.get(aid, {}).get("role", "worker") == "worker"
+            )
 
     async def active_agents_except(self, agent_id: str) -> list[dict[str, Any]]:
         async with self._lock:

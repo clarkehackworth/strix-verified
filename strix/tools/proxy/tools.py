@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
+from strix.core.scope_guard import audit_proxy_hosts, scope_error
 from strix.runtime.caido_handle import CaidoBootstrapHandle
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy import caido_api
@@ -465,6 +466,7 @@ async def repeat_request(
     if client is None:
         return _no_client()
     mods = modifications or {}
+    inner: dict[str, Any] = ctx.context if isinstance(ctx.context, dict) else {}
 
     async def _do(client: Client) -> dict[str, Any] | None:
         result = await caido_api.get_request_with_client(client, request_id, part="request")
@@ -475,6 +477,9 @@ async def repeat_request(
         components = caido_api.parse_raw_request(raw_str)
         full_url = caido_api.full_url_from_components(original, components, mods)
         modified = caido_api.apply_modifications(components, mods, full_url)
+        blocked = scope_error(inner, modified["url"], action="replay a request to")
+        if blocked:
+            return {"scope_refusal": blocked}
         connection, raw = caido_api.build_raw_request(
             method=modified["method"],
             url=modified["url"],
@@ -485,6 +490,10 @@ async def repeat_request(
 
     try:
         replay = await _call(client, _do)
+        if replay is not None and "scope_refusal" in replay:
+            return json.dumps(
+                {"success": False, "error": replay["scope_refusal"]}, ensure_ascii=False
+            )
         if replay is None:
             return json.dumps(
                 {"success": False, "error": f"Request {request_id} not found"},
@@ -508,6 +517,32 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     if replay.get("error"):
         payload["error"] = replay["error"]
     return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+async def out_of_scope_proxy_hosts(ctx: RunContextWrapper) -> list[str] | None:
+    """Hosts in the proxy sitemap outside the enforced scope, or ``None`` when unknown.
+
+    Proxy replays and reports are refused in code, but shell tools reach the
+    network directly. Their traffic still passes through the proxy, so the
+    sitemap is the after-the-fact record of where the scan actually went.
+    """
+    inner: dict[str, Any] = ctx.context if isinstance(ctx.context, dict) else {}
+    allowed = inner.get("scope_hosts")
+    if allowed is None:
+        return None
+    client = await _ctx_client(ctx)
+    if client is None:
+        return None
+    try:
+        data = await _call(
+            client,
+            lambda c: caido_api.list_sitemap_with_client(c, page_size=10_000),
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("could not read the proxy sitemap for the scope audit", exc_info=True)
+        return None
+    labels = [str(e.get("label") or "") for e in data.get("entries") or []]
+    return audit_proxy_hosts(labels, allowed)
 
 
 @function_tool(timeout=60)

@@ -17,7 +17,14 @@ mkdir -p /workspace/.source-aware
 
 ## Baseline Coverage Bundle (Recommended)
 
-Run this baseline once per repository before deep narrowing:
+On a scan the runner has already executed opengrep, gitleaks and trivy over each
+mounted source tree before any agent started: output is in
+`/workspace/.source-aware/<repo>/` and the grouped hits are in the static
+candidate ledger (`list_static_candidates`). Do not re-run those three; use the
+bundle below for what they leave out (ast-grep, trufflehog) or to re-scan a
+narrowed path.
+
+Baseline commands, for reference or a manual re-run:
 
 ```bash
 ART=/workspace/.source-aware

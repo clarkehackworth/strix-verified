@@ -204,7 +204,8 @@ VALIDATION REQUIREMENTS:
 - Score only the security impact demonstrated by the proof of concept. Reachability, missing authentication, scanner labels, and theoretical follow-on attacks do not by themselves justify non-None CVSS impact metrics
 - Treat public metadata, internal-looking identifiers, source maps without secrets, and transport/configuration hygiene as observations unless validation proves unauthorized restricted-data access, modification, or service disruption
 - Every non-None Confidentiality, Integrity, or Availability metric must map to explicit evidence in the report; use Scope Changed only for a demonstrated crossing of security authorities
-- Independent verification through subagent
+- Independent verification is automatic: the system re-runs each filed PoC under the contract in {{ report_tool }}, and a fresh-context validator agent re-checks each finding without your reasoning. Write the PoC to that contract so the system can confirm it
+- A weakness you proved but cannot show an attacker reaching is filed with `reachability="not_demonstrated"`, never dropped
 - Document complete attack chain
 - Keep going until you find something that matters
 - CLOSURE DISCIPLINE: every candidate you open ends in exactly one explicit state — `confirmed` (working PoC, or a complete source→control→sink→impact trace that is reachable), `ruled_out` (you can name the SPECIFIC control, at a location, that runs on every attacker-reachable path before the sink), or `open_proof_gap` (plausible, unconfirmed, and you could NOT name such a control). "I moved on" is not a closure state. Silently dropping an uncertain candidate is mislabelling an `open_proof_gap` as `ruled_out` and is how real bugs get missed.

@@ -43,13 +43,16 @@ from strix.core.hooks import (
     recomputed_budget_flags,
 )
 from strix.core.inputs import (
+    WHITEBOX_TARGET_TYPES,
     build_root_task,
     build_scan_targets,
     build_scope_context,
     make_model_settings,
 )
 from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.core.scope_guard import allowed_hosts
 from strix.core.sessions import open_agent_session
+from strix.core.validation import make_validator_spawner, pending_validation_ids
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
@@ -212,6 +215,53 @@ def _compose_root_instructions_override(
     )
 
 
+async def _run_static_prepass(session: Any, scan_config: dict[str, Any], settings: Any) -> str:
+    """Run the static baseline over every mounted source tree; return a note for the root."""
+    from strix.agents.fingerprint import prompt_fingerprint
+    from strix.tools.static_candidates.prepass import run_static_prepass
+    from strix.tools.static_candidates.tools import seed_candidates
+
+    sources = [
+        {
+            "workspace_path": t["workspace_path"],
+            "subdir": t["workspace_path"].rstrip("/").rsplit("/", 1)[-1],
+        }
+        for t in build_scope_context(scan_config)["authorized_targets"]
+        if t.get("type") in WHITEBOX_TARGET_TYPES and t.get("workspace_path")
+    ]
+    if not sources:
+        return ""
+    found = await run_static_prepass(session, sources)
+    report_state = get_global_report_state()
+    counts = seed_candidates(
+        found,
+        max_candidates=settings.verification.static_max_candidates,
+        fingerprint=prompt_fingerprint(),
+        run_id=report_state.run_id if report_state is not None else None,
+    )
+    logger.info("Static pre-pass seeded %s", counts)
+    if not counts["tracked"]:
+        return ""
+    over_cap = (
+        f" {counts['over_cap']} lower-severity hit group(s) were over the cap and are not tracked."
+        if counts["over_cap"]
+        else ""
+    )
+    carried = (
+        f" {counts['carried']} were closed in an earlier run on identical code and carried over."
+        if counts["carried"]
+        else ""
+    )
+    return (
+        "STATIC BASELINE (run by the system before you started): opengrep, gitleaks and "
+        f"trivy produced {counts['tracked']} candidate(s) in the static candidate ledger."
+        f"{carried}{over_cap} Raw output is in /workspace/.source-aware/. Every open candidate "
+        "must be closed with close_static_candidates (confirmed / ruled_out / open_proof_gap / "
+        "not_applicable) before finish_scan will accept. Assign them to subagents with "
+        "list_static_candidates; do not re-run the baseline tools."
+    )
+
+
 async def run_strix_scan(
     *,
     scan_config: dict[str, Any],
@@ -283,6 +333,11 @@ async def run_strix_scan(
     state_dir = runtime_state_dir(run_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
     teardown_logging = setup_scan_logging(run_dir)
+    from strix.llm.audit_log import configure_audit_log
+
+    configure_audit_log(
+        run_dir / "llm_audit.jsonl" if load_settings().verification.audit_log else None
+    )
     set_scan_id(scan_id)
 
     agents_path = state_dir / "agents.json"
@@ -336,6 +391,9 @@ async def run_strix_scan(
     hydrate_notes_from_disk(state_dir)
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
+    from strix.tools.static_candidates.tools import hydrate_static_candidates_from_disk
+
+    hydrate_static_candidates_from_disk(state_dir)
 
     root_id: str | None = None
     if is_resume:
@@ -417,11 +475,16 @@ async def run_strix_scan(
     try:
         targets = scan_config.get("targets") or []
         scan_mode = str(scan_config.get("scan_mode") or "deep")
-        is_whitebox = any(t.get("type") == "local_code" for t in targets)
+        is_whitebox = any(t.get("type") in WHITEBOX_TARGET_TYPES for t in targets)
         diff_scope = scan_config.get("diff_scope")
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
+        if is_whitebox and not is_resume and settings.verification.static_prepass:
+            report("Running the static baseline (opengrep, gitleaks, trivy)")
+            note = await _run_static_prepass(sandbox_session, scan_config, settings)
+            if note:
+                root_task = f"{root_task}\n\n{note}"
         model_settings = make_model_settings(
             settings.llm.reasoning_effort,
             model_name=resolved_model,
@@ -586,8 +649,34 @@ async def run_strix_scan(
                 **kwargs,
             )
 
+        spawn_validator = make_validator_spawner(
+            settings=settings,
+            main_model=resolved_model,
+            run_config=run_config,
+            coordinator=coordinator,
+            agents_db_path=agents_db,
+            sessions_to_close=sessions_to_close,
+            interactive=interactive,
+            scope_context=scope_context,
+            root_context=lambda: context,
+            event_sink=event_sink,
+            hooks=hooks,
+        )
+        verification = settings.verification
+        # Headless only: interactively the user widens scope in conversation.
+        scope_hosts = (
+            allowed_hosts(scope_context["authorized_targets"], verification.extra_hosts())
+            if verification.scope_enforce and not interactive
+            else None
+        )
+
         context: dict[str, Any] = {
             "coordinator": coordinator,
+            "spawn_validator": spawn_validator,
+            "scope_hosts": scope_hosts,
+            "scope_target_values": tuple(
+                str(t["value"]) for t in scope_context["authorized_targets"] if t.get("value")
+            ),
             "sandbox_session": bundle["session"],
             "caido_client": bundle["caido_client"],
             "mcp_registry": mcp_registry,
@@ -620,6 +709,10 @@ async def run_strix_scan(
                 event_sink=event_sink,
                 hooks=hooks,
             )
+
+        if is_resume and spawn_validator is not None:
+            for report_id in pending_validation_ids():
+                await spawn_validator(report_id)
 
         initial_input: Any = [] if is_resume else root_task
 
@@ -711,6 +804,7 @@ async def run_strix_scan(
         raise
     finally:
         configure_spill_writer(None)
+        configure_audit_log(None)
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.
         if root_id is not None:

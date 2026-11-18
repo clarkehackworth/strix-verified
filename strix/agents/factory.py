@@ -17,7 +17,7 @@ from agents.sandbox.session.pty_types import PTY_YIELD_TIME_MS_MAX
 from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
-from strix.agents.prompt import render_system_prompt
+from strix.agents.prompt import render_scope_prompt, render_system_prompt
 from strix.config import load_settings
 from strix.config.tool_call_arguments import describe_malformed_arguments
 from strix.tools.agents_graph.tools import (
@@ -63,6 +63,7 @@ from strix.tools.reporting.tool import (
     list_reports,
     update_vulnerability_report,
 )
+from strix.tools.static_candidates.tools import close_static_candidates, list_static_candidates
 from strix.tools.thinking.tool import think
 from strix.tools.threat_model.tools import (
     amend_threat_model,
@@ -77,6 +78,7 @@ from strix.tools.todo.tools import (
     mark_todo_pending,
     update_todo,
 )
+from strix.tools.validation.tools import VALIDATOR_PROMPT, record_validation_verdict
 from strix.tools.wait_for_user.tool import wait_for_user
 from strix.tools.web_search.tool import web_get_contents, web_search
 
@@ -650,6 +652,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     get_threat_model,
     save_threat_model,
     amend_threat_model,
+    list_static_candidates,
+    close_static_candidates,
     web_search,
     web_get_contents,
     create_vulnerability_report,
@@ -674,6 +678,37 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     wait_for_agents,
     create_agent,
     stop_agent,
+)
+
+
+# The root orchestrates. Taking these away makes "the root does not test or
+# file findings" a property of its toolset instead of a request in its prompt.
+# It keeps the shell: it reads source to write the white-box threat model.
+_ROOT_EXCLUDED_TOOL_NAMES = frozenset(
+    {
+        "create_dependency_report",
+        "update_vulnerability_report",
+        "delete_vulnerability_report",
+        "repeat_request",
+    }
+)
+
+# A validator re-checks one finding: it can read, replay, and run code, but it
+# cannot file, revise, or delete findings, spawn agents, or edit shared state.
+_VALIDATOR_TOOLS: tuple[Tool, ...] = (
+    think,
+    load_skill,
+    list_notes,
+    get_note,
+    get_threat_model,
+    web_search,
+    web_get_contents,
+    list_requests,
+    view_request,
+    repeat_request,
+    list_sitemap,
+    view_sitemap_entry,
+    record_validation_verdict,
 )
 
 
@@ -783,16 +818,15 @@ def build_strix_agent(
         if finish_tool is finish_scan:
             finish_tool = _without_coverage_step(finish_scan)
     if is_root:
+        base_tools = [
+            t
+            for t in base_tools
+            if t is not report_tool and t.name not in _ROOT_EXCLUDED_TOOL_NAMES
+        ]
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
         tools = [*base_tools, *agent_tools, agent_finish]
-    _ensure_unique_tool_names(tools)
-    tools = [
-        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
-        if isinstance(tool, FunctionTool)
-        else tool
-        for tool in tools
-    ]
+    tools = _wrap_tools(tools, strict_tool_schemas)
 
     logger.info(
         "Built %s agent '%s' (skills=%d, tools=%d, scan_mode=%s, whitebox=%s)",
@@ -803,7 +837,35 @@ def build_strix_agent(
         scan_mode,
         is_whitebox,
     )
+    return _sandbox_agent(
+        name=name,
+        instructions=instructions,
+        tools=tools,
+        chat_completions_tools=chat_completions_tools,
+        strict_tool_schemas=strict_tool_schemas,
+        supports_images=supports_images,
+    )
 
+
+def _wrap_tools(tools: list[Tool], strict_tool_schemas: bool) -> list[Tool]:
+    _ensure_unique_tool_names(tools)
+    return [
+        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
+        if isinstance(tool, FunctionTool)
+        else tool
+        for tool in tools
+    ]
+
+
+def _sandbox_agent(
+    *,
+    name: str,
+    instructions: str,
+    tools: list[Tool],
+    chat_completions_tools: bool,
+    strict_tool_schemas: bool,
+    supports_images: bool,
+) -> SandboxAgent[Any]:
     return SandboxAgent(
         name=name,
         instructions=instructions,
@@ -868,3 +930,27 @@ def make_child_factory(
         )
 
     return _factory
+
+
+def build_validator_agent(
+    *,
+    name: str,
+    chat_completions_tools: bool = False,
+    strict_tool_schemas: bool = True,
+    system_prompt_context: dict[str, Any] | None = None,
+    supports_images: bool = True,
+) -> SandboxAgent[Any]:
+    """Build the fresh-context agent that re-checks one filed finding."""
+    instructions = "\n\n".join(
+        part for part in (VALIDATOR_PROMPT, render_scope_prompt(system_prompt_context)) if part
+    )
+    tools = _wrap_tools([*_VALIDATOR_TOOLS, agent_finish], strict_tool_schemas)
+    logger.info("Built validator agent '%s' (tools=%d)", name, len(tools))
+    return _sandbox_agent(
+        name=name,
+        instructions=instructions,
+        tools=tools,
+        chat_completions_tools=chat_completions_tools,
+        strict_tool_schemas=strict_tool_schemas,
+        supports_images=supports_images,
+    )

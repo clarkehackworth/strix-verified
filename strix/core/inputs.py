@@ -189,6 +189,11 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
     return task
 
 
+# Targets whose source is mounted in the sandbox. A cloned repository is source
+# just as much as a local tree, so both turn on the white-box skills.
+WHITEBOX_TARGET_TYPES = frozenset({"local_code", "repository"})
+
+
 def build_scope_context(scan_config: dict[str, Any]) -> dict[str, Any]:
     authorized: list[dict[str, str]] = []
     value_keys = {

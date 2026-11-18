@@ -34,7 +34,28 @@ def get_version() -> str:
         return "unknown"
 
 
+# A scan with no spend limit is an accident waiting to happen, so every run
+# gets one unless the user turns it off by name with ``--max-budget none``.
+DEFAULT_BUDGET_BY_MODE = {"quick": 10.0, "standard": 25.0, "deep": 50.0}
+NO_BUDGET = float("inf")
+
+
+def resolve_budget(requested: float | None, scan_mode: str) -> float | None:
+    """The budget to run with: the user's, the mode default, or ``None`` for ``none``."""
+    if requested is None:
+        return DEFAULT_BUDGET_BY_MODE.get(scan_mode, DEFAULT_BUDGET_BY_MODE["deep"])
+    if requested == NO_BUDGET:
+        print(  # noqa: T201 - a CLI warning the user must see before spend starts
+            "WARNING: --max-budget none: this scan has no LLM spend limit.",
+            file=sys.stderr,
+        )
+        return None
+    return requested
+
+
 def _positive_budget(value: str) -> float:
+    if value.strip().lower() == "none":
+        return NO_BUDGET
     try:
         budget = float(value)
     except ValueError as exc:
@@ -281,8 +302,9 @@ Strix Cloud:
         type=_positive_budget,
         default=None,
         help=(
-            "Maximum LLM cost in USD (> 0). The scan stops cleanly when this limit is reached. "
-            "Graduated wrap-up warnings are sent to all agents as it is approached."
+            "Maximum LLM cost in USD (> 0), or 'none' for no limit. Defaults by scan mode: "
+            "quick $10, standard $25, deep $50. The scan stops cleanly when this limit is "
+            "reached. Graduated wrap-up warnings are sent to all agents as it is approached."
         ),
     )
 
@@ -314,6 +336,10 @@ Strix Cloud:
     )
 
     args = parser.parse_args()
+    # A resumed run's spend includes its earlier cost, so a fresh default could
+    # end it at once: a resume keeps "no limit" unless the user passes one.
+    if args.resume is None or args.max_budget_usd is not None:
+        args.max_budget_usd = resolve_budget(args.max_budget_usd, args.scan_mode)
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.
     args.needs_setup = False

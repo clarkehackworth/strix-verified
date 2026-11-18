@@ -402,6 +402,7 @@ async def spawn_child_agent(
     parent_history: list[Any],
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
+    role: str = "worker",
 ) -> dict[str, Any]:
     parent_id = parent_ctx.get("agent_id")
     if not isinstance(parent_id, str):
@@ -415,6 +416,7 @@ async def spawn_child_agent(
         parent_id,
         task=task,
         skills=skills,
+        role=role,
     )
 
     await _start_child_runner(
@@ -471,10 +473,16 @@ async def respawn_subagents(
             for aid, status in coordinator.statuses.items()
         ]
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
+        stale_validators: list[str] = []
         for aid, status, md in agents_snapshot:
             if not interactive and status not in {"running", "waiting"}:
                 continue
             if coordinator.parent_of.get(aid) is None or aid == root_id:
+                continue
+            if md.get("role") == "validator":
+                # The runner re-requests validation for every report still
+                # pending; a respawned validator would have lost its assignment.
+                stale_validators.append(aid)
                 continue
             md["_restored_status"] = status
             candidates.append(
@@ -485,6 +493,9 @@ async def respawn_subagents(
                     md,
                 )
             )
+
+    for aid in stale_validators:
+        await coordinator.set_status(aid, "stopped")
 
     for child_id, name, parent_id, md in candidates:
         try:

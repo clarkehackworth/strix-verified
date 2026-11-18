@@ -243,6 +243,15 @@ ignore = [
 "tests/test_codex_streaming.py" = ["N802"]
 "tests/test_disable_streaming.py" = ["N802"]
 "tests/test_tool_call_ids.py" = ["N802"]
+# Verification tools import report state lazily (the agents SDK warm-up thread
+# may still be initializing it), like the other tool modules.
+"strix/tools/static_candidates/tools.py" = ["PLC0415"]
+"strix/tools/validation/tools.py" = ["PLC0415"]
+"strix/report/writer.py" = ["PLC0415"]
+# Bench scripts are CLIs: printing JSON to stdout is their output.
+"strix/bench/*.py" = ["T201"]
+"tests/test_scope_static_audit.py" = ["PLC0415"]
+"tests/test_validation_and_roles.py" = ["PLC0415"]
 "tests/test_tool_call_limits.py" = ["N802", "SLF001"]
 "tests/test_stream_idle_timeout.py" = ["N802", "SLF001"]
 "tests/test_unknown_tool_recovery.py" = ["N802"]

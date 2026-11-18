@@ -1306,8 +1306,10 @@ def assign_workspace_subdirs(targets_info: list[dict[str, Any]]) -> None:
 
 
 def is_whitebox_scan(targets_info: list[dict[str, Any]]) -> bool:
-    """True iff any target is a local source tree (whitebox / source-aware)."""
-    return any(t.get("type") == "local_code" for t in targets_info or [])
+    """True iff any target is source code: a local tree or a cloned repository."""
+    from strix.core.inputs import WHITEBOX_TARGET_TYPES
+
+    return any(t.get("type") in WHITEBOX_TARGET_TYPES for t in targets_info or [])
 
 
 def collect_local_sources(targets_info: list[dict[str, Any]]) -> list[dict[str, Any]]:
