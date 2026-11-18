@@ -337,6 +337,8 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         # so it cannot be rebuilt from targets_info.
         "workspace_mount": getattr(args, "workspace_mount", None),
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
+        # Persisted so --resume keeps the same phase selection.
+        "skip_phases": getattr(args, "skipped_phases", []),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,
     }

@@ -896,30 +896,17 @@ class ReportState:
             except OSError:
                 logger.exception("coverage.json write failed (non-fatal)")
 
-        from strix.agents.fingerprint import prompt_fingerprint
-        from strix.report.verification import render_section, summary
-        from strix.tools.static_candidates.tools import get_static_candidates, static_summary
-
-        static = static_summary()
-        self.run_record["verification_summary"] = summary(self.vulnerability_reports)
-        self.run_record["prompt_fingerprint"] = prompt_fingerprint()
-        if static is not None:
-            self.run_record["static_candidates"] = static
-            atomic_write_text(
-                run_dir / "static_candidates.json",
-                json.dumps(get_static_candidates(), ensure_ascii=False, indent=2, default=str),
-            )
-
         if self.final_scan_result:
             write_executive_report(
-                run_dir,
-                f"{self.final_scan_result}\n\n{render_section(self.vulnerability_reports, static)}",
+                run_dir, f"{self.final_scan_result}{self._verification_section()}"
             )
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
         if self.vulnerability_reports or self._deleted_vulnerability_reports():
             write_vulnerabilities(run_dir, self.vulnerability_reports, self._saved_vuln_ids)
+
+        self._write_secondary_artifacts(run_dir)
 
         # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
         # empty) so a clean run overwrites a prior findings.sarif rather than
@@ -941,6 +928,47 @@ class ReportState:
         write_run_record(run_dir, self.run_record)
 
         logger.info("Essential scan data saved to: %s", run_dir)
+
+    def _verification_section(self) -> str:
+        """The generated verification section, or "" when it cannot be built.
+
+        Secondary to the findings: a failure here must never cost the caller
+        the executive report or the vulnerability index.
+        """
+        try:
+            from strix.report.verification import render_section
+            from strix.tools.static_candidates.tools import static_summary
+
+            return "\n\n" + render_section(self.vulnerability_reports, static_summary())
+        except Exception:
+            logger.exception("verification section build failed (non-fatal)")
+            return ""
+
+    def _write_secondary_artifacts(self, run_dir: Path) -> None:
+        """Verification counts, prompt fingerprint and the static ledger. Never raises."""
+        try:
+            from strix.agents.fingerprint import prompt_fingerprint
+            from strix.core import phases
+            from strix.report.verification import summary
+            from strix.tools.static_candidates.tools import (
+                get_static_candidates,
+                static_summary,
+            )
+
+            self.run_record["verification_summary"] = summary(self.vulnerability_reports)
+            phase_state = phases.snapshot()
+            if phase_state is not None:
+                self.run_record["phases"] = phase_state
+            self.run_record["prompt_fingerprint"] = prompt_fingerprint()
+            static = static_summary()
+            if static is not None:
+                self.run_record["static_candidates"] = static
+                atomic_write_text(
+                    run_dir / "static_candidates.json",
+                    json.dumps(get_static_candidates(), ensure_ascii=False, indent=2, default=str),
+                )
+        except Exception:
+            logger.exception("secondary artifact write failed (non-fatal)")
 
     def _sarif_repository_context(self) -> dict[str, Any] | None:
         """Repo/commit/branch context for SARIF provenance (repo scans only).

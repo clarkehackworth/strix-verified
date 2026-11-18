@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import threading
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -49,6 +50,14 @@ def redact(text: str) -> str:
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(lambda m: f"{m.group(1)}[REDACTED]", text)
     return text
+
+
+_agent: ContextVar[tuple[str, str | None] | None] = ContextVar("strix_audit_agent", default=None)
+
+
+def bind_agent(agent_id: str, agent_name: str | None) -> None:
+    """Tag this task's exchanges with the agent making them."""
+    _agent.set((agent_id, agent_name))
 
 
 def configure_audit_log(path: Path | None) -> None:
@@ -87,6 +96,7 @@ def record_exchange(
         if isinstance(model_input, str)
         else [_to_plain(i) for i in (model_input or [])]
     )
+    agent = _agent.get()
     system = system_instructions or ""
     system_sha = _digest(system)
     # A conversation is one agent: its prompt plus its first message (the task).
@@ -98,6 +108,8 @@ def record_exchange(
         line: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
             "model": model,
+            "agent_id": agent[0] if agent else None,
+            "agent_name": agent[1] if agent else None,
             "conversation": key,
             "full": not extends,
             "system_sha": system_sha,

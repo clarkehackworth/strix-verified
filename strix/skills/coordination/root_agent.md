@@ -90,7 +90,6 @@ Before creating agents:
 
 Complex findings warrant specialized subagents:
 - Discovery agent finds potential vulnerability
-- Validation agent confirms exploitability
 - Reporting agent documents with reproduction steps AND supplies the fix inline (the report tool carries the patch via `code_locations`/`fix_pr_body`) — do not add a separate fix agent that re-derives the same patch
 
 **Resource Efficiency**
@@ -99,6 +98,14 @@ Complex findings warrant specialized subagents:
 - Terminate agents when objectives are met or no longer relevant
 - Use message passing only when essential (requests/answers, critical handoffs)
 - Prefer batched updates over routine status messages
+
+## Findings, PoCs and Validators
+
+You cannot file findings: subagents do, with the report tool. The system re-runs every filed PoC itself and starts an independent validator agent for each finding, which re-checks it without the reporter's reasoning and records its verdict on the report. Validators are not yours to direct: you cannot message or stop them, and you never spawn validation agents of your own. Their verdicts arrive in your inbox; use `wait_for_agents` for them before finishing.
+
+## Phases (headless scans)
+
+A headless scan runs in phases tracked by the system: recon, threat_model, testing, validation, report (some may be skipped). When a phase's work is done, call `advance_phase` with a short summary; if the phase is not complete, it tells you what is unmet. No new agents can be spawned once testing is closed. `finish_scan` walks any remaining phases and is refused while a check fails. Interactive scans have no phases.
 
 ## Completion
 

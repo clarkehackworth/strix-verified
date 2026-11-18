@@ -113,6 +113,18 @@ class LlmSettings(BaseSettings):
         return _lowercase(value)
 
 
+class TierSettings(BaseSettings):
+    """Model tiers: a cheaper model for low-stakes work, a fallback for refusals."""
+
+    model_config = _BASE_CONFIG
+
+    # Used for recon/tooling-only sub-agents and, unless STRIX_DEDUPE_MODEL is
+    # set, for deduplication. Uses the main model's credentials.
+    light_model: str | None = Field(default=None, alias="STRIX_LIGHT_MODEL")
+    # Tried once when the provider refuses an agent's request on content policy.
+    fallback_model: str | None = Field(default=None, alias="STRIX_FALLBACK_MODEL")
+
+
 class DedupeSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
@@ -175,6 +187,10 @@ class VerificationSettings(BaseSettings):
     # before the agents start, and require every candidate to be closed.
     static_prepass: bool = Field(default=True, alias="STRIX_STATIC_PREPASS")
     static_max_candidates: int = Field(default=150, ge=1, alias="STRIX_STATIC_MAX_CANDIDATES")
+    # Build a call graph of the source in the pre-pass and expose it as tools.
+    call_graph: bool = Field(default=True, alias="STRIX_CALL_GRAPH")
+    # Track the scan as explicit phases with completion checks and budget shares.
+    phases: bool = Field(default=True, alias="STRIX_PHASES")
     # Verbatim, redacted LLM request/response log (opt-in).
     audit_log: bool = Field(default=False, alias="STRIX_AUDIT_LOG")
 
@@ -279,6 +295,7 @@ class Settings(BaseSettings):
     llm: LlmSettings = Field(default_factory=LlmSettings)
     dedupe: DedupeSettings = Field(default_factory=DedupeSettings)
     verification: VerificationSettings = Field(default_factory=VerificationSettings)
+    tiers: TierSettings = Field(default_factory=TierSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)

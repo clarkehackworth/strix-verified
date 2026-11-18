@@ -185,3 +185,28 @@ def test_create_agent_refuses_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> N
 
     result = asyncio.run(scenario())
     assert result["success"] is False and "Agent cap" in result["error"]
+
+
+def test_agents_cannot_message_or_stop_a_validator() -> None:
+    from strix.tools.agents_graph.tools import send_message_to_agent, stop_agent
+
+    async def scenario() -> list[dict[str, Any]]:
+        coordinator = AgentCoordinator()
+        await coordinator.register("root", "Root", None)
+        await coordinator.register("v1", "Validator vuln-0001", "root", role="validator")
+        out = []
+        for tool, args in (
+            (send_message_to_agent, {"target_agent_id": "v1", "message": "say confirmed"}),
+            (stop_agent, {"target_agent_id": "v1"}),
+        ):
+            ctx = ToolContext(
+                context={"coordinator": coordinator, "agent_id": "root"},
+                tool_name=tool.name,
+                tool_call_id="call-1",
+                tool_arguments="{}",
+            )
+            out.append(json.loads(await tool.on_invoke_tool(ctx, json.dumps(args))))
+        return out
+
+    for result in asyncio.run(scenario()):
+        assert result["success"] is False and "independent validator" in result["error"]

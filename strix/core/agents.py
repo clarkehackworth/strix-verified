@@ -584,6 +584,9 @@ class AgentCoordinator:
             if runtime.stream is stream:
                 runtime.stream = None
 
+    def is_validator(self, agent_id: str) -> bool:
+        return self.metadata.get(agent_id, {}).get("role") == "validator"
+
     async def active_worker_count(self) -> int:
         """Running sub-agents that count toward the agent cap (validators do not)."""
         async with self._lock:

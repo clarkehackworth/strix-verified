@@ -28,6 +28,7 @@ from strix.config.models import (
     uses_chat_completions_tool_schema,
 )
 from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.core import phases
 from strix.core.agents import AgentCoordinator, BudgetPolicy
 from strix.core.execution import (
     respawn_subagents,
@@ -52,6 +53,13 @@ from strix.core.inputs import (
 from strix.core.paths import run_dir_for, runtime_state_dir
 from strix.core.scope_guard import allowed_hosts
 from strix.core.sessions import open_agent_session
+from strix.core.source_analysis import build_call_graphs, run_static_baseline, source_trees
+from strix.core.tiers import (
+    FALLBACK_RUN_CONFIG_KEY,
+    MODEL_NAME_KEY,
+    derive_run_config,
+    tier_for,
+)
 from strix.core.validation import make_validator_spawner, pending_validation_ids
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -215,53 +223,6 @@ def _compose_root_instructions_override(
     )
 
 
-async def _run_static_prepass(session: Any, scan_config: dict[str, Any], settings: Any) -> str:
-    """Run the static baseline over every mounted source tree; return a note for the root."""
-    from strix.agents.fingerprint import prompt_fingerprint
-    from strix.tools.static_candidates.prepass import run_static_prepass
-    from strix.tools.static_candidates.tools import seed_candidates
-
-    sources = [
-        {
-            "workspace_path": t["workspace_path"],
-            "subdir": t["workspace_path"].rstrip("/").rsplit("/", 1)[-1],
-        }
-        for t in build_scope_context(scan_config)["authorized_targets"]
-        if t.get("type") in WHITEBOX_TARGET_TYPES and t.get("workspace_path")
-    ]
-    if not sources:
-        return ""
-    found = await run_static_prepass(session, sources)
-    report_state = get_global_report_state()
-    counts = seed_candidates(
-        found,
-        max_candidates=settings.verification.static_max_candidates,
-        fingerprint=prompt_fingerprint(),
-        run_id=report_state.run_id if report_state is not None else None,
-    )
-    logger.info("Static pre-pass seeded %s", counts)
-    if not counts["tracked"]:
-        return ""
-    over_cap = (
-        f" {counts['over_cap']} lower-severity hit group(s) were over the cap and are not tracked."
-        if counts["over_cap"]
-        else ""
-    )
-    carried = (
-        f" {counts['carried']} were closed in an earlier run on identical code and carried over."
-        if counts["carried"]
-        else ""
-    )
-    return (
-        "STATIC BASELINE (run by the system before you started): opengrep, gitleaks and "
-        f"trivy produced {counts['tracked']} candidate(s) in the static candidate ledger."
-        f"{carried}{over_cap} Raw output is in /workspace/.source-aware/. Every open candidate "
-        "must be closed with close_static_candidates (confirmed / ruled_out / open_proof_gap / "
-        "not_applicable) before finish_scan will accept. Assign them to subagents with "
-        "list_static_candidates; do not re-run the baseline tools."
-    )
-
-
 async def run_strix_scan(
     *,
     scan_config: dict[str, Any],
@@ -394,6 +355,7 @@ async def run_strix_scan(
     from strix.tools.static_candidates.tools import hydrate_static_candidates_from_disk
 
     hydrate_static_candidates_from_disk(state_dir)
+    phases.hydrate_phases_from_disk(state_dir)
 
     root_id: str | None = None
     if is_resume:
@@ -480,11 +442,33 @@ async def run_strix_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-        if is_whitebox and not is_resume and settings.verification.static_prepass:
-            report("Running the static baseline (opengrep, gitleaks, trivy)")
-            note = await _run_static_prepass(sandbox_session, scan_config, settings)
-            if note:
-                root_task = f"{root_task}\n\n{note}"
+        # A resumed scan keeps the selection its phase state was started with.
+        skipped_phases = list(scan_config.get("skip_phases") or []) or [
+            p for p in phases.PHASES if phases.skipped(p)
+        ]
+        if not interactive and not is_resume and settings.verification.phases:
+            phase_state = get_global_report_state()
+            phases.init_phases(
+                skipped_phases, phase_state.get_total_llm_cost() if phase_state else 0.0
+            )
+            if skipped_phases:
+                kept = [p for p in phases.PHASES if p not in skipped_phases]
+                root_task = (
+                    f"{root_task}\n\nPHASES: this scan runs only these phases: "
+                    f"{', '.join(kept)}. Skipped: {', '.join(skipped_phases)}. Do no work "
+                    "that belongs to a skipped phase."
+                )
+        call_graphs: list[str] = []
+        if is_whitebox:
+            trees = source_trees(scan_config)
+            if settings.verification.call_graph:
+                report("Building the call graph")
+                call_graphs = await build_call_graphs(sandbox_session, trees)
+            if not is_resume and settings.verification.static_prepass:
+                report("Running the static baseline (opengrep, gitleaks, trivy)")
+                note = await run_static_baseline(sandbox_session, trees, settings, scan_mode)
+                if note:
+                    root_task = f"{root_task}\n\n{note}"
         model_settings = make_model_settings(
             settings.llm.reasoning_effort,
             model_name=resolved_model,
@@ -514,6 +498,10 @@ async def run_strix_scan(
             record_tool_timings=settings.telemetry.run_record_timings,
         )
         coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
+        budget_state = get_global_report_state()
+        if budget_state is not None:
+            # Recorded so a resume runs under the same limit without being told again.
+            budget_state.run_record["max_budget_usd"] = max_budget_usd
         if interactive and budget_policy != "pause":
             coordinator.set_budget_extender(hooks.extend_budget)
 
@@ -635,13 +623,39 @@ async def run_strix_scan(
             coverage_tools=coverage_tools,
         )
 
+        # Recon and tooling agents run on the light model when one is set.
+        light_model = (settings.tiers.light_model or "").strip()
+        light_run_config = derive_run_config(run_config, settings, light_model or resolved_model)
+        light_agent_builder = (
+            make_child_factory(
+                scan_mode=scan_mode,
+                is_whitebox=is_whitebox,
+                is_diff_scoped=is_diff_scoped,
+                interactive=interactive,
+                parallel_tool_calls=settings.llm.parallel_tool_calls,
+                chat_completions_tools=uses_chat_completions_tool_schema(light_model, settings),
+                strict_tool_schemas=supports_strict_tool_schemas(light_model),
+                system_prompt_context=scope_context,
+                supports_images=model_supports_images(light_model),
+                report_tool=report_tool,
+                coverage_tools=coverage_tools,
+            )
+            if light_model
+            else child_agent_builder
+        )
+
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
+            light = tier_for(list(kwargs.get("skills") or []), settings) == "light"
+            kwargs["parent_ctx"] = {
+                **kwargs["parent_ctx"],
+                MODEL_NAME_KEY: light_model if light else resolved_model,
+            }
             return await start_child_agent(
                 coordinator=coordinator,
-                factory=child_agent_builder,
+                factory=light_agent_builder if light else child_agent_builder,
                 agents_db_path=agents_db,
                 sessions_to_close=sessions_to_close,
-                run_config=run_config,
+                run_config=light_run_config if light else run_config,
                 max_turns=max_turns,
                 interactive=interactive,
                 event_sink=event_sink,
@@ -658,10 +672,13 @@ async def run_strix_scan(
             sessions_to_close=sessions_to_close,
             interactive=interactive,
             scope_context=scope_context,
+            is_whitebox=is_whitebox,
             root_context=lambda: context,
             event_sink=event_sink,
             hooks=hooks,
         )
+        if "validation" in skipped_phases:
+            spawn_validator = None
         verification = settings.verification
         # Headless only: interactively the user widens scope in conversation.
         scope_hosts = (
@@ -674,6 +691,13 @@ async def run_strix_scan(
             "coordinator": coordinator,
             "spawn_validator": spawn_validator,
             "scope_hosts": scope_hosts,
+            "call_graphs": call_graphs,
+            MODEL_NAME_KEY: resolved_model,
+            FALLBACK_RUN_CONFIG_KEY: (
+                derive_run_config(run_config, settings, fallback)
+                if (fallback := (settings.tiers.fallback_model or "").strip())
+                else None
+            ),
             "scope_target_values": tuple(
                 str(t["value"]) for t in scope_context["authorized_targets"] if t.get("value")
             ),

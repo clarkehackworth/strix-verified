@@ -250,6 +250,14 @@ ignore = [
 "strix/report/writer.py" = ["PLC0415"]
 # Bench scripts are CLIs: printing JSON to stdout is their output.
 "strix/bench/*.py" = ["T201"]
+# AI-free run commands are CLIs too; they import the sandbox runtime only when used.
+"strix/interface/run_tools.py" = ["T201", "PLC0415", "PERF401", "TC003"]
+# Copied into the sandbox and run with its python3: a plain stdlib script.
+"strix/tools/static_candidates/callgraph_sandbox.py" = ["PTH", "T201", "UP031"]
+"strix/tools/phases/tools.py" = ["PLC0415"]
+"strix/core/source_analysis.py" = ["PLC0415"]
+"strix/tools/static_candidates/prepass.py" = ["PLC0415"]
+"tests/test_runs_phases_tiers.py" = ["ARG001"]
 "tests/test_scope_static_audit.py" = ["PLC0415"]
 "tests/test_validation_and_roles.py" = ["PLC0415"]
 "tests/test_tool_call_limits.py" = ["N802", "SLF001"]

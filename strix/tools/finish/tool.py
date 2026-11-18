@@ -9,7 +9,9 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.core import phases
 from strix.core.agents import coordinator_from_context
+from strix.tools.phases.tools import gather_facts
 
 
 logger = logging.getLogger(__name__)
@@ -207,8 +209,8 @@ async def finish_scan(
        review every finding filed in this scan (use ``get_report`` for
        full detail on any of them) so your ``executive_summary`` /
        ``technical_analysis`` are grounded in what was actually reported
-       — don't invent or omit findings. All vulnerabilities you found are
-       filed via ``create_vulnerability_report`` — or, for known-CVE
+       — don't invent or omit findings. You cannot file findings yourself: every
+       vulnerability was filed by a subagent via ``create_vulnerability_report`` — or, for known-CVE
        dependency findings, ``create_dependency_report`` (un-reported
        findings are not tracked and not credited). A dependency CVE
        already filed via ``create_dependency_report`` counts as reported;
@@ -236,6 +238,10 @@ async def finish_scan(
        surface has no entry at all, dispatch an agent to cover it or
        record it as ``needs_follow_up`` before finishing. The response
        from this tool reports coverage counts and any unresolved rows.
+    6. **System checks.** In headless scans this call is refused while a
+       phase check fails: static candidates still open, agents still
+       running, or validators that have not recorded their verdicts. The
+       refusal lists what is unmet; resolve it and call again.
 
     **Final step before this call (mandatory): review the threat
     model.** Call ``get_threat_model`` for every target of the scan and
@@ -381,6 +387,20 @@ async def finish_scan(
     static_refusal = _open_static_candidates_refusal(coordinator)
     if static_refusal is not None:
         return json.dumps(static_refusal, ensure_ascii=False, default=str)
+
+    if parent_id is None and phases.active():
+        facts, cost = await gather_facts(inner)
+        unmet = phases.advance_to_report(facts, cost)
+        if unmet:
+            return json.dumps(
+                {
+                    "success": False,
+                    "scan_completed": False,
+                    "error": "The scan cannot finish: an earlier phase is not complete.",
+                    "unmet": unmet,
+                },
+                ensure_ascii=False,
+            )
 
     out_of_scope: list[str] | None = None
     if parent_id is None:

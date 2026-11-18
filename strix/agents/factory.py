@@ -47,6 +47,7 @@ from strix.tools.notes.tools import (
 )
 from strix.tools.nullish import is_nullish
 from strix.tools.output_store import bound_and_store, bound_text
+from strix.tools.phases.tools import advance_phase
 from strix.tools.proxy.tools import (
     list_requests,
     list_sitemap,
@@ -63,6 +64,7 @@ from strix.tools.reporting.tool import (
     list_reports,
     update_vulnerability_report,
 )
+from strix.tools.static_candidates.callgraph import code_callees, code_callers
 from strix.tools.static_candidates.tools import close_static_candidates, list_static_candidates
 from strix.tools.thinking.tool import think
 from strix.tools.threat_model.tools import (
@@ -817,12 +819,16 @@ def build_strix_agent(
         base_tools = [t for t in base_tools if t not in _COVERAGE_TOOLS]
         if finish_tool is finish_scan:
             finish_tool = _without_coverage_step(finish_scan)
+    if is_whitebox:
+        base_tools = [*base_tools, code_callers, code_callees]
     if is_root:
         base_tools = [
             t
             for t in base_tools
             if t is not report_tool and t.name not in _ROOT_EXCLUDED_TOOL_NAMES
         ]
+        if not interactive:
+            base_tools.append(advance_phase)
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
         tools = [*base_tools, *agent_tools, agent_finish]
@@ -939,12 +945,14 @@ def build_validator_agent(
     strict_tool_schemas: bool = True,
     system_prompt_context: dict[str, Any] | None = None,
     supports_images: bool = True,
+    is_whitebox: bool = False,
 ) -> SandboxAgent[Any]:
     """Build the fresh-context agent that re-checks one filed finding."""
     instructions = "\n\n".join(
         part for part in (VALIDATOR_PROMPT, render_scope_prompt(system_prompt_context)) if part
     )
-    tools = _wrap_tools([*_VALIDATOR_TOOLS, agent_finish], strict_tool_schemas)
+    graph_tools: list[Tool] = [code_callers, code_callees] if is_whitebox else []
+    tools = _wrap_tools([*_VALIDATOR_TOOLS, *graph_tools, agent_finish], strict_tool_schemas)
     logger.info("Built validator agent '%s' (tools=%d)", name, len(tools))
     return _sandbox_agent(
         name=name,

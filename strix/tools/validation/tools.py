@@ -61,6 +61,9 @@ Work like this:
 4. Record exactly one verdict with record_validation_verdict, then call
    agent_finish.
 
+If `system_poc_run.status` is "not_rerun", the PoC cannot or must not run a
+second time: do NOT execute it. Judge from the cited proxy exchanges and the code.
+
 Verdicts:
 - confirmed: you reproduced the security effect yourself and found no control
   that defeats it.

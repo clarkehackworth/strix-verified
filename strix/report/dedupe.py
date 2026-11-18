@@ -362,7 +362,12 @@ async def check_duplicate(
     try:
         settings = load_settings()
         dedupe = settings.dedupe
-        model_name = (dedupe.model or "").strip() or settings.llm.model
+        # Judging duplicates is light work: prefer the light model when one is set.
+        model_name = (
+            (dedupe.model or "").strip()
+            or (settings.tiers.light_model or "").strip()
+            or settings.llm.model
+        )
         if not model_name:
             return {
                 "is_duplicate": False,

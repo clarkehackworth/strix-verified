@@ -201,6 +201,29 @@ in `run.json` (`verification_summary`).
   findings are refused.
 </ParamField>
 
+<ParamField path="STRIX_PHASES" type="boolean" default="true">
+  Headless scans run as tracked phases (recon, threat model, testing,
+  validation, report). The root agent moves on with `advance_phase`, each
+  phase gets a share of the budget, and `finish_scan` is refused while a
+  phase check fails.
+</ParamField>
+
+<ParamField path="STRIX_CALL_GRAPH" type="boolean" default="true">
+  Build a call graph of mounted source before the scan. It labels each static
+  candidate with whether an entry point reaches it and gives agents the
+  `code_callers` / `code_callees` tools.
+</ParamField>
+
+<ParamField path="STRIX_LIGHT_MODEL" type="string">
+  Model for sub-agents whose skills are all reconnaissance or tooling.
+  Also used for deduplication when no dedupe model is set.
+</ParamField>
+
+<ParamField path="STRIX_FALLBACK_MODEL" type="string">
+  Model an agent switches to, once, when the provider refuses a request on
+  content policy.
+</ParamField>
+
 `--max-budget` now defaults by scan mode (quick $10, standard $25, deep $50).
 Pass `--max-budget none` to run without a limit. A `--resume` keeps no limit
 unless you pass one.

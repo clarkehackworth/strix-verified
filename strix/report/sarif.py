@@ -56,6 +56,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from strix.report.verification import disposition
+
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +577,15 @@ def _result_properties(
         if poc_script:
             poc["script_available"] = True
         strix["poc"] = poc
+
+    poc_status = (report.get("poc_verification") or {}).get("status")
+    verdict = (report.get("validation") or {}).get("verdict")
+    strix["verification"] = {
+        "disposition": disposition(report),
+        **({"poc_status": poc_status} if poc_status else {}),
+        **({"validator_verdict": verdict} if verdict else {}),
+        **({"reachability": report["reachability"]} if report.get("reachability") else {}),
+    }
 
     if strix:
         properties["strix"] = strix

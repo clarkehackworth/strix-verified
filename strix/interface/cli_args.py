@@ -10,6 +10,7 @@ from pathlib import Path
 from strix.config import apply_config_override
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
+from strix.core.phases import resolve_skipped
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
 from strix.interface.update_check import self_update
 from strix.interface.utils import (
@@ -226,6 +227,14 @@ Strix Cloud:
             "Default: any finding exits 2."
         ),
     )
+    parser.add_argument(
+        "--fail-on-verified",
+        action="store_true",
+        help=(
+            "Headless mode only: count only findings the system verified (PoC re-run passed "
+            "and/or an independent validator confirmed) toward exit 2. Combines with --fail-on."
+        ),
+    )
 
     parser.add_argument(
         "-m",
@@ -309,6 +318,27 @@ Strix Cloud:
     )
 
     parser.add_argument(
+        "--skip-phases",
+        dest="skip_phases",
+        metavar="PHASES",
+        default=None,
+        help=(
+            "Comma-separated scan phases to skip (headless): recon, threat_model, testing, "
+            "validation. Skipping validation runs no validator agents."
+        ),
+    )
+    parser.add_argument(
+        "--only-phases",
+        dest="only_phases",
+        metavar="PHASES",
+        default=None,
+        help=(
+            "Run only these phases, plus the report (headless). "
+            "Example: --only-phases recon,threat_model maps the target and stops."
+        ),
+    )
+
+    parser.add_argument(
         "--max-turns",
         dest="max_turns",
         metavar="N",
@@ -336,9 +366,16 @@ Strix Cloud:
     )
 
     args = parser.parse_args()
-    # A resumed run's spend includes its earlier cost, so a fresh default could
-    # end it at once: a resume keeps "no limit" unless the user passes one.
-    if args.resume is None or args.max_budget_usd is not None:
+    # A resume without the flag reuses the limit the run was started with
+    # (restored from run.json in load_resume_state), never a fresh default.
+    try:
+        args.skipped_phases = resolve_skipped(
+            (args.skip_phases or "").split(","), (args.only_phases or "").split(",")
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    args.budget_explicit = args.max_budget_usd is not None
+    if args.resume is None or args.budget_explicit:
         args.max_budget_usd = resolve_budget(args.max_budget_usd, args.scan_mode)
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.
@@ -369,7 +406,7 @@ Strix Cloud:
     if args.update:
         sys.exit(0 if self_update() else 1)
 
-    if args.fail_on and not args.non_interactive and terminal_attached():
+    if (args.fail_on or args.fail_on_verified) and not args.non_interactive and terminal_attached():
         # Without a terminal main() switches to headless anyway, so the
         # flag is only out of place when the TUI would actually open.
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
@@ -491,6 +528,10 @@ def load_resume_state(args: argparse.Namespace) -> None:
         raise ResumeError(f"--resume {args.resume}: run.json unreadable: {exc}") from exc
 
     args.targets_info = state.get("targets_info") or []
+    if not getattr(args, "budget_explicit", False):
+        persisted_budget = state.get("max_budget_usd")
+        if isinstance(persisted_budget, int | float) and persisted_budget > 0:
+            args.max_budget_usd = float(persisted_budget)
     # A target-less run has no targets_info at all. It is driven by its
     # instruction, over a mounted working directory or over nothing when the
     # mount was declined, so either of those is enough to resume it.

@@ -48,7 +48,17 @@ _OUTPUT_TAIL_CHARS = 4000
 REJECTING_STATUSES = frozenset({"not_reproduced", "no_contract", "error"})
 # Statuses that leave the finding unproven by the system: accepted, but never
 # at ``confidence: high``.
-UNPROVEN_STATUSES = frozenset({"not_executable", "timeout", "precondition_unmet"})
+UNPROVEN_STATUSES = frozenset({"not_executable", "timeout", "precondition_unmet", "not_rerun"})
+
+
+def not_rerun_verdict(reason: str) -> dict[str, Any]:
+    """The verdict for a PoC the reporter declared unsafe or impossible to run twice."""
+    return {
+        "status": "not_rerun",
+        "reason": f"declared not re-runnable: {reason.strip()[:300]}",
+        "checked_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+
 
 _INTERPRETERS: dict[str, tuple[str, str]] = {
     "python": ("python3", "py"),
@@ -205,9 +215,18 @@ async def run_poc(session: Any, poc_script_code: str, *, timeout_seconds: int) -
     return verdict
 
 
-def enforcement_error(verdict: dict[str, Any], *, confidence: str, mode: str) -> str | None:
-    """Return why ``enforce`` mode refuses this report, or ``None``."""
+def enforcement_error(
+    verdict: dict[str, Any], *, confidence: str, mode: str, captured_evidence: bool = False
+) -> str | None:
+    """Return why ``enforce`` mode refuses this report, or ``None``.
+
+    ``captured_evidence`` is true when the report cites proxy exchanges: a PoC
+    that can only run once keeps ``confidence: high`` when that one run was
+    captured.
+    """
     if mode != "enforce":
+        return None
+    if verdict.get("status") == "not_rerun" and captured_evidence:
         return None
     status = verdict.get("status")
     if status in REJECTING_STATUSES:

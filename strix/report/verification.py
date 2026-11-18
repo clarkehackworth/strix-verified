@@ -21,6 +21,10 @@ DISPOSITIONS: dict[str, str] = {
 }
 
 
+# Dispositions a machine check stands behind (``--fail-on-verified``).
+VERIFIED_DISPOSITIONS = frozenset({"confirmed", "validated", "poc_verified"})
+
+
 def disposition(report: dict[str, Any]) -> str:
     if report.get("finding_class") == "dependency_cve":
         return "dependency"

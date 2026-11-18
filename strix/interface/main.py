@@ -65,6 +65,9 @@ Additional commands:
   strix auth ...           Manage model-subscription sign-in
   strix view [RUN]         View a completed or running scan
   strix completions SHELL  Generate zsh, bash, or fish tab completion
+  strix verify [RUN]       Check a run's artifacts for consistency (no model calls)
+  strix trace [RUN] ID     Show the model exchanges behind one finding
+  strix reprove [RUN]      Re-run a run's stored PoCs in a fresh sandbox
 """
 
 
@@ -270,7 +273,9 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
         notify_update(console)
 
 
-def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> bool:
+def findings_fail_build(
+    reports: list[dict[str, Any]], fail_on: str | None, *, verified_only: bool = False
+) -> bool:
     """Whether headless findings should exit 2 under the ``--fail-on`` threshold.
 
     With no threshold any finding fails. Otherwise a finding fails when its
@@ -278,6 +283,10 @@ def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> b
     fails too, so a gate never passes on a value it cannot rank. ``none`` is a
     known level below ``info`` and only fails without a threshold.
     """
+    if verified_only:
+        from strix.report.verification import VERIFIED_DISPOSITIONS, disposition
+
+        reports = [r for r in reports if disposition(r) in VERIFIED_DISPOSITIONS]
     if not reports:
         return False
     if fail_on is None:
@@ -469,6 +478,11 @@ def main() -> None:
 
         sys.exit(run_cloud(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] in ("verify", "trace", "reprove"):
+        from strix.interface import run_tools
+
+        sys.exit(getattr(run_tools, f"run_{sys.argv[1]}")(sys.argv[2:]))
+
     start_import_warmup()
 
     args = parse_arguments()
@@ -548,7 +562,11 @@ def main() -> None:
 
     if args.non_interactive:
         report_state = get_global_report_state()
-        if report_state and findings_fail_build(report_state.vulnerability_reports, args.fail_on):
+        if report_state and findings_fail_build(
+            report_state.vulnerability_reports,
+            args.fail_on,
+            verified_only=getattr(args, "fail_on_verified", False),
+        ):
             sys.exit(2)
 
 

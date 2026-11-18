@@ -39,7 +39,8 @@ from strix.core.sessions import (
     seed_initial_input,
     strip_all_images_from_session,
 )
-from strix.llm import request_log
+from strix.core.tiers import ACTIVE_RUN_CONFIG_KEY, FALLBACK_RUN_CONFIG_KEY, MODEL_NAME_KEY
+from strix.llm import audit_log, request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
 
@@ -246,6 +247,7 @@ async def run_agent_loop(
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> RunResultBase | None:
     agent_name = getattr(agent, "name", None)
+    audit_log.bind_agent(agent_id, agent_name if isinstance(agent_name, str) else None)
     token = request_log.bind_call_context(
         agent_id, agent_name if isinstance(agent_name, str) else None
     )
@@ -787,6 +789,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     compactions = 0
     model_retries = 0
     request_log.set_retry_attempt(0)
+    # An agent moved to the fallback model stays on it for the rest of its run.
+    run_config = context.get(ACTIVE_RUN_CONFIG_KEY) or run_config
     while True:
         stream: Any = None
         pre_run_items: list[Any] = []
@@ -914,6 +918,23 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 )
                 await asyncio.sleep(delay)
                 request_log.set_retry_attempt(model_retries)
+                if session is not None:
+                    input_data = []
+                continue
+            fallback = context.get(FALLBACK_RUN_CONFIG_KEY)
+            if (
+                isinstance(exc, ProviderRefusalError)
+                and fallback is not None
+                and context.get(ACTIVE_RUN_CONFIG_KEY) is None
+            ):
+                logger.warning(
+                    "agent %s refused by the model provider; replaying the turn on the "
+                    "fallback model %s",
+                    agent_id,
+                    fallback.model,
+                )
+                context[ACTIVE_RUN_CONFIG_KEY] = run_config = fallback
+                context[MODEL_NAME_KEY] = str(fallback.model)
                 if session is not None:
                     input_data = []
                 continue
@@ -1191,6 +1212,8 @@ async def _start_child_runner(
     child_ctx["agent_id"] = child_id
     child_ctx["parent_id"] = parent_id
     child_ctx["task"] = task
+    # A parent's switch to the fallback model is its own, not its children's.
+    child_ctx.pop(ACTIVE_RUN_CONFIG_KEY, None)
     child_ctx[TURN_LIMIT_KEY] = skill_turn_limit(
         skills, parent_ctx.get(SUBAGENT_TURN_LIMITS_KEY) or {}
     )

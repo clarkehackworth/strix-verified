@@ -21,6 +21,11 @@ for md_file in strix_root.rglob('skills/**/*.md'):
     rel_path = md_file.relative_to(project_root)
     datas.append((str(md_file), str(rel_path.parent)))
 
+# Scripts copied into the sandbox at runtime are read as files, not imported.
+for sandbox_script in strix_root.rglob('tools/**/*_sandbox.py'):
+    rel_path = sandbox_script.relative_to(project_root)
+    datas.append((str(sandbox_script), str(rel_path.parent)))
+
 for jinja_file in strix_root.rglob('agents/**/*.jinja'):
     rel_path = jinja_file.relative_to(project_root)
     datas.append((str(jinja_file), str(rel_path.parent)))

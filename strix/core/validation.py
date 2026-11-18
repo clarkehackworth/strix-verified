@@ -7,7 +7,6 @@ finding gets its second opinion whether or not an agent thought to ask.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +17,7 @@ from strix.config.models import (
     uses_chat_completions_tool_schema,
 )
 from strix.core.execution import spawn_child_agent
-from strix.core.inputs import make_model_settings
+from strix.core.tiers import MODEL_NAME_KEY, derive_run_config
 from strix.report.state import get_global_report_state
 from strix.tools.validation.tools import VALIDATION_REPORT_KEY, validator_task
 
@@ -47,6 +46,7 @@ def make_validator_spawner(
     sessions_to_close: list[SQLiteSession],
     interactive: bool,
     scope_context: dict[str, Any],
+    is_whitebox: bool,
     root_context: Callable[[], dict[str, Any]],
     event_sink: Any = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
@@ -61,23 +61,10 @@ def make_validator_spawner(
         return None
 
     model = (verification.validator_model or "").strip() or main_model
-    validator_run_config = run_config
+    # A different model is the strongest decorrelation available: its mistakes
+    # are not the reporter's mistakes.
+    validator_run_config = derive_run_config(run_config, settings, model)
     if model != main_model:
-        # A different model is the strongest decorrelation available: its
-        # mistakes are not the reporter's mistakes.
-        validator_run_config = dataclasses.replace(
-            run_config,
-            model=model,
-            model_settings=make_model_settings(
-                settings.llm.reasoning_effort,
-                model_name=model,
-                parallel_tool_calls=settings.llm.parallel_tool_calls,
-                request_timeout=settings.llm.timeout,
-                prompt_cache=settings.llm.prompt_cache,
-                extra_headers=settings.llm.extra_headers,
-                extra_body=settings.llm.extra_body,
-            ),
-        )
         logger.info("Validator agents use %s (main model %s)", model, main_model)
 
     chat_completions = uses_chat_completions_tool_schema(model, settings)
@@ -92,6 +79,7 @@ def make_validator_spawner(
             strict_tool_schemas=strict,
             system_prompt_context=scope_context,
             supports_images=images,
+            is_whitebox=is_whitebox,
         )
 
     async def spawn_validator(report_id: str) -> str | None:
@@ -118,7 +106,11 @@ def make_validator_spawner(
             run_config=validator_run_config,
             max_turns=verification.validator_max_turns,
             interactive=interactive,
-            parent_ctx={**root_context(), VALIDATION_REPORT_KEY: report_id},
+            parent_ctx={
+                **root_context(),
+                VALIDATION_REPORT_KEY: report_id,
+                MODEL_NAME_KEY: model,
+            },
             name=f"Validator {report_id}",
             task=validator_task(report),
             skills=[],

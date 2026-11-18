@@ -91,6 +91,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         "user_instructions": args.instruction or "",
         "run_name": args.run_name,
         "diff_scope": getattr(args, "diff_scope", {"active": False}),
+        "skip_phases": getattr(args, "skipped_phases", []),
         "scan_mode": scan_mode,
         "non_interactive": bool(getattr(args, "non_interactive", False)),
         "local_sources": getattr(args, "local_sources", None) or [],

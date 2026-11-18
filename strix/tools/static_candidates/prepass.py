@@ -149,20 +149,35 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
 def cache_key(candidate: dict[str, Any], file_sha256: str | None, fingerprint: str) -> str | None:
     """Content-addressed identity of a candidate, or ``None`` when the file hash is unknown.
 
-    The same rule on byte-identical file content, under the same prompts and
-    skills, is the same question; a closure for it can carry across runs.
+    The same rule on the same path of the same repository, with byte-identical
+    file content and the same prompts and skills, is the same question; a
+    closure for it can carry across runs. Repository and path are part of the
+    key because "safe here" says nothing about a copy of the file elsewhere.
     """
     if not file_sha256:
         return None
-    raw = "|".join((candidate["tool"], candidate["rule"], file_sha256, fingerprint))
+    raw = "|".join(
+        (
+            candidate["tool"],
+            candidate["rule"],
+            str(candidate.get("repo") or candidate.get("root") or ""),
+            candidate["file"],
+            file_sha256,
+            fingerprint,
+        )
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 async def run_static_prepass(
     session: Any,
-    sources: list[dict[str, str]],
+    sources: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Run the baseline over each ``{"workspace_path", "subdir"}`` source and collect candidates.
+
+    Optional per-source keys: ``identity`` (what the closure cache treats as the
+    repository), ``only_files`` (keep only hits in these files: diff scope), and
+    ``graph_path`` (a built call graph used to label each hit's reachability).
 
     Each candidate gets ``file_sha256`` for the cross-run closure cache.
     Failures are logged and yield no candidates for that source: a broken
@@ -188,7 +203,19 @@ async def run_static_prepass(
             continue
         outputs = _split_sections(result.stdout.decode("utf-8", "replace"))
         candidates = candidates_from_outputs(outputs, root=root)
+        only_files = source.get("only_files")
+        if only_files is not None:
+            # Diff scope: pre-existing hits outside the change are not this scan's job.
+            wanted = {str(f).lstrip("./") for f in only_files}
+            candidates = [c for c in candidates if c["file"].lstrip("./") in wanted]
+        for candidate in candidates:
+            candidate["repo"] = source.get("identity") or root
         await _attach_hashes(session, root, candidates)
+        graph_path = source.get("graph_path")
+        if graph_path:
+            from strix.tools.static_candidates.callgraph import label_candidates
+
+            await label_candidates(session, graph_path, candidates)
         found.extend(candidates)
         logger.info("static pre-pass: %d candidate(s) in %s", len(candidates), root)
     return found

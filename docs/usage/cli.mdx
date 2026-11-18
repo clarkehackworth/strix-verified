@@ -70,6 +70,19 @@ strix (--target <target> | --target-list <path>) [options]
   value it cannot rank. Omit the flag to exit `2` on any finding.
 </ParamField>
 
+<ParamField path="--fail-on-verified" type="boolean">
+  Headless mode only. Count only findings the system verified toward exit `2`:
+  the PoC re-run passed, an independent validator confirmed it, or both.
+  Combines with `--fail-on`. SARIF results carry the same state under
+  `properties.strix.verification`.
+</ParamField>
+
+<ParamField path="--skip-phases / --only-phases" type="string">
+  Headless mode only. Comma-separated phases to leave out of, or keep in, the
+  run: `recon`, `threat_model`, `testing`, `validation`. The `report` phase
+  always runs.
+</ParamField>
+
 <ParamField path="--config" type="string">
   Path to a custom config file (JSON) to use instead of `~/.strix/cli-config.json`.
 </ParamField>
@@ -167,6 +180,20 @@ strix --target-list ./targets.txt
 strix --target ./my-project --workspace-file ./wordlist.txt
 strix --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
 ```
+
+## Run Commands
+
+These read a finished run in `strix_runs/` (the latest when `RUN` is omitted)
+and make no model calls.
+
+```bash
+strix verify [RUN]        # check the run's artifacts agree with each other; exit 1 on any problem
+strix trace [RUN] ID      # the model exchanges behind finding ID (needs STRIX_AUDIT_LOG=true)
+strix reprove [RUN]       # re-run stored PoCs in a fresh sandbox; writes reprove.json, exit 1 if any result changed
+```
+
+`reprove` sends the PoCs to the original targets again: only run it while you
+are still authorized to test them. PoCs filed as not re-runnable are skipped.
 
 ## Exit Codes
 

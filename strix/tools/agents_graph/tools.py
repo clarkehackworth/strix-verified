@@ -13,6 +13,7 @@ from typing import Any, Literal, get_args
 from agents import RunContextWrapper, function_tool
 
 from strix.config import load_settings
+from strix.core import phases
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal
 from strix.core.hooks import LLM_TURN_KEY
@@ -225,6 +226,9 @@ async def send_message_to_agent(
             ensure_ascii=False,
             default=str,
         )
+
+    if coordinator.is_validator(target_agent_id):
+        return json.dumps({"success": False, "error": _VALIDATOR_HANDS_OFF}, ensure_ascii=False)
 
     msg_id = f"msg_{uuid.uuid4().hex[:8]}"
     delivered = await coordinator.send(
@@ -492,8 +496,16 @@ async def wait_for_agents(  # noqa: PLR0911
     )
 
 
+# A validator's verdict is only worth something if nobody it judges can talk to
+# it or switch it off.
+_VALIDATOR_HANDS_OFF = (
+    "That agent is an independent validator. Agents cannot message or stop validators; "
+    "its verdict is recorded on the report when it finishes."
+)
+
+
 @function_tool(timeout=120)
-async def create_agent(
+async def create_agent(  # noqa: PLR0911
     ctx: RunContextWrapper,
     name: str,
     task: str,
@@ -564,6 +576,10 @@ async def create_agent(
             ensure_ascii=False,
             default=str,
         )
+
+    phase_block = phases.blocks_new_workers()
+    if phase_block:
+        return json.dumps({"success": False, "error": phase_block, "agent_id": None})
 
     cap = load_settings().verification.max_active_agents
     if cap and await coordinator.active_worker_count() >= cap:
@@ -821,6 +837,8 @@ async def stop_agent(
             ensure_ascii=False,
             default=str,
         )
+    if coordinator.is_validator(target_agent_id):
+        return json.dumps({"success": False, "error": _VALIDATOR_HANDS_OFF}, ensure_ascii=False)
 
     current_status = statuses[target_agent_id]
     if current_status not in ACTIVE_STATUSES:

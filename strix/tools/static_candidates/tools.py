@@ -9,6 +9,7 @@ asks for, enforced on a list the agents did not choose.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -86,7 +87,7 @@ def seed_candidates(
     """
     cache_path = cache_path or CACHE_PATH
     cache = load_closure_cache(cache_path)
-    carried = 0
+    carried = rechecked = 0
     with _lock:
         _candidates.clear()
         _meta.clear()
@@ -95,7 +96,21 @@ def seed_candidates(
             key = cache_key(cand, cand.get("file_sha256"), fingerprint)
             entry = {**cand, "id": cid, "state": "open", "cache_key": key}
             prior = cache.get(key) if key else None
-            if isinstance(prior, dict) and prior.get("state") in _CACHEABLE_STATES:
+            if (
+                isinstance(prior, dict)
+                and prior.get("state") in _CACHEABLE_STATES
+                and key
+                and _due_for_recheck(key, run_id)
+            ):
+                # A closure can go stale without this file changing (the control
+                # it named lives elsewhere), so a rotating sample is re-opened.
+                entry["recheck_of"] = {
+                    "state": prior["state"],
+                    "evidence": prior.get("evidence", ""),
+                    "run_id": prior.get("run_id"),
+                }
+                rechecked += 1
+            elif isinstance(prior, dict) and prior.get("state") in _CACHEABLE_STATES:
                 entry.update(
                     state=prior["state"],
                     evidence=prior.get("evidence", ""),
@@ -113,7 +128,21 @@ def seed_candidates(
             cache_path=str(cache_path),
         )
         _persist_locked()
-    return {"tracked": len(_candidates), "carried": carried, "over_cap": _meta["over_cap"]}
+    return {
+        "tracked": len(_candidates),
+        "carried": carried,
+        "rechecked": rechecked,
+        "over_cap": _meta["over_cap"],
+    }
+
+
+_RECHECK_ONE_IN = 5
+
+
+def _due_for_recheck(key: str, run_id: str | None) -> bool:
+    """Pick about one carried closure in five, a different fifth each run."""
+    digest = hashlib.sha256(f"{key}|{run_id}".encode()).digest()
+    return digest[0] % _RECHECK_ONE_IN == 0
 
 
 def get_static_candidates() -> list[dict[str, Any]]:
@@ -180,7 +209,10 @@ def _close_impl(
 
         closed_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         cache_path = Path(_meta.get("cache_path") or CACHE_PATH)
-        cache = load_closure_cache(cache_path) if state in _CACHEABLE_STATES else None
+        # One piece of evidence stretched over several candidates is the lazy
+        # closure a cache must not make permanent: only single closures carry.
+        cacheable = state in _CACHEABLE_STATES and len(ids) == 1
+        cache = load_closure_cache(cache_path) if cacheable else None
         for cid in ids:
             cand = _candidates[cid]
             cand.update(
@@ -191,6 +223,7 @@ def _close_impl(
                 closed_at=closed_at,
             )
             cand.pop("carried_from", None)
+            cand.pop("recheck_of", None)
             if cache is not None and cand.get("cache_key"):
                 cache[cand["cache_key"]] = {
                     "state": state,
@@ -244,6 +277,9 @@ async def list_static_candidates(
                 "advisories",
                 "state",
                 "carried_from",
+                "reach",
+                "entry_path",
+                "recheck_of",
             )
             if c.get(k) not in (None, [], "")
         }

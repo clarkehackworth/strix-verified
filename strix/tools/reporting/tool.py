@@ -795,7 +795,7 @@ def _do_delete(
     }
 
 
-async def _do_create(  # noqa: PLR0911
+async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
     *,
     title: str,
     description: str,
@@ -828,6 +828,8 @@ async def _do_create(  # noqa: PLR0911
     poc_runner: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     poc_mode: str = "off",
     scope_error: str | None = None,
+    poc_rerunnable: bool = True,
+    poc_rerun_reason: str | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = _validate_required_text(
         {
@@ -878,6 +880,8 @@ async def _do_create(  # noqa: PLR0911
     errors.extend(reach_errors)
     if scope_error:
         errors.append(scope_error)
+    if not poc_rerunnable and not (poc_rerun_reason or "").strip():
+        errors.append("poc_rerun_reason is required when poc_rerunnable is false")
     from strix.llm.audit_log import audit_failed
 
     if audit_failed():
@@ -897,10 +901,19 @@ async def _do_create(  # noqa: PLR0911
 
     poc_verification: dict[str, Any] | None = None
     if poc_runner is not None and poc_mode != "off":
-        from strix.report.poc_verify import enforcement_error
+        from strix.report.poc_verify import enforcement_error, not_rerun_verdict
 
-        poc_verification = await poc_runner(poc_script_code)
-        refusal = enforcement_error(poc_verification, confidence=confidence, mode=poc_mode)
+        poc_verification = (
+            await poc_runner(poc_script_code)
+            if poc_rerunnable
+            else not_rerun_verdict(poc_rerun_reason or "")
+        )
+        refusal = enforcement_error(
+            poc_verification,
+            confidence=confidence,
+            mode=poc_mode,
+            captured_evidence=bool(normalized_http_exchange_ids),
+        )
         if refusal:
             return {
                 "success": False,
@@ -1130,6 +1143,8 @@ async def create_vulnerability_report(
     fix_pr_body: str | None = None,
     reachability: str | None = None,
     reachability_gap: str | None = None,
+    poc_rerunnable: bool = True,
+    poc_rerun_reason: str | None = None,
 ) -> str:
     """File a vulnerability report — one report per fully-verified finding.
 
@@ -1198,6 +1213,13 @@ async def create_vulnerability_report(
     - print ``STRIX_POC_EVIDENCE: <one line>`` when the effect is seen;
     - exit ``0`` demonstrated, ``3`` not demonstrated, ``4``
       precondition unmet. Never exit ``1`` on purpose: it means crashed.
+
+    The PoC is run again after you, so write it to be repeatable: create
+    the state it needs, and clean up after itself. When a second run is
+    impossible or unsafe (it consumes a one-time token, wins a race,
+    deletes or locks something), pass ``poc_rerunnable=false`` with
+    ``poc_rerun_reason``. It is then filed without a re-run, and can carry
+    ``confidence: high`` only when ``http_exchange_ids`` captured the run.
 
     A runnable PoC that does not demonstrate the finding is refused, with
     its output attached. A PoC that cannot run (raw HTTP, prose) or that
@@ -1362,8 +1384,21 @@ async def create_vulnerability_report(
             1. Navigate to `/search?q=<payload>`.
             2. Observe the payload executes in the victim's browser.
         poc_script_code:
-            ```
-            GET /search?q=<script>alert(document.domain)</script>
+            ```python
+            import sys, requests
+            print("STRIX_POC_START")
+            base = "https://app.example.com/search"
+            marker = "<script>alert(document.domain)</script>"
+            try:
+                control = requests.get(base, params={"q": "plain"}, timeout=15)
+                probe = requests.get(base, params={"q": marker}, timeout=15)
+            except requests.RequestException:
+                sys.exit(4)  # target unreachable: precondition unmet
+            print("STRIX_POC_CONTROL:", "ok" if marker not in control.text else "failed")
+            if marker in probe.text:
+                print("STRIX_POC_EVIDENCE: payload reflected unencoded in the response body")
+                sys.exit(0)
+            sys.exit(3)
             ```
         evidence:
             Response echoes the payload verbatim:
@@ -1426,10 +1461,11 @@ async def create_vulnerability_report(
             is not counterevidence unless you confirmed that specific
             call in this context.
         confidence: REQUIRED. Your calibrated confidence that this is a
-            real, exploitable issue: ``high`` (working PoC against the
-            live target, or a complete reachable source→sink trace),
-            ``medium`` (strong static evidence you could not fully
-            execute), or ``low`` (plausible with a material unresolved
+            real, exploitable issue: ``high`` (a PoC the system re-ran
+            and verified, or a one-shot PoC with its run captured in
+            ``http_exchange_ids``), ``medium`` (strong evidence the
+            system could not verify, including a complete source→sink
+            trace you could not execute), or ``low`` (plausible with a material unresolved
             gap). Do not inflate — an accurate ``medium`` is more useful
             than a ``high`` that fails triage.
         confidence_rationale: Required when ``confidence`` is not
@@ -1566,6 +1602,9 @@ async def create_vulnerability_report(
             weakness is proven but the path to it is not.
         reachability_gap: Required with ``not_demonstrated``: the step of
             the attacker path you could not show.
+        poc_rerunnable: ``false`` when the PoC cannot or must not run a
+            second time. Default ``true``.
+        poc_rerun_reason: Required with ``poc_rerunnable=false``: why.
     """
     from strix.core.scope_guard import scope_error
 
@@ -1622,6 +1661,8 @@ async def create_vulnerability_report(
         poc_runner=poc_runner,
         poc_mode=poc_mode,
         scope_error=out_of_scope,
+        poc_rerunnable=poc_rerunnable,
+        poc_rerun_reason=poc_rerun_reason,
     )
     if result.get("success") and result.get("report_id"):
         note = await _request_validation(ctx, str(result["report_id"]))
@@ -1662,6 +1703,7 @@ async def update_vulnerability_report(
     contextual_cvss_reasoning: str | None = None,
     reachability: str | None = None,
     reachability_gap: str | None = None,
+    poc_rerun_reason: str | None = None,
 ) -> str:
     """Revise a vulnerability report that is already filed, keeping its id.
 
@@ -1741,6 +1783,8 @@ async def update_vulnerability_report(
         reachability: ``demonstrated`` or ``not_demonstrated``; set
             ``demonstrated`` once you show the attacker path.
         reachability_gap: The step of the path still not shown.
+        poc_rerun_reason: Pass with a new ``poc_script_code`` that cannot
+            or must not run a second time; it is then not re-run.
 
     A new ``poc_script_code`` is re-run under the same contract as at
     filing, and the report is re-validated.
@@ -1789,6 +1833,7 @@ async def update_vulnerability_report(
         "contextual_cvss_reasoning": contextual_cvss_reasoning,
         "reachability": reachability,
         "reachability_gap": reachability_gap,
+        "poc_rerun_reason": poc_rerun_reason,
     }
     if http_exchange_warning and all(value is None for value in fields.values()):
         return json.dumps(
@@ -1824,7 +1869,7 @@ async def _verify_revised_poc(
     Sets ``fields["poc_verification"]`` to the new verdict. Returns a refusal
     when ``enforce`` mode rejects the revision, else ``None``.
     """
-    from strix.report.poc_verify import enforcement_error
+    from strix.report.poc_verify import enforcement_error, not_rerun_verdict
     from strix.report.state import get_global_report_state
 
     new_poc = clean_optional(fields.get("poc_script_code"))
@@ -1845,7 +1890,11 @@ async def _verify_revised_poc(
     )
     if report is None or report.get("finding_class") == "dependency_cve":
         return None  # _do_update reports the unknown id; dependency findings carry no PoC
-    if new_poc is not None:
+    rerun_reason = clean_optional(fields.pop("poc_rerun_reason", None))
+    if new_poc is not None and rerun_reason:
+        verdict = not_rerun_verdict(rerun_reason)
+        fields["poc_verification"] = verdict
+    elif new_poc is not None:
         verdict = await runner(new_poc)
         fields["poc_verification"] = verdict
     else:
@@ -1853,7 +1902,12 @@ async def _verify_revised_poc(
         if not verdict:
             return None  # filed before verification existed; nothing to compare
     confidence = new_confidence or str(report.get("confidence") or "")
-    refusal = enforcement_error(verdict, confidence=confidence, mode=mode)
+    refusal = enforcement_error(
+        verdict,
+        confidence=confidence,
+        mode=mode,
+        captured_evidence=bool(fields.get("http_exchange_ids") or report.get("http_exchange_ids")),
+    )
     if refusal is None:
         return None
     return {

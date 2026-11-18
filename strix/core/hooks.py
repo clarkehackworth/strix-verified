@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 from agents.lifecycle import RunHooks
 
+from strix.core import phases
 from strix.core.agents import BudgetPolicy, coordinator_from_context
+from strix.core.tiers import model_of
 from strix.report.state import get_global_report_state, record_tool_call
 
 
@@ -222,6 +224,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             self._maybe_warn_turns(context, input_items)
             self._maybe_warn_soft_turn_limit(context, input_items)
             self._maybe_warn_budget(context, input_items)
+            self._maybe_note_phase_budget(context, input_items)
         except Exception:
             logger.exception("budget/turn warning injection failed")
 
@@ -283,6 +286,21 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             f"in-progress work is discarded. {_wrapup_directive(context, stage)}"
         )
         input_items.append({"role": "user", "content": content})
+
+    def _maybe_note_phase_budget(
+        self,
+        context: RunContextWrapper[dict[str, Any]],
+        input_items: list[TResponseInputItem],
+    ) -> None:
+        """Tell the root, once, when the current phase has spent its budget share."""
+        if context.context.get("parent_id") is not None or not phases.active():
+            return
+        report_state = get_global_report_state()
+        if report_state is None:
+            return
+        notice = phases.budget_notice(report_state.get_total_llm_cost(), self._max_budget_usd)
+        if notice:
+            input_items.append({"role": "user", "content": notice})
 
     def _maybe_warn_soft_turn_limit(
         self,
@@ -416,7 +434,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             report_state.record_sdk_usage(
                 agent_id=agent_id,
                 agent_name=agent_name,
-                model=self._model,
+                # The model that served this agent, which is not always the main one.
+                model=model_of(ctx, self._model),
                 usage=response.usage,
             )
         except Exception:
