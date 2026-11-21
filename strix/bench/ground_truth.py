@@ -9,7 +9,7 @@ still report it (a false-positive signal).
 
     # 2. score: map each case to the run dirs those scans produced
     python -m strix.bench.ground_truth score corpus.yaml \\
-        --case sqli-1=strix_runs/run-aaa,strix_runs/run-bbb --tolerance 10
+        --case sqli-1=strix_data/runs/run-aaa,strix_data/runs/run-bbb --tolerance 10
 
 Corpus format (YAML)::
 

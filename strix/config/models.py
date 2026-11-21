@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import json
 import logging
@@ -374,10 +375,11 @@ class _TurnGuardModel(Model):
             system_instructions, sanitized, model_settings
         )
         limiter = self._limiter()
+        scale = _timeout_scale(request_log.current_call_context().retry_attempt)
         stream = self._inner.stream_response(
             system_instructions,
             cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
+            _scaled_request_timeout(model_settings, scale),
             tools,
             output_schema,
             handoffs,
@@ -388,9 +390,9 @@ class _TurnGuardModel(Model):
         )
         async for event in _with_timeouts(
             stream,
-            idle=self._stream_idle_timeout,
-            first_event=self._first_event_timeout,
-            total=self._total_timeout,
+            idle=_scaled(self._stream_idle_timeout, scale),
+            first_event=_scaled(self._first_event_timeout, scale),
+            total=_scaled(self._total_timeout, scale),
         ):
             guarded = _guard_event(event, rewriter, limiter)
             if guarded is not None:
@@ -402,6 +404,31 @@ class _TurnGuardModel(Model):
                     )
                 yield guarded
         self._log_dropped(limiter)
+
+
+# A replayed turn gets longer stream limits: a throttled provider that streams
+# slowly would otherwise stall at the same limit on every retry.
+_TIMEOUT_GROWTH = 1.5
+_MAX_TIMEOUT_SCALE = 4.0
+
+
+def _timeout_scale(retry_attempt: int) -> float:
+    return min(_TIMEOUT_GROWTH ** max(retry_attempt, 0), _MAX_TIMEOUT_SCALE)
+
+
+def _scaled(limit: float | None, scale: float) -> float | None:
+    return None if limit is None else limit * scale
+
+
+def _scaled_request_timeout(model_settings: ModelSettings, scale: float) -> ModelSettings:
+    """Grow the HTTP read timeout with the stream limits, or it fires before them."""
+    extra_args = model_settings.extra_args or {}
+    timeout = extra_args.get("timeout")
+    if scale == 1 or not isinstance(timeout, int | float):
+        return model_settings
+    return dataclasses.replace(
+        model_settings, extra_args={**extra_args, "timeout": timeout * scale}
+    )
 
 
 def _sanitize_input(model_input: str | list[TResponseInputItem]) -> str | list[Any]:

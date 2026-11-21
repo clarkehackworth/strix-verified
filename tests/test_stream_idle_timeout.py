@@ -23,7 +23,13 @@ from openai import AsyncOpenAI
 
 from strix.config import loader
 from strix.config.loader import load_settings
-from strix.config.models import StrixProvider, _TurnGuardModel, _with_timeouts
+from strix.config.models import (
+    StrixProvider,
+    _scaled_request_timeout,
+    _timeout_scale,
+    _TurnGuardModel,
+    _with_timeouts,
+)
 from strix.llm import request_log
 
 
@@ -143,6 +149,37 @@ async def test_stalled_stream_is_abandoned_by_the_watchdog(stalling_gateway: str
             "attempt cancelled before the reply was consumed: strix:stream_idle_timeout",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_replayed_turn_gets_a_longer_idle_limit(stalling_gateway: str) -> None:
+    # A throttled provider that streams slowly would stall at the same limit on
+    # every replay; each replay waits longer (1.5x per attempt, capped at 4x).
+    token = request_log.bind_call_context("root", "strix")
+    try:
+        request_log.set_retry_attempt(2)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="stream_idle_timeout"):
+            await _drain(stalling_gateway, idle_timeout=0.4)
+        elapsed = time.monotonic() - started
+    finally:
+        request_log.reset_call_context(token)
+
+    assert 0.4 * 2.25 <= elapsed < _STALL_SECONDS
+
+
+def test_timeout_scale_is_capped() -> None:
+    assert [_timeout_scale(n) for n in (0, 1, 2, 8)] == [1.0, 1.5, 2.25, 4.0]
+
+
+def test_http_read_timeout_grows_with_the_stream_limits() -> None:
+    # Left at LLM_TIMEOUT, the read timeout cuts a silent stream off before the
+    # grown idle limit can (httpx.ReadTimeout at ~300s on a 450s replay).
+    settings = ModelSettings(extra_args={"timeout": 300, "other": 1})
+    assert _scaled_request_timeout(settings, 1.0) is settings
+    assert _scaled_request_timeout(settings, 1.5).extra_args == {"timeout": 450, "other": 1}
+    assert settings.extra_args == {"timeout": 300, "other": 1}
+    assert _scaled_request_timeout(ModelSettings(), 4.0).extra_args is None
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,19 @@
 
 from __future__ import annotations
 
+import os
+
+
+# LiteLLM downloads its price map at import unless told to use the bundled one.
+# Tests that price models would otherwise depend on the network, and on whatever
+# upstream published today. Set before anything imports litellm.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+
+from typing import Any
+
 import pytest
+
+from strix.config.settings import TierSettings, VerificationSettings
 
 
 @pytest.fixture(autouse=True)
@@ -51,3 +63,25 @@ def _isolate_wallet_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for name in ("MPPX_ACCOUNT", "MPPX_STRIPE_SECRET_KEY", "MPPX_STRIPE_PAYMENT_METHOD"):
         monkeypatch.delenv(name, raising=False)
+
+
+def quiet_feature_settings() -> dict[str, Any]:
+    """The ``verification`` and ``tiers`` sections for tests that stub runner settings.
+
+    Every code-enforced check is off and no extra model tier is set, so a test
+    that drives ``run_strix_scan`` exercises only what it set up: no pre-pass,
+    phases, validators, scope gate or light model. Values are explicit so the
+    developer's environment cannot switch one back on.
+    """
+    return {
+        "verification": VerificationSettings(
+            STRIX_POC_VERIFY="off",
+            STRIX_VALIDATE_REPORTS=False,
+            STRIX_SCOPE_ENFORCE=False,
+            STRIX_STATIC_PREPASS=False,
+            STRIX_CALL_GRAPH=False,
+            STRIX_PHASES=False,
+            STRIX_AUDIT_LOG=False,
+        ),
+        "tiers": TierSettings(STRIX_LIGHT_MODEL=None, STRIX_FALLBACK_MODEL=None),
+    }

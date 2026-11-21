@@ -13,6 +13,7 @@ from uuid import uuid4
 from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.report import knowledge
 from strix.report.coverage import write_coverage
 from strix.report.pricing import resolve_litellm_model
 from strix.report.sarif import write_sarif
@@ -455,8 +456,10 @@ class ReportState:
 
         try:
             from strix.report.history import record_finding
+            from strix.report.knowledge import commit_for
 
-            record_finding(self.run_id, report)
+            refs = self.run_record.get("source_refs") or []
+            record_finding(self.run_id, report, commit_for(report, refs))
         except Exception:
             logger.debug("finding history update failed (non-fatal)", exc_info=True)
 
@@ -850,6 +853,7 @@ class ReportState:
 
         self._sync_llm_usage_record()
         self._save_artifacts()
+        knowledge.on_save(self.get_run_dir(), self.run_record, self.vulnerability_reports)
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)

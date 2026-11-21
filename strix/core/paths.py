@@ -5,7 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 
-RUNS_DIR_NAME = "strix_runs"
+STRIX_DIR_NAME = "strix_data"  # holds runs/, knowledge/ and findings/ side by side
+RUNS_DIR_NAME = f"{STRIX_DIR_NAME}/runs"
+KNOWLEDGE_DIR_NAME = f"{STRIX_DIR_NAME}/knowledge"
+FINDINGS_DIR_NAME = f"{STRIX_DIR_NAME}/findings"
 RUNTIME_STATE_DIR_NAME = ".state"
 RUN_RECORD_FILENAME = "run.json"
 

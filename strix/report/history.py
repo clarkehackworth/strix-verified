@@ -4,7 +4,7 @@ Each finding gets a content-addressed fingerprint so the system recognises
 recurrences, and humans can attach dispositions (false_positive, accepted, …)
 that are fed back into later scans as context.
 
-Store: ``~/.strix/findings/history.json`` — one flat JSON dict keyed by
+Store: ``./strix_data/findings/history.json`` — one flat JSON dict keyed by
 fingerprint.  Thread-safe, best-effort (a corrupt file is treated as empty).
 """
 
@@ -19,12 +19,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from strix.core.paths import FINDINGS_DIR_NAME
+
 
 logger = logging.getLogger(__name__)
 
 DISPOSITIONS = frozenset({"accepted", "false_positive", "risk_accepted", "deferred"})
 
-_STORE_DIR = Path.home() / ".strix" / "findings"
+_STORE_DIR = Path(FINDINGS_DIR_NAME)  # relative to cwd, next to strix_data/knowledge
 _STORE_PATH = _STORE_DIR / "history.json"
 _lock = threading.Lock()
 
@@ -65,8 +67,13 @@ def _save_locked(data: dict[str, Any]) -> None:
         logger.exception("failed to save finding history to %s", _STORE_PATH)
 
 
-def record_finding(run_id: str | None, report: dict[str, Any]) -> dict[str, Any]:
-    """Update the store for a filed finding. Returns the history entry."""
+def record_finding(
+    run_id: str | None, report: dict[str, Any], commit: str | None = None
+) -> dict[str, Any]:
+    """Update the store for a filed finding. Returns the history entry.
+
+    ``commit`` is the git commit of the code under test, when there is one.
+    """
     fp = fingerprint(report)
     report["finding_fingerprint"] = fp
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -84,6 +91,10 @@ def record_finding(run_id: str | None, report: dict[str, Any]) -> dict[str, Any]
         if rid not in entry.get("runs", []):
             entry.setdefault("runs", []).append(rid)
         entry["run_count"] = len(entry["runs"])
+        if commit:
+            entry.setdefault("first_seen_commit", commit)
+            entry["last_seen_commit"] = commit
+        entry.pop("not_reproduced", None)  # it is back
         store[fp] = entry
         _save_locked(store)
     return entry
@@ -105,6 +116,27 @@ def set_disposition(fp: str, disposition: str | None, reason: str = "", by: str 
             store[fp]["disposition_by"] = by or None
         _save_locked(store)
     return True
+
+
+def mark_not_reproduced(fp: str, run_id: str, commit: str) -> None:
+    """Record that a run re-testing this finding at ``commit`` did not file it again.
+
+    Not "fixed": that is a human call. Cleared when the finding is filed again.
+    """
+    with _lock:
+        store = _load_locked()
+        if fp in store:
+            store[fp]["not_reproduced"] = {"run": run_id, "commit": commit}
+            _save_locked(store)
+
+
+def set_corroboration(fp: str, seen: int, of: int) -> None:
+    """Record how many of ``of`` replicate runs filed this finding (repeat-and-vote)."""
+    with _lock:
+        store = _load_locked()
+        if fp in store:
+            store[fp]["corroboration"] = {"seen": seen, "of": of}
+            _save_locked(store)
 
 
 def get_entry(fp: str) -> dict[str, Any] | None:
@@ -134,6 +166,11 @@ def history_context_for_report(report: dict[str, Any]) -> str | None:
     parts = [
         f"This finding has appeared in {entry['run_count']} run(s), first {entry['first_seen']}."
     ]
+    if entry.get("first_seen_commit"):
+        parts.append(f"First seen at commit {entry['first_seen_commit'][:12]}.")
+    votes = entry.get("corroboration")
+    if isinstance(votes, dict):
+        parts.append(f"Filed by {votes.get('seen')} of {votes.get('of')} replicate runs.")
     disp = entry.get("disposition")
     if disp:
         parts.append(

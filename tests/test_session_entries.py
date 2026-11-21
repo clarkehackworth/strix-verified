@@ -302,14 +302,14 @@ def test_the_archive_upload_path_is_reserved() -> None:
 
 def test_a_large_bundle_stays_one_archive() -> None:
     files = [
-        {"workspace_path": f"/workspace/.strix/knowledge/issues/i{i}.md", "content": f"# {i}"}
+        {"workspace_path": f"/workspace/.strix_data/knowledge/issues/i{i}.md", "content": f"# {i}"}
         for i in range(2000)
     ]
 
     members = _members(build_extra_file_archive(files))
 
     assert len(members) == 2000
-    assert members[".strix/knowledge/issues/i1999.md"] == b"# 1999"
+    assert members[".strix_data/knowledge/issues/i1999.md"] == b"# 1999"
 
 
 @dataclass
@@ -413,7 +413,7 @@ async def test_extra_files_reach_every_backend_as_one_unpacked_archive(
             image="img",
             local_sources=[_source("repo", str(tmp_path))],
             extra_files=[
-                {"workspace_path": "/workspace/.strix/knowledge/org/notes.md", "content": "hi"},
+                {"workspace_path": "/workspace/.strix_data/knowledge/org/notes.md", "content": "hi"},
                 {"workspace_path": "/workspace/repo/inside.txt", "content": b"x"},
             ],
         )
@@ -436,7 +436,7 @@ async def test_extra_files_reach_every_backend_as_one_unpacked_archive(
 
     [(archive_path, archive)] = fake_session.writes
     assert archive_path == Path("/workspace/.strix-extra-files.tar")
-    assert _members(archive) == {".strix/knowledge/org/notes.md": b"hi"}
+    assert _members(archive) == {".strix_data/knowledge/org/notes.md": b"hi"}
     [argv] = fake_session.execs
     assert argv[:2] == ("sh", "-c")
     assert "--no-same-owner" in argv[2]

@@ -69,6 +69,13 @@ def test_dns_and_connection_errors_are_transient() -> None:
     assert execution._is_transient_model_error(TimeoutError("timed out")) is True
 
 
+def test_raw_midstream_httpx_errors_are_transient() -> None:
+    # The SDK wraps only errors from opening the request; a stall mid-stream
+    # surfaces as the bare httpx error.
+    assert execution._is_transient_model_error(httpx.ReadTimeout("ReadTimeout")) is True
+    assert execution._is_transient_model_error(httpx.RemoteProtocolError("peer closed")) is True
+
+
 def test_content_guardrail_is_not_retried() -> None:
     guardrail = APIError(
         "This content was flagged for possible cybersecurity risk",
@@ -243,3 +250,42 @@ async def test_run_cycle_strips_images_on_image_rejection(
     assert result is streams[1]
     assert attempts == 2
     assert strips == 1
+
+
+class _GrowingSession:
+    """Each failed attempt persists one turn first, as a streamed run does."""
+
+    def __init__(self) -> None:
+        self.items: list[Any] = []
+
+    async def get_items(self) -> list[Any]:
+        return list(self.items)
+
+
+class _ProgressThenFail(_FakeStream):
+    def __init__(self, session: _GrowingSession) -> None:
+        super().__init__(exc=TimeoutError("model stream hit stream_idle_timeout (300s)"))
+        self._session = session
+
+    async def stream_events(self) -> Any:
+        self._session.items.append({"role": "assistant", "content": "turn"})
+        async for event in super().stream_events():
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_run_cycle_retry_budget_resets_after_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_compact(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(execution, "_compact_session", _no_compact)
+    session = _GrowingSession()
+    failures = execution._MAX_TRANSIENT_MODEL_RETRIES * 2
+    streams: list[_FakeStream] = [_ProgressThenFail(session) for _ in range(failures)]
+    streams.append(_FakeStream())
+    result, attempts, _coordinator = await _run_once(monkeypatch, streams, session=session)
+
+    assert result is streams[-1]
+    assert attempts == failures + 1

@@ -75,6 +75,7 @@ logs/
 tensorboard/
 
 # Agent execution traces
+strix_data/
 strix_runs/
 agent_runs/
 

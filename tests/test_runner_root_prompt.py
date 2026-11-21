@@ -29,6 +29,7 @@ from strix.runtime import session_manager
 from strix.tools.load_skill.tool import load_skill
 from strix.tools.mcp import BearerAuth, McpConnectionConfig, McpConnectionRequest
 from strix.tools.mcp import client as mcp_client
+from tests.conftest import quiet_feature_settings
 
 
 _test_mcp_client = importlib.import_module("tests.test_mcp_client")
@@ -68,6 +69,7 @@ def _patch_engine_scaffold(
             extra_body=None,
         ),
         runtime=types.SimpleNamespace(max_context_images=3),
+        **quiet_feature_settings(),
         telemetry=types.SimpleNamespace(run_record_timings=False),
     )
     monkeypatch.setattr(runner, "load_settings", lambda: settings)
@@ -218,7 +220,7 @@ async def test_root_prompt_options_default_to_none(
     tmp_path: Any,
 ) -> None:
     """Without the new args, behavior is unchanged: no override, scope context as-is."""
-    scope_context = {"scope": "built-in"}
+    scope_context = {"scope": "built-in", "authorized_targets": []}
     captured = _patch_engine_scaffold(monkeypatch, tmp_path, scope_context)
 
     await runner.run_strix_scan(
@@ -230,7 +232,7 @@ async def test_root_prompt_options_default_to_none(
 
     kwargs = captured["kwargs"]
     assert kwargs["instructions_override"] is None
-    assert kwargs["system_prompt_context"] == {"scope": "built-in"}
+    assert kwargs["system_prompt_context"] == {"scope": "built-in", "authorized_targets": []}
 
 
 @pytest.mark.asyncio
@@ -242,7 +244,7 @@ async def test_mcp_available_flag_set_when_a_connection_attaches(
     plus a named ``mcp_connections`` inventory into the scan context that reaches
     every agent, so each agent sees which connections exist at the start while
     still being able to re-list them at run time via list_mcps."""
-    scope_context: dict[str, Any] = {"scope": "built-in"}
+    scope_context: dict[str, Any] = {"scope": "built-in", "authorized_targets": []}
     captured = _patch_engine_scaffold(monkeypatch, tmp_path, scope_context)
 
     request = McpConnectionRequest(
@@ -282,7 +284,7 @@ async def test_mcp_available_flag_absent_without_a_connection(
 ) -> None:
     """With no MCP connection, the scan context carries no MCP key at all, so the
     prompt's MCP section stays off."""
-    scope_context: dict[str, Any] = {"scope": "built-in"}
+    scope_context: dict[str, Any] = {"scope": "built-in", "authorized_targets": []}
     captured = _patch_engine_scaffold(monkeypatch, tmp_path, scope_context)
 
     monkeypatch.setattr(mcp_pkg, "load_user_mcp_configs", list)
@@ -305,7 +307,7 @@ async def test_unknown_tool_calls_are_returned_to_the_model(
     tmp_path: Any,
 ) -> None:
     """A hallucinated tool name must not end the scan."""
-    captured = _patch_engine_scaffold(monkeypatch, tmp_path, {})
+    captured = _patch_engine_scaffold(monkeypatch, tmp_path, {"authorized_targets": []})
 
     await runner.run_strix_scan(
         scan_config={"targets": [], "scan_mode": "deep"},

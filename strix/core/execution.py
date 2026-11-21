@@ -13,6 +13,7 @@ from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
 from agents import ItemHelpers, MessageOutputItem, RunConfig, Runner
 from agents.exceptions import AgentsException, MaxTurnsExceeded, UserError
 from agents.sandbox.errors import ExecTransportError
@@ -165,7 +166,8 @@ def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConf
     return replace(run_config, call_model_input_filter=_scrub)
 
 
-_MAX_TRANSIENT_MODEL_RETRIES = 5
+# 2+4+8+16+32+64+90+90 ~= 5 min of backoff: enough to ride out provider throttling.
+_MAX_TRANSIENT_MODEL_RETRIES = 8
 _TRANSIENT_MODEL_RETRY_BASE_DELAY_S = 2.0
 _TRANSIENT_MODEL_RETRY_MAX_DELAY_S = 90.0
 
@@ -185,13 +187,31 @@ def _is_transient_model_error(exc: BaseException) -> bool:
     if codex.is_content_guardrail_error(exc):
         return False
     if isinstance(
-        exc, APITimeoutError | APIConnectionError | TimeoutError | ConnectionError | OSError
+        exc,
+        APITimeoutError
+        | APIConnectionError
+        | TimeoutError
+        | ConnectionError
+        | OSError
+        # Raised raw mid-stream (ReadTimeout, RemoteProtocolError): the SDK only
+        # wraps errors from opening the request.
+        | httpx.TransportError,
     ):
         return True
     code = _model_error_status_code(exc)
     if code is not None:
         return code >= 400 and code not in (401, 402, 403, 404)
     return isinstance(exc, APIError)
+
+
+async def _made_progress(session: Session | None, pre_run_items: list[Any]) -> bool:
+    """Whether the failed attempt persisted any turn (streamed runs save each turn)."""
+    if session is None:
+        return False
+    try:
+        return len(await session.get_items()) > len(pre_run_items)
+    except Exception:  # noqa: BLE001 - unknown means no reset, the conservative choice
+        return False
 
 
 def _transient_model_retry_delay(attempt: int) -> float:
@@ -906,6 +926,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     )
                     input_data = []
                     continue
+            if _is_transient_model_error(exc) and await _made_progress(session, pre_run_items):
+                # The budget bounds consecutive failures, not failures over the agent's life.
+                model_retries = 0
             if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)

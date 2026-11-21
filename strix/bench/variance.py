@@ -2,7 +2,7 @@
 
 Run the same scan k times (same target, mode, model, budget), then:
 
-    python -m strix.bench.variance strix_runs/run-a strix_runs/run-b strix_runs/run-c
+    python -m strix.bench.variance strix_data/runs/run-a strix_data/runs/run-b strix_data/runs/run-c
 
 Reports findings per run, their coefficient of variation, the union of distinct
 defects across runs, how much of that union each single run found, and how many

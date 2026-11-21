@@ -21,7 +21,7 @@ from strix.report.poc_verify import REJECTING_STATUSES, run_poc
 def _resolve(run: str | None) -> Path:
     run_dir = run_dir_for(run) if run else latest_run_dir()
     if run_dir is None or not run_record_path(run_dir).is_file():
-        raise SystemExit(f"no run found{f' named {run}' if run else ''} under ./strix_runs")
+        raise SystemExit(f"no run found{f' named {run}' if run else ''} under ./strix_data/runs")
     return run_dir
 
 

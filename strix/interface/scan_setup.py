@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from strix.config import Settings, codex, load_settings
 from strix.core.paths import run_dir_for
+from strix.interface import git_state
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -255,6 +256,7 @@ def prepare_run(args: argparse.Namespace) -> None:
             cloned_path = clone_repository(repo_url, args.run_name, dest_name)
             target_info["details"]["cloned_repo_path"] = cloned_path
 
+    git_state.before_sources(args)  # fork hook: --ref, recorded commits
     args.local_sources = collect_local_sources(args.targets_info)
     args.local_sources.extend(stage_api_specs(args.targets_info, args.run_name))
     diff_scope = resolve_diff_scope_context(
@@ -272,6 +274,7 @@ def prepare_run(args: argparse.Namespace) -> None:
 
     attach_workspace_mount(args)
     _persist_run_record(args)
+    git_state.after_persist(args)  # fork hook: --since, commits into run.json
 
 
 def attach_workspace_mount(args: argparse.Namespace) -> None:

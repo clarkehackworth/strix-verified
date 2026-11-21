@@ -12,6 +12,7 @@ from strix.config import apply_config_override
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
 from strix.core.phases import resolve_skipped
+from strix.interface import git_state
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
 from strix.interface.update_check import self_update
 from strix.interface.utils import (
@@ -294,6 +295,8 @@ Strix Cloud:
         ),
     )
 
+    git_state.add_arguments(parser)  # fork hook: --ref, --since
+
     parser.add_argument(
         "--config",
         type=str,
@@ -379,7 +382,7 @@ Strix Cloud:
         const="",
         metavar="RUN_NAME",
         help=(
-            "Resume a prior scan by its run name (the dir under ./strix_runs/). "
+            "Resume a prior scan by its run name (the dir under ./strix_data/runs/). "
             "Picks up the root + every non-terminal subagent's full LLM history "
             "and agent topology. Skips fresh run-name generation. Without a "
             "name, opens a picker of the prior runs."
@@ -481,6 +484,7 @@ Strix Cloud:
                 "--resume picks up where the prior run left off, including the "
                 "original target list."
             )
+        git_state.on_resume_args(parser, args)  # fork hook: headless bare --resume
         if not args.resume.strip():
             # A bare --resume: main() opens the inline picker of prior runs
             # before anything launches; headless has nobody to pick, so it
@@ -657,3 +661,4 @@ def load_resume_state(args: argparse.Namespace) -> None:
             f"there's nothing to resume from. Pick a fresh --run-name "
             f"or remove --resume to start over with the same targets."
         )
+    git_state.on_resume_loaded(args, state)  # fork hook: source drift note

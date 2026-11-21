@@ -484,6 +484,18 @@ def main() -> None:
 
         sys.exit(getattr(run_tools, f"run_{sys.argv[1]}")(sys.argv[2:]))
 
+    # fork hook: commands over finished runs and the knowledge store
+    if len(sys.argv) > 1 and sys.argv[1] in (
+        "funnel",
+        "lost",
+        "corroborate",
+        "knowledge",
+        "synthesize",
+    ):
+        from strix.interface import insight_cli
+
+        sys.exit(insight_cli.run(sys.argv[1:]))
+
     if len(sys.argv) > 1 and sys.argv[1] == "disposition":
         from strix.interface.disposition_cli import run_disposition
 

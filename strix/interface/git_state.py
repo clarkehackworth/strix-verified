@@ -1,0 +1,649 @@
+"""Git identity for code targets: which commit a run tested, and what changed since.
+
+Modelled on previous research: ``(repo, ref@sha)`` addressing:
+
+- a moving ref (a branch) is resolved to its commit once, and the commit is what
+  ``run.json`` records (``source_refs``), so a run stays reproducible;
+- what a run learned is kept per repository and commit (:mod:`strix.report.knowledge`);
+- ``--ref`` scans a named branch/tag/commit from its own checkout instead of
+  whatever happens to be checked out;
+- ``--since`` starts a new run from a prior run's recorded commit: the diff since
+  then is the scope, and the prior findings ride along as context;
+- ``--resume`` notices that the source moved while the run was stopped.
+
+This is fork code. Upstream files call into it through one-line hooks (marked
+``# fork hook``) so that merging upstream stays a matter of keeping those lines:
+
+- ``cli_args.py``: :func:`add_arguments`, :func:`on_resume_args`, :func:`on_resume_loaded`
+- ``scan_setup.py``: :func:`before_sources`, :func:`after_persist`
+- ``report/state.py``: ``knowledge.on_save`` (and ``commit_for`` on the history call)
+- ``main.py``: dispatch to :mod:`strix.interface.insight_cli` (funnel, lost, corroborate,
+  knowledge, synthesize)
+
+``tests/test_git_state.py::test_hooks_are_wired_into_the_cli`` fails if a merge drops one.
+The diff helpers borrowed from ``interface/utils.py`` are imported by name, so an
+upstream rename shows up as an import error rather than a silent behaviour change.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from strix.core.paths import run_dir_for
+from strix.interface.utils import (
+    DiffScopeResult,
+    RepoDiffScope,
+    _classify_diff_entries,
+    _parse_name_status_z,
+    _run_git_command_raw,
+    build_diff_scope_instruction,
+    resolve_workspace_files,
+)
+from strix.report import knowledge
+from strix.report.history import get_entry
+from strix.report.runs import list_run_summaries
+from strix.report.writer import read_run_record, write_run_record
+
+
+if TYPE_CHECKING:
+    import argparse
+
+
+_MAX_LISTED = 100
+
+
+def _git(repo: Path | str, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def resolve_ref(repo: Path | str, ref: str = "") -> tuple[str, str]:
+    """``(label, sha)`` for ``ref`` in ``repo``; an empty ref means the current HEAD.
+
+    Only refs already present locally resolve. Nothing is fetched, and an unknown
+    ref raises instead of falling back to HEAD: a silent fallback would test a
+    different version than the one asked for.
+    """
+    if not ref:
+        sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if branch and branch != "HEAD":
+            return branch, sha
+        tag = _git(repo, "describe", "--tags", "--exact-match").stdout.strip()
+        return (tag or sha[:12]), sha
+
+    if ref.startswith("-"):
+        raise ValueError(f"--ref {ref}: not a valid git ref")
+    # origin/<ref> covers a fresh clone, where only the default branch is local.
+    for candidate in (ref, f"origin/{ref}"):
+        result = _git(repo, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}")
+        if result.returncode == 0:
+            return candidate, result.stdout.strip()
+    raise ValueError(
+        f"--ref {ref}: no such branch, tag or commit in {repo}. "
+        "Refs are not fetched for you; run `git fetch` first."
+    )
+
+
+def checkout_ref(repo: Path, ref: str, dest: Path | None = None) -> tuple[str, str, str]:
+    """Check ``ref`` out and return ``(path, label, sha)``.
+
+    With ``dest``, the commit goes into a local clone there and ``repo`` is left
+    untouched (a clone rather than a ``git worktree``, so git still works once
+    the tree is copied into the sandbox). Without it, ``repo`` itself is
+    detached at the commit: only for a clone Strix made and owns.
+    """
+    top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
+    if not top:
+        raise ValueError(f"--ref {ref}: {repo} is not a git repository")
+    label, sha = resolve_ref(repo, ref)
+    path = repo
+    if dest is not None:
+        if dest.exists():  # left by a killed run
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest = dest.resolve()
+        clone = _git(top, "clone", "--quiet", "--no-checkout", top, str(dest), timeout=1800)
+        if clone.returncode != 0:
+            raise ValueError(f"--ref {ref}: could not clone {top}: {clone.stderr.strip()}")
+        # The target may be a subdirectory of its repository.
+        path = dest / repo.resolve().relative_to(Path(top).resolve())
+        repo = dest
+    checkout = _git(repo, "checkout", "--quiet", "--detach", sha, timeout=1800)
+    if checkout.returncode != 0:
+        raise ValueError(f"--ref {ref}: checkout of {sha[:12]} failed: {checkout.stderr.strip()}")
+    return str(path), label, sha
+
+
+def materialize_ref(targets_info: list[dict[str, Any]], ref: str, run_name: str) -> None:
+    """Point every code target at ``ref``. Raises when there is no code target to pin."""
+    pinned = 0
+    for target in targets_info:
+        details = target["details"]
+        if target["type"] == "repository" and details.get("cloned_repo_path"):
+            _, label, _ = checkout_ref(Path(details["cloned_repo_path"]), ref)
+        elif target["type"] == "local_code" and details.get("target_path"):
+            source = details["target_path"]
+            # Under the run dir, not the OS temp dir: --resume needs it to still be there.
+            dest = run_dir_for(run_name) / "sources" / (details.get("workspace_subdir") or "repo")
+            details["target_path"], label, _ = checkout_ref(Path(source), ref, dest)
+            details["source_repo"] = source
+        else:
+            continue
+        details["ref_label"] = label
+        pinned += 1
+    if not pinned:
+        raise ValueError("--ref needs a repository or local directory target")
+
+
+def source_refs(targets_info: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The commit each git-backed code target is at, for ``run.json``.
+
+    ``origin`` is the target's identity across runs (the repo URL, or the local
+    path the user named), which is how ``--since`` finds a prior run of it.
+    """
+    refs: list[dict[str, Any]] = []
+    for target in targets_info:
+        details = target.get("details") or {}
+        if target.get("type") == "repository":
+            path, origin = details.get("cloned_repo_path"), details.get("target_repo")
+        elif target.get("type") == "local_code":
+            path = details.get("target_path")
+            origin = details.get("source_repo") or path
+        else:
+            continue
+        if not path or not Path(path).is_dir():
+            continue
+        label, sha = resolve_ref(path)
+        if not sha:  # not a git repository, or no commits yet
+            continue
+        # ponytail: tracked files only, so an untracked new file is not seen as
+        # dirty (nor diffed by --since). Hash the tree if that ever matters.
+        dirty = bool(_git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip())
+        refs.append(
+            {
+                "origin": origin,
+                # The root commit: the same for every clone and checkout path of
+                # one repository, so it keys what is known about it between runs.
+                "repo_id": min(_git(path, "rev-list", "--max-parents=0", "HEAD").stdout.split())[
+                    :16
+                ],
+                "source_path": path,
+                "workspace_subdir": details.get("workspace_subdir"),
+                "ref": details.get("ref_label") or label,
+                "sha": sha,
+                "dirty": dirty,
+            }
+        )
+    return refs
+
+
+def changed_files(repo: Path | str, sha: str) -> set[str]:
+    """Repo-relative paths that differ between commit ``sha`` and the tree at ``repo``."""
+    diff = _git(repo, "diff", "--name-only", "--no-renames", sha)
+    if diff.returncode != 0:
+        raise ValueError(
+            f"The prior run tested commit {sha[:12]}, which is no longer in '{repo}'. "
+            "Fetch it, or run a full scan (drop --since)."
+        )
+    return {line for line in diff.stdout.split("\n") if line}
+
+
+def _pick_snapshot(since: str, ref: dict[str, Any], exclude: str) -> dict[str, Any] | None:
+    """The snapshot ``--since`` means for one repository, or None.
+
+    ``since`` is a run name, else a branch/tag/commit that was scanned; empty
+    means the newest snapshot.
+    ponytail: newest by run start, not nearest ancestor of the tree under test.
+    Name the run or commit when the newest one is on an unrelated branch.
+    """
+    snaps = [s for s in knowledge.snapshots(ref["repo_id"]) if s["run"] != exclude]
+    if not since:
+        return snaps[0] if snaps else None
+    by_run = [s for s in snaps if s["run"] == since]
+    if by_run:
+        return by_run[0]
+    try:
+        _, sha = resolve_ref(ref["source_path"], since)
+    except ValueError:
+        return None
+    return next((s for s in snaps if s["sha"] == sha), None)
+
+
+def load_baseline(since: str, current: list[dict[str, Any]], run_dir: Path) -> dict[str, Any]:
+    """Start a run from what a prior run knew (``--since``).
+
+    Seeds ``run_dir`` from the knowledge store and returns ``shas`` (current
+    source path -> the commit the prior run tested), ``instruction``,
+    ``workspace_files`` (``PATH:DEST`` specs) and ``record`` (for ``run.json``).
+    """
+    picked = [(ref, snap) for ref in current if (snap := _pick_snapshot(since, ref, run_dir.name))]
+    if not picked:
+        raise ValueError(
+            f"--since {since}: no prior run by that name, and no scanned commit by that ref, "
+            "for this repository"
+            if since
+            else "--since: nothing is known about this repository yet "
+            "(needs a git target and one prior run of it; run a full scan first)"
+        )
+    snaps = [snap for _, snap in picked]
+    runs = sorted({snap["run"] for snap in snaps})
+    lines = [
+        f"This scan continues prior run(s) {', '.join(repr(run) for run in runs)} of the same "
+        "target. The code has changed since; the changed files listed below are everything "
+        "that differs.",
+    ]
+    shas: dict[str, str] = {}
+    changed: set[str] = set()
+    for ref, ref_snap in picked:
+        shas[ref["source_path"]] = ref_snap["sha"]
+        changed |= changed_files(ref["source_path"], ref_snap["sha"])
+        note = " (uncommitted changes included)" if ref["dirty"] else ""
+        if ref_snap.get("dirty"):
+            note += " (the prior run also had uncommitted changes, so the baseline is approximate)"
+        lines.append(
+            f"- {ref['origin']}: {ref_snap.get('ref')} @ {ref_snap['sha'][:12]} -> "
+            f"{ref['ref']} @ {ref['sha'][:12]}{note}"
+        )
+
+    findings = knowledge.prior_findings(snaps)
+    lines.append("")
+    if findings:
+        lines.append(f"Prior findings ({len(findings)}):")
+        lines.extend(_finding_line(f) for f in findings[:_MAX_LISTED])
+        if len(findings) > _MAX_LISTED:
+            lines.append(f"- ... ({len(findings) - _MAX_LISTED} more in the file below)")
+    else:
+        lines.append("No prior findings.")
+
+    files = knowledge.seed(snaps, run_dir, changed)
+    lines.extend(
+        [
+            "",
+            "What carries over from the prior run:",
+            "- Its coverage ledger and notes are already loaded (list_coverage, list_notes). "
+            "An entry marked STALE names code that has changed and was reopened as "
+            "needs_follow_up: re-test it and move it with update_coverage. An entry marked "
+            "'Carried' was not re-tested in this run; leave it unless the changes affect it.",
+            "- A prior finding whose code or endpoint is touched by the changes: re-test it. "
+            "Report it again if it still reproduces; if it is fixed, say so in the final report.",
+            "- A prior finding in unchanged code still stands. Do not spend budget re-deriving "
+            "it or report it again, but do use it as a lead: check whether the new changes "
+            "chain with it or widen its impact.",
+            "- A human disposition (e.g. false_positive) is context, not a binding decision.",
+        ]
+    )
+    if files:
+        lines.append(
+            "- Its records are in /workspace/prior-run/ (context, not a target). If "
+            "threat_model.md is there, review it against the changes and save the updated "
+            "model with save_threat_model instead of deriving one from scratch."
+        )
+    return {
+        "shas": shas,
+        "instruction": "\n".join(lines),
+        "workspace_files": files,
+        "record": {
+            "snapshots": [
+                {"origin": ref["origin"], "run": snap["run"], "sha": snap["sha"]}
+                for ref, snap in picked
+            ],
+            # Prior findings this run is asked to re-test, with the commit it tests them at.
+            "retest": knowledge.retest(snaps, changed, current),
+        },
+    }
+
+
+def load_context(
+    current: list[dict[str, Any]], run_dir: Path, retest: set[str] | None = None
+) -> dict[str, Any] | None:
+    """The branch's knowledge documents and prior findings, for every scan of a git target.
+
+    Mounts them under ``/workspace/knowledge/`` with the files changed since
+    they were written, and asks the agent to keep them current: what it saves
+    is written back by ``knowledge.update_branch``. The branch's consolidated
+    findings ride along as leads to re-test; under ``--since``, which lists its
+    own, ``retest`` names the ones it wants re-tested. Each finding to re-test
+    gets an open coverage entry, whose verdict ``knowledge.consolidate`` reads to
+    mark it remediated. Narrows nothing. Returns ``instruction``,
+    ``workspace_files`` (``PATH:DEST`` specs), ``record`` and ``changed_since``
+    (prior commit -> files changed since it).
+    """
+    if not current:
+        return None
+    lines = ["Knowledge base for this target, kept per branch between runs:"]
+    specs: list[str] = []
+    record = []
+    prior: list[dict[str, Any]] = []
+    changed_since: dict[str, list[str]] = {}
+    for ref in current:
+        index = knowledge.branch_findings(ref)
+        if index:
+            open_ = [
+                f
+                for f in knowledge._load(index, [])
+                if isinstance(f, dict)
+                and not f.get("remediated")
+                and (retest is None or f.get("finding_fingerprint") in retest)
+            ]
+            prior.extend(open_)
+            for sha in {str(f.get("last_seen_commit") or "") for f in open_} - {""}:
+                try:
+                    changed_since[sha] = sorted(changed_files(ref["source_path"], sha))
+                except ValueError:  # commit gone: nothing can be shown to have fixed it
+                    continue
+            if retest is None:
+                name = ref.get("workspace_subdir") or "repo"
+                specs.append(f"{index.resolve()}:prior-findings/{name}.json")
+        known = knowledge.branch_knowledge(ref)
+        if not known:
+            lines.append(f"- {ref['origin']} [{ref['ref']}]: nothing recorded yet.")
+            continue
+        sub = ref.get("workspace_subdir") or "repo"
+        docs = sorted(Path(known["dir"]).glob("*.md"))
+        specs.extend(f"{doc.resolve()}:knowledge/{sub}/{doc.name}" for doc in docs)
+        record.append({key: known.get(key) for key in ("branch", "run", "sha")})
+        lines.append(
+            f"- {ref['origin']} [{ref['ref']}]: /workspace/knowledge/{sub}/ "
+            f"({', '.join(doc.name for doc in docs)}), as of run '{known.get('run')}' on "
+            f"'{known.get('branch')}' @ {str(known['sha'])[:12]}."
+        )
+        try:
+            changed = sorted(changed_files(ref["source_path"], str(known["sha"])))
+        except ValueError:
+            lines.append("  That commit is gone, so what changed since is unknown.")
+            continue
+        shown = ", ".join(changed[:_MAX_LISTED]) + (" ..." if len(changed) > _MAX_LISTED else "")
+        lines.append(f"  Files changed since ({len(changed)}): {shown or 'none'}")
+    if specs:
+        lines.extend(
+            [
+                "",
+                "Read these documents before testing, to learn how the application works. They "
+                "are context, not a target and not coverage: test everything in scope and "
+                "report every finding you prove. They describe the commit named above, so "
+                "check what they say against each changed file.",
+            ]
+        )
+    knowledge.seed_retests(run_dir, prior)
+    if prior and retest is None:
+        lines.extend(["", f"Findings earlier runs filed on this branch ({len(prior)}):"])
+        lines.extend(
+            f"{_finding_line(f)} (last seen @ {str(f.get('last_seen_commit'))[:12]})"
+            for f in prior[:_MAX_LISTED]
+        )
+        if len(prior) > _MAX_LISTED:
+            lines.append(f"- ... ({len(prior) - _MAX_LISTED} more)")
+        lines.append(
+            "Their full reports are in /workspace/prior-findings/ (context, not a target). "
+            "They are leads, not results: this scan's report must stand on its own. Re-test "
+            "each one early. File it again if it still reproduces (it is recognised as the "
+            "same finding); if it no longer does, say in the final report that it is fixed. "
+            "Also check whether a new change chains with one or widens its impact, and do "
+            "not let them narrow the scan: test everything else in scope as usual. A human "
+            "disposition (e.g. false_positive) is context, not a binding decision."
+        )
+    if prior:
+        lines.extend(
+            [
+                "",
+                f"Each of the {len(prior)} earlier finding(s) to re-test has an open coverage "
+                "entry (list_coverage: needs_follow_up, risk area 'prior finding: ...'). Close "
+                "it with update_coverage once you have re-tested it:",
+                "- reported: it still reproduces and you filed it again.",
+                "- ruled_out: it is remediated. Use this only when both hold: a code change "
+                "made since the commit it was last seen at fixes it, and it no longer "
+                "reproduces. In evidence, name the changed file, say what the code does now "
+                "that stops the attack, and say how you re-tested. This marks the finding "
+                "remediated for later runs, and is checked against the files that changed.",
+                "- Otherwise leave it needs_follow_up and say what you saw: not reproducing "
+                "is not the same as fixed.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "Keep the knowledge base current. What you save replaces the branch's document "
+            "for later runs; a document you do not save is kept as it is. Save each one in "
+            "full, revised from the existing document when there is one:",
+            "- Threat model: save_threat_model.",
+            '- Architecture: create_note with category "wiki" and title "architecture": '
+            "purpose, components and what each is responsible for, request and data flows, "
+            "data stores and external dependencies, and where authentication and "
+            "authorization are enforced.",
+            '- Inputs and outputs: a wiki note titled "input-output". For an API, each endpoint '
+            "with its parameters and response format; for a CLI, its commands, flags, "
+            "streams and exit codes; for another kind of program, the equivalent.",
+            "- Any other long-lived document: one wiki note each, titled by its name.",
+        ]
+    )
+    return {
+        "instruction": "\n".join(lines),
+        "workspace_files": specs,
+        "record": record,
+        "changed_since": changed_since,
+    }
+
+
+def _finding_line(finding: dict[str, Any]) -> str:
+    # Report text came from a model reading the target: keep each on one line.
+    def clean(value: Any) -> str:
+        return " ".join(str(value or "").split())[:200]
+
+    where = [clean(finding.get("endpoint"))]
+    locations = finding.get("code_locations")
+    where.extend(
+        clean(loc.get("file"))
+        for loc in (locations if isinstance(locations, list) else [])[:3]
+        if isinstance(loc, dict)
+    )
+    line = f"- [{clean(finding.get('severity'))}] {clean(finding.get('title'))}"
+    if any(where):
+        line += " — " + ", ".join(w for w in where if w)
+    entry = get_entry(str(finding.get("finding_fingerprint") or "")) or {}
+    if entry.get("first_seen_commit"):
+        line += f" (first seen @ {clean(entry['first_seen_commit'])[:12]})"
+    if entry.get("disposition"):
+        line += f" (human disposition: {clean(entry['disposition'])})"
+    return line
+
+
+def drift_note(recorded: Any) -> str:
+    """What changed in the sources since a run started, for the agent it resumes.
+
+    ponytail: always measured from the run's first commit, so a second resume
+    repeats the first one's list. Re-record source_refs per resume if that grates.
+    """
+    notes: list[str] = []
+    for ref in recorded if isinstance(recorded, list) else []:
+        if not isinstance(ref, dict) or not ref.get("sha"):
+            continue
+        path = str(ref.get("source_path") or "")
+        if not Path(path).is_dir():
+            continue
+        label, sha = resolve_ref(path)
+        if not sha or sha == ref["sha"]:
+            continue
+        diff = _git(path, "diff", "--name-only", str(ref["sha"]))
+        files = diff.stdout.split("\n") if diff.returncode == 0 else []
+        files = [f for f in files if f]
+        notes.append(
+            f"{ref.get('origin') or path}: {ref.get('ref')} @ {str(ref['sha'])[:12]} -> "
+            f"{label} @ {sha[:12]}"
+        )
+        notes.extend(f"- {f}" for f in files[:_MAX_LISTED])
+        if len(files) > _MAX_LISTED:
+            notes.append(f"- ... ({len(files) - _MAX_LISTED} more files)")
+    if not notes:
+        return ""
+    return "\n".join(
+        [
+            "The source code changed while this run was stopped. Changed files:",
+            *notes,
+            "Conclusions you reached about these files may be stale: re-check any finding or "
+            "dismissed lead that touches them, and test the new code, before carrying on "
+            "from where you left off.",
+        ]
+    )
+
+
+def since_scope(local_sources: list[dict[str, Any]], shas: dict[str, str]) -> DiffScopeResult:
+    """The diff scope for ``--since``: everything that differs from the prior commit.
+
+    A plain tree diff against the working tree, not upstream's merge-base diff:
+    it includes uncommitted edits and stays right when the branch was switched
+    or rebased in between. Same result shape as ``resolve_diff_scope_context``.
+    """
+    scopes = []
+    for source in local_sources:
+        path = str(source.get("source_path") or "")
+        sha = shas.get(path)
+        if not sha:
+            continue
+        changed_files(path, sha)  # raises a clear error when the commit is gone
+        diff = _run_git_command_raw(
+            Path(path),
+            ["diff", "--name-status", "-z", "--find-renames", "--find-copies", sha],
+        )
+        classified = _classify_diff_entries(_parse_name_status_z(diff.stdout))
+        scopes.append(
+            RepoDiffScope(
+                source_path=path,
+                workspace_subdir=source.get("workspace_subdir"),
+                base_ref="prior run",
+                merge_base=sha,
+                added_files=classified["added_files"],
+                modified_files=classified["modified_files"],
+                renamed_files=classified["renamed_files"],
+                deleted_files=classified["deleted_files"],
+                analyzable_files=classified["analyzable_files"],
+            )
+        )
+    instruction = build_diff_scope_instruction(scopes)
+    metadata = {
+        "active": True,
+        "mode": "since",
+        "repos": [scope.to_metadata() for scope in scopes],
+        "total_repositories": len(scopes),
+        "total_analyzable_files": sum(len(scope.analyzable_files) for scope in scopes),
+        "total_deleted_files": sum(len(scope.deleted_files) for scope in scopes),
+    }
+    return DiffScopeResult(
+        active=True, mode="since", instruction_block=instruction, metadata=metadata
+    )
+
+
+# --- Hooks: the only entry points upstream files call --------------------------
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--ref",
+        type=str,
+        metavar="REF",
+        help=(
+            "Branch, tag or commit of the code target to scan, instead of whatever is "
+            "checked out. Resolved to a commit once and scanned from its own checkout; "
+            "your working tree is left alone. The ref must already be fetched."
+        ),
+    )
+    parser.add_argument(
+        "--since",
+        type=str,
+        nargs="?",
+        const="",
+        metavar="RUN_OR_REF",
+        help=(
+            "Continue from a prior run of the same repository: scope the scan to what "
+            "changed since the commit that run tested, with what it learned (coverage, "
+            "notes, findings, threat model) carried over. Takes a run name or a scanned "
+            "branch/tag/commit; without a value, the newest prior run. With --scope-mode "
+            "full, carries the context without narrowing the scope."
+        ),
+    )
+
+
+def on_resume_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Validate ``--resume`` against our flags; derive the run for a bare headless one."""
+    if args.ref or args.since is not None:
+        parser.error(
+            "Cannot combine --resume with --ref/--since: a resumed run keeps the "
+            "source it started with. Start a new run with --since <run_name> instead."
+        )
+    if args.resume.strip() or not args.non_interactive:
+        return
+    # Nobody to ask, so derive it: the newest run that was interrupted. With none,
+    # resume stays blank and upstream reports the error with the run list.
+    unfinished = [
+        run.run_name for run in list_run_summaries() if run.resumable and run.status != "completed"
+    ]
+    if unfinished:
+        args.resume = unfinished[0]
+
+
+def on_resume_loaded(args: argparse.Namespace, state: dict[str, Any]) -> None:
+    """Tell a resumed agent what changed in the source, ahead of the user's new text."""
+    drift = drift_note(state.get("source_refs"))
+    if drift:
+        extra = getattr(args, "user_explicit_instruction", None)
+        args.user_explicit_instruction = f"{drift}\n\n{extra}" if extra else drift
+
+
+def before_sources(args: argparse.Namespace) -> None:
+    """Before the run's sources are collected: pin ``--ref`` and note each commit."""
+    ref = getattr(args, "ref", None)
+    if ref:
+        materialize_ref(args.targets_info, ref, args.run_name)
+    args.source_refs = source_refs(args.targets_info)
+
+
+def after_persist(args: argparse.Namespace) -> None:
+    """After upstream wrote ``run.json``: apply ``--since`` and add our keys to the record.
+
+    Runs last so upstream's own preparation is untouched. In ``--since`` mode it
+    replaces whatever diff scope upstream resolved, rebuilding the instruction
+    from the user's own text.
+    """
+    run_dir = run_dir_for(args.run_name)
+    record = read_run_record(run_dir)
+    record["source_refs"] = args.source_refs
+    since = getattr(args, "since", None)
+    baseline = load_baseline(since, args.source_refs, run_dir) if since is not None else None
+    context = load_context(
+        args.source_refs, run_dir, set(baseline["record"]["retest"]) if baseline else None
+    )
+    known = context["instruction"] if context else ""
+    if baseline:
+        blocks = [baseline["instruction"]]
+        if args.scope_mode != "full":
+            scope = since_scope(args.local_sources, baseline["shas"])
+            args.diff_scope = scope.metadata
+            blocks.append(scope.instruction_block)
+        blocks.extend([known, getattr(args, "user_instruction", None) or ""])
+        args.instruction = "\n\n".join(block for block in blocks if block)
+        args.workspace_files = [
+            *(getattr(args, "workspace_files", None) or []),
+            *resolve_workspace_files(baseline["workspace_files"]),
+        ]
+        record.update(baseline=baseline["record"], diff_scope=args.diff_scope)
+    elif context:
+        args.instruction = "\n\n".join(
+            block for block in (known, getattr(args, "instruction", None)) if block
+        )
+    if context:
+        args.workspace_files = [
+            *(getattr(args, "workspace_files", None) or []),
+            *resolve_workspace_files(context["workspace_files"]),
+        ]
+        record.update(knowledge=context["record"], changed_since=context["changed_since"])
+    if context or baseline:
+        record.update(instruction=args.instruction, workspace_files=args.workspace_files)
+    write_run_record(run_dir, record)
