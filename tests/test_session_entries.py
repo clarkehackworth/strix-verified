@@ -413,7 +413,10 @@ async def test_extra_files_reach_every_backend_as_one_unpacked_archive(
             image="img",
             local_sources=[_source("repo", str(tmp_path))],
             extra_files=[
-                {"workspace_path": "/workspace/.strix_data/knowledge/org/notes.md", "content": "hi"},
+                {
+                    "workspace_path": "/workspace/.strix_data/knowledge/org/notes.md",
+                    "content": "hi",
+                },
                 {"workspace_path": "/workspace/repo/inside.txt", "content": b"x"},
             ],
         )

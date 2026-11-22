@@ -114,7 +114,7 @@ def test_every_core_class_is_backed_by_a_real_skill() -> None:
     phantom-gap guard, so the denominator would quietly shrink."""
     risk_skills = {e["name"] for e in get_available_skills().get("vulnerabilities", [])}
 
-    assert CORE_WEB_CLASSES <= risk_skills
+    assert risk_skills >= CORE_WEB_CLASSES
 
 
 def test_recorded_risk_class_is_not_reported_as_a_gap() -> None:
