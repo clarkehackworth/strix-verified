@@ -118,6 +118,17 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
         ("cors", "cross origin resource sharing", "access control allow origin"),
     ),
     "csrf": (True, ("csrf", "cross site request forgery")),
+    "graphql_authorization": (
+        True,
+        (
+            "graphql",
+            "graphql authorization",
+            "graphql introspection",
+            "graphql schema exposure",
+            "graphql idor",
+            "graphql mass assignment",
+        ),
+    ),
     "header_injection": (True, ("header injection", "host header", "crlf")),
     "http_request_smuggling": (True, ("request smuggling", "desync")),
     "idor": (True, ("idor", "object level authorization", "bola", "direct object reference")),

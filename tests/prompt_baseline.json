@@ -1,6 +1,6 @@
 {
-  "fingerprint": "96ddbbe8088e36d0",
-  "chars": 850585,
-  "benchmark": "clickjacking skill: driven trusted-pixel-click PoC via agent-browser",
+  "fingerprint": "b7fc924465f28301",
+  "chars": 852940,
+  "benchmark": "graphql_authorization gated class + versioned endpoint probes",
   "growth_reason": null
 }

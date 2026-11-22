@@ -39,6 +39,8 @@ POST /gql             {"query":"{__typename}"}
 GET  /graphql?query={__typename}
 ```
 
+Also probe API-version prefixes — `/api/v1/graphql`, `/api/v2/graphql`, `/v2/graphql`, … — and any `/graphql` path harvested from crawling or JS bundles. A versioned endpoint (`/api/v2/graphql`) is a common location that the fixed list above misses.
+
 Check for GraphiQL/Playground exposure with credentials enabled (cross-origin with cookies can leak data via postMessage bridges).
 
 **Schema Acquisition**
