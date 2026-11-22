@@ -1,6 +1,6 @@
 {
-  "fingerprint": "27811f3bd8cffe5a",
-  "chars": 846625,
-  "benchmark": "promote agentic_system_security, input_validation, query_language_injection to core",
+  "fingerprint": "96ddbbe8088e36d0",
+  "chars": 850585,
+  "benchmark": "clickjacking skill: driven trusted-pixel-click PoC via agent-browser",
   "growth_reason": null
 }
