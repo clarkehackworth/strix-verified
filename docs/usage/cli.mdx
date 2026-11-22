@@ -97,6 +97,35 @@ strix (--target <target> | --target-list <path>) [options]
   always runs.
 </ParamField>
 
+<ParamField path="--ref" type="string">
+  Branch, tag or commit of the code target to scan, instead of whatever is
+  checked out. Resolved to a commit once and scanned from its own checkout; the
+  working tree is left alone. The ref must already be fetched. The commit is
+  recorded in `run.json` under `source_refs`.
+</ParamField>
+
+<ParamField path="--since" type="string">
+  Continue from a prior run of the same repository (a run name, or a scanned
+  branch/tag/commit; with no value, the newest prior run). The scan is scoped to
+  what changed since the commit that run tested, and its coverage, notes,
+  findings and threat model are carried over; entries naming changed files are
+  reopened as `needs_follow_up`. With `--scope-mode full`, the context is carried
+  without narrowing the scope. This is the default when the repository has a
+  prior run.
+</ParamField>
+
+<ParamField path="--fresh" type="boolean">
+  Do not continue from the newest prior run: scan the whole target, with the
+  branch's knowledge and findings loaded as background only. The run brings the
+  notes and threat model up to date and saves them back under its commit.
+</ParamField>
+
+<Note>
+  `--ref`, `--since` and `--fresh` cannot be combined with `--resume`: a resumed
+  run keeps the source it started with, and is told which files changed while
+  it was stopped.
+</Note>
+
 <ParamField path="--config" type="string">
   Path to a custom config file (JSON) to use instead of `~/.strix/cli-config.json`.
 </ParamField>
@@ -197,7 +226,7 @@ strix --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yam
 
 ## Run Commands
 
-These read a finished run in `strix_runs/` (the latest when `RUN` is omitted)
+These read a finished run in `strix_data/runs/` (the latest when `RUN` is omitted)
 and make no model calls.
 
 ```bash
@@ -208,6 +237,41 @@ strix reprove [RUN]       # re-run stored PoCs in a fresh sandbox; writes reprov
 
 `reprove` sends the PoCs to the original targets again: only run it while you
 are still authorized to test them. PoCs filed as not re-runnable are skipped.
+
+### Insight commands
+
+These work over finished runs and the knowledge store. Only `corroborate -k`
+(it runs scans) and `synthesize` call a model.
+
+```bash
+strix funnel [RUN ...]                  # how many findings survive each check: filed → validated → real → reachable → PoC-proven
+strix lost [RUN] [--against OLD]        # the stage at which each prior finding was lost (default OLD: the run it continued)
+strix corroborate RUN RUN ...           # vote across replicate runs; writes corroboration.json and stamps history
+strix corroborate -k 3 -- <scan args>   # run the scan 3 times first, then vote (costs 3 scans)
+strix knowledge verify|list             # integrity checks and contents of ./strix_data/knowledge
+strix synthesize [RUN] [--doc NAME]     # architecture, secure-code-review, refactoring, attack-surface-profile, input-output
+```
+
+`synthesize` writes to `<run>/synthesis/` (one model call per document) and
+copies the documents into the branch's knowledge folder unless a later run has
+written there. An existing branch document is updated section by section; a
+reply that was cut off, or that would shrink the document by more than half,
+stays in the run folder only.
+
+### Finding dispositions
+
+Findings keep a content-addressed fingerprint across runs in
+`./strix_data/findings/history.json`. Human dispositions are passed to later
+validators as context.
+
+```bash
+strix disposition list [--disposition D]                        # findings and their dispositions
+strix disposition set FINGERPRINT D [--reason TEXT] [--by NAME] # D: accepted, false_positive, risk_accepted, deferred
+strix disposition clear FINGERPRINT
+```
+
+See [Scanning & Verification Architecture](/advanced/architecture) for how
+these fit together.
 
 ## Exit Codes
 

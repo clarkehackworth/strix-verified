@@ -1,0 +1,353 @@
+---
+title: "Scanning & Verification Architecture"
+description: "How a scan runs, how findings are proven, and what carries between runs"
+---
+
+This page describes how a scan runs in this fork, from target resolution to the
+final report, and how each finding is checked before it counts. The theme
+throughout: **checks that upstream asked for in prompts are enforced in code.**
+An agent can forget an instruction; it cannot skip a tool refusal.
+
+## The big picture
+
+```mermaid
+flowchart TD
+    CLI["strix -n -t ... (--ref / --since / --fresh)"] --> GIT["git_state: pin commit,<br/>load knowledge + prior findings"]
+    GIT --> PRE["Runner pre-work (source targets)<br/>call graph + static pre-pass"]
+    PRE --> ROOT["Root agent (orchestrates only)"]
+    ROOT -->|spawns| W["Worker agents<br/>(main or light model)"]
+    W -->|create_vulnerability_report| RT["Report tool"]
+    RT --> SC{"Scope guard"}
+    SC -->|out of scope| REF1["Refused"]
+    SC --> POC["PoC oracle:<br/>re-run PoC in sandbox"]
+    POC -->|enforce + fails| REF2["Refused, output attached"]
+    POC --> FILE["Finding filed<br/>(axes, fidelity, history)"]
+    FILE -->|runner spawns, in code| V["Validator agent(s)<br/>fresh context"]
+    V --> VERD["record_validation_verdict"]
+    ROOT -->|advance_phase / finish_scan| GATE{"Phase gates"}
+    GATE -->|unmet| ROOT
+    GATE --> REP["Report + artifacts<br/>verification section, SARIF, funnel"]
+    REP --> KNOW["Knowledge store + consolidated<br/>branch findings + history"]
+```
+
+## 1. Target and commit resolution
+
+Code: `strix/interface/git_state.py`
+
+For git-backed code targets the commit under test is pinned before anything
+else happens, so a run is reproducible:
+
+| Flag | Behavior |
+|---|---|
+| `--ref <branch\|tag\|sha>` | Resolve once to a commit, scan it from its own checkout. The working tree is untouched. |
+| `--since [RUN\|REF]` | Continue from a prior run of the same repository. Scope becomes the diff since that run's commit; its coverage, notes, threat model and findings are carried in. |
+| _(no flag, prior run exists)_ | Same as a bare `--since`: continue the newest prior run. |
+| `--fresh` | Scan everything. Prior knowledge is loaded as background only; nothing is narrowed or skipped. |
+
+Every run records each code target's commit in `run.json` under `source_refs`.
+A `--resume` cannot be combined with these flags (a resumed run keeps the source
+it started with) but is told which files changed while it was stopped.
+
+## 2. Runner pre-work
+
+Code: `strix/core/runner.py`, `strix/core/source_analysis.py`,
+`strix/tools/static_candidates/`
+
+Before any agent starts, for source (white-box) targets:
+
+1. **Call graph** (`STRIX_CALL_GRAPH`). Built inside the sandbox: Python via
+   `ast`, JS/TS/Go/Java via ast-grep. Gives agents `code_callers` /
+   `code_callees` and labels each static candidate with whether an entry point
+   reaches it.
+2. **Static pre-pass** (`STRIX_STATIC_PREPASS`, fresh scans only). The runner
+   runs opengrep, gitleaks and trivy once. Raw output lands in
+   `/workspace/.source-aware/`; hits are grouped into **static candidates** and
+   seeded into a ledger. Diff-scoped scans track only hits in changed files;
+   quick scans cap at 25 candidates (`STRIX_STATIC_MAX_CANDIDATES` otherwise).
+3. **Closure cache.** `ruled_out` / `not_applicable` closures from earlier runs
+   are reapplied when rule, file content hash and prompt fingerprint all match
+   (`~/.strix/cache/static-closures.json`). About one carried closure in five is
+   reopened for a spot re-check each run, a different fifth each time.
+
+The runner also configures the audit log, scope allowlist, model tiers, and
+phase state, then hands the root agent its task.
+
+## 3. Agents and roles
+
+Code: `strix/agents/factory.py`, `strix/core/tiers.py`
+
+Roles are enforced by **toolset**, not prompt:
+
+| Role | Can | Cannot |
+|---|---|---|
+| **Root** | Plan, spawn workers, read source, write threat model, `advance_phase`, `finish_scan` | File, revise or delete findings; replay requests |
+| **Worker** | Test, file findings, record coverage, close static candidates | Spawn once testing is closed (validation/report phases) |
+| **Validator** | Read notes/threat model, replay proxy requests, run code, `record_validation_verdict` | File, revise or delete findings; spawn agents; be messaged or stopped by other agents |
+
+`STRIX_MAX_ACTIVE_AGENTS` caps concurrent workers (validators excluded).
+
+**Model tiers.** `STRIX_LLM` does the testing. `STRIX_LIGHT_MODEL` runs
+sub-agents whose skills are all reconnaissance or tooling (and dedupe).
+`STRIX_FALLBACK_MODEL` takes over an agent once if the provider refuses on
+content policy. `STRIX_VALIDATOR_MODEL` runs validators. Each agent's usage is
+priced on the model it actually ran.
+
+## 4. Phases (headless scans)
+
+Code: `strix/core/phases.py`, `strix/tools/phases/tools.py`
+
+```
+recon → threat_model → testing → validation → report
+ 15%        5%           60%        10%         10%     (share of --max-budget)
+```
+
+The root calls `advance_phase` to move on; the call is refused while the
+current phase's gate fails. `finish_scan` walks every remaining phase and is
+refused if any gate fails. Gates are pure functions over recorded facts:
+
+| Phase | Gate |
+|---|---|
+| recon | Something was recorded (a note or coverage entry). |
+| threat_model | A threat model is saved for at least one target. |
+| testing | No workers still running; no open static candidates; every **core risk class** has an agent or a coverage row. |
+| validation | No finding awaiting a validator verdict. |
+
+Budget exhaustion lifts the static-candidate, core-class and validation gates
+so a scan can always end; what was left open is reported as unreviewed.
+When a phase spends its share of the budget, the root gets a one-time notice.
+`--skip-phases` / `--only-phases` remove phases (never `report`). Phase state
+persists, so a resume continues where it stopped. Interactive runs have no
+phases: the user decides what happens next.
+
+### Core risk classes
+
+Code: `strix/report/coverage.py` (`_VULN_CLASSES`)
+
+A single registry maps each vulnerability class to `(core, phrasings)`. Adding
+a class is one row plus a skill file in `strix/skills/vulnerabilities/`.
+`core=True` classes must be dispositioned in standard/deep scans: either some
+agent carried the skill, or a coverage row records it (including
+`not_applicable` with a reason).
+
+Current core set (32): agentic_system_security, authentication_jwt,
+broken_function_level_authorization, business_logic, clickjacking,
+client_side_controls, cors, csrf, header_injection, http_request_smuggling,
+idor, information_disclosure, input_validation, insecure_deserialization,
+insecure_file_uploads, llm_prompt_injection, mass_assignment, nosql_injection,
+open_redirect, path_traversal_lfi_rfi, prototype_pollution,
+query_language_injection, race_conditions, rce, sql_injection, ssrf, ssti,
+weak_password_detection, web_cache_deception, web_cache_poisoning, xss, xxe.
+
+Two gap checks feed the report and `coverage.json`:
+
+- `dispatch_coverage_gaps` — core classes that never got an agent **or** a row
+  (blocks the testing gate).
+- `skill_coverage_gaps` — classes an agent carried but never recorded.
+
+## 5. Filing a finding
+
+Code: `strix/tools/reporting/tool.py`
+
+`create_vulnerability_report` runs these checks, in order, before anything is
+stored:
+
+1. **Field validation**, including `reachability` (`demonstrated` /
+   `not_demonstrated`; the latter requires `reachability_gap` naming the
+   missing step).
+2. **Scope guard** (`strix/core/scope_guard.py`). In headless runs with
+   `STRIX_SCOPE_ENFORCE`, a report (or proxy replay) aimed at a host outside
+   the authorized targets and their subdomains is refused.
+   `STRIX_SCOPE_EXTRA_HOSTS` widens the list.
+3. **Audit log health.** With `STRIX_AUDIT_LOG` on, a broken log refuses new
+   findings: a finding that cannot be traced to its model exchanges is not
+   accepted.
+4. **PoC oracle** (below).
+5. **Dedupe**, then storage. The result carries `poc_verification`,
+   `proof_fidelity` and any prior **history** for this fingerprint.
+6. **Validator spawn** (below) — requested by the tool, performed by the runner.
+
+`update_vulnerability_report` with a new `poc_script_code` re-runs the oracle
+under the same rules and re-validates.
+
+### PoC oracle
+
+Code: `strix/report/poc_verify.py`
+
+The filed `poc_script_code` (python, bash or node) is executed in the sandbox
+under a small output contract:
+
+```python
+print("STRIX_POC_START")                   # first, always
+print("STRIX_POC_CONTROL: ok")             # control case did NOT show the effect
+print("STRIX_POC_EVIDENCE: <one line>")    # the effect that was observed
+sys.exit(0)   # 0 demonstrated · 3 not demonstrated · 4 precondition unmet
+```
+
+The verdict comes from the exit code and markers, never from prose:
+
+| Status | Condition |
+|---|---|
+| `verified` | exit 0, evidence line present, control not `failed` |
+| `not_reproduced` | exit 3; or exit 0 without evidence; or control `failed` |
+| `no_contract` | `STRIX_POC_START` never printed |
+| `error` | crash / undefined exit code |
+| `precondition_unmet` | exit 4 |
+| `not_executable` / `timeout` | not runnable code, or exceeded `STRIX_POC_TIMEOUT` |
+| `not_rerun` | reporter declared `poc_rerunnable=false` with a reason |
+
+With `STRIX_POC_VERIFY=enforce` (default): `not_reproduced`, `no_contract` and
+`error` are **refused**; unproven statuses cannot carry `confidence: high`. A
+one-shot PoC (`not_rerun`) keeps `high` only when its single run was captured
+in `http_exchange_ids`. `warn` records the verdict only; `off` skips execution.
+
+### Independent validators
+
+Code: `strix/core/validation.py`, `strix/tools/validation/tools.py`
+
+For every filed finding the runner spawns `STRIX_VALIDATOR_COUNT` (1–5)
+validator agents. Each starts with a clean context containing **the claim and
+the PoC only** — never the reporter's technical analysis, counterevidence,
+confidence or evidence narrative. Its job is to refute. It records:
+
+- `verdict`: `confirmed` / `refuted` / `inconclusive`
+- `claim_correct`: is the weakness real? (`yes` / `no` / `unclear`)
+- `reached`: did an attacker reach it? (independent of the above)
+
+With a panel, verdicts are aggregated by majority. A refuted finding is **never
+deleted** by a machine verdict; it is kept and flagged for human review. Human
+dispositions from the history store (e.g. `false_positive`) are passed to the
+validator as context. Validations started before a crash are respawned on
+resume.
+
+## 6. How a finding is graded
+
+All grades are pure functions over recorded fields, so the same report always
+lands in the same band.
+
+**Disposition** (`strix/report/verification.py`) — what happened:
+
+| Disposition | Rule |
+|---|---|
+| `needs_review` | Validator refuted and did not agree the weakness is real |
+| `dormant` | `reachability=not_demonstrated`, or refuted on reach but claim correct |
+| `confirmed` | Validator confirmed **and** PoC verified |
+| `validated` | Validator confirmed, PoC not verified |
+| `poc_verified` | PoC verified, no confirming verdict |
+| `unverified` | None of the above |
+| `dependency` | Known-CVE dependency finding |
+
+**Proof fidelity** (`strix/report/proof.py`) — how much evidence exists, strongest first:
+`full_exploit` (PoC verified + confirmed + reachable) → `verified_poc` →
+`validated_claim` → `demonstrated` (PoC ran, unproven status) → `theoretical`;
+`disputed` when refuted.
+
+**Axes and priority** (`strix/report/axes.py`):
+
+```
+priority_score = severity·40 + exploitability·30 + confidence·20 + scope·10   (0–100)
+```
+
+with severity (critical…info), exploitability (proven / demonstrated /
+theoretical / unknown), confidence (high/medium/low) and scope
+(remote_unauthenticated … physical). Stored on each report and in SARIF.
+
+**Funnel** (`strix/report/funnel.py`) — how many findings survive each stage:
+filed → validator gave a verdict → weakness is real → attacker path reached →
+PoC verified by system. Written to `funnel.json` on every save.
+
+## 7. Outputs
+
+Per run, in `strix_data/runs/<run>/`:
+
+| File | Fork additions |
+|---|---|
+| `penetration_test_report.md` | Generated **Finding Verification** section |
+| `vulnerabilities.json`, `vulnerabilities/*.md` | `poc_verification`, `validation`, `reachability`, axes, fidelity |
+| `findings.sarif` | `properties.strix.verification`, axes |
+| `run.json` | `verification_summary`, `source_refs`, phase history, `out_of_scope_hosts`, prompt fingerprint, `max_budget_usd` |
+| `coverage.json` | dispatch and skill gaps |
+| `funnel.json`, `corroboration.json`, `reprove.json` | from the insight commands |
+| `llm_audit.jsonl` | with `STRIX_AUDIT_LOG`: redacted verbatim exchanges, tagged by agent |
+
+`--fail-on-verified` makes the headless exit code count only findings the
+system verified (PoC passed, validator confirmed, or both).
+
+## 8. What carries between runs
+
+```mermaid
+flowchart LR
+    RUN["Finished run"] -->|snapshot| KS["strix_data/knowledge/&lt;repo_id&gt;/&lt;sha&gt;/&lt;run&gt;/"]
+    RUN -->|update| BR["knowledge/&lt;repo_id&gt;/branches/&lt;branch&gt;/<br/>threat_model.md, architecture.md, ..."]
+    RUN -->|consolidate| BF["strix_data/findings/&lt;repo_id&gt;/branches/&lt;branch&gt;/<br/>vulnerabilities.json"]
+    RUN -->|fingerprint| H["strix_data/findings/history.json"]
+    KS --> NEXT["Next run"]
+    BR --> NEXT
+    BF -->|leads to re-test| NEXT
+    H -->|dispositions| NEXT
+```
+
+- **Knowledge store** (`strix/report/knowledge.py`). Keyed by `repo_id` (the
+  repository's root commit, so every clone shares it) and commit. A carried
+  entry stays trusted only if none of the files it names changed; otherwise it
+  is reopened as `needs_follow_up`. Branch documents are read first by every
+  scan of a git target from `/workspace/knowledge/`.
+- **Consolidated branch findings.** Every scan gets the branch's findings as
+  leads (full reports in `/workspace/prior-findings/`) and an open coverage
+  entry per lead. A finding is marked `remediated` only when the agent closed
+  that entry `ruled_out` **and** a file the finding names changed since it was
+  last seen. Not reproducing alone is not enough. Filing it again clears the
+  mark.
+- **History** (`strix/report/history.py`). Content-addressed fingerprints;
+  humans attach dispositions (`accepted`, `false_positive`, `risk_accepted`,
+  `deferred`) with `strix disposition`.
+- **Integrity** (`strix/report/invariants.py`). `strix knowledge verify` checks
+  the stores for silent corruption (bad keys, empty snapshots, carried entries
+  without a source, findings without history).
+
+## 9. Commands over finished runs
+
+AI-free unless noted.
+
+| Command | What it does |
+|---|---|
+| `strix verify [RUN]` | Check the run's artifacts agree with each other |
+| `strix trace [RUN] ID` | Model exchanges behind a finding (needs `STRIX_AUDIT_LOG`) |
+| `strix reprove [RUN]` | Re-run stored PoCs in a fresh sandbox; exit 1 if any result changed. **Sends traffic to targets.** |
+| `strix funnel [RUN...]` | Survival per verification stage |
+| `strix lost [RUN] [--against OLD]` | Where each missing prior finding was lost: deleted, carried, not examined, reopened, judged absent |
+| `strix corroborate RUN RUN...` | Vote across replicate runs; `-k N -- <scan args>` runs N scans first (**costs N scans**) |
+| `strix knowledge verify\|list` | Integrity check / listing of the knowledge store |
+| `strix synthesize [RUN] [--doc NAME]` | **Model calls.** Architecture, secure-code-review, refactoring, attack-surface-profile, input-output documents |
+| `strix disposition list\|set\|clear` | Manage human dispositions on persistent findings |
+
+## 10. Measuring changes
+
+Prompt and skill files are pinned by `tests/prompt_baseline.json`; `run.json`
+records the prompt fingerprint. Changing a prompt means measuring, then
+re-recording:
+
+```bash
+python -m strix.bench.variance strix_data/runs/run-a strix_data/runs/run-b   # run-to-run variance
+python -m strix.bench.ground_truth score corpus.yaml --case ID=VULN_RUN      # recall vs. known fixes
+python -m strix.bench.prompt_baseline --benchmark "<what you measured>"
+```
+
+## Module map
+
+| Concern | Module |
+|---|---|
+| Git pinning, `--since`, knowledge load | `strix/interface/git_state.py` |
+| Pre-work: call graph, static baseline | `strix/core/source_analysis.py`, `strix/tools/static_candidates/` |
+| Phases and gates | `strix/core/phases.py`, `strix/tools/phases/tools.py` |
+| Roles / toolsets | `strix/agents/factory.py` |
+| Model tiers | `strix/core/tiers.py` |
+| Scope allowlist | `strix/core/scope_guard.py` |
+| Filing checks | `strix/tools/reporting/tool.py` |
+| PoC oracle | `strix/report/poc_verify.py` |
+| Validators | `strix/core/validation.py`, `strix/tools/validation/tools.py` |
+| Grading | `strix/report/verification.py`, `proof.py`, `axes.py`, `funnel.py` |
+| Coverage registry and gaps | `strix/report/coverage.py` |
+| Cross-run state | `strix/report/knowledge.py`, `history.py`, `invariants.py`, `delta.py`, `corroborate.py` |
+| Synthesis docs | `strix/report/synthesis.py` |
+| Audit log | `strix/llm/audit_log.py` |
+| Run commands | `strix/interface/run_tools.py`, `insight_cli.py`, `disposition_cli.py` |

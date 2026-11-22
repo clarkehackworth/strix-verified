@@ -40,6 +40,54 @@
 
 ---
 
+## How This Fork Differs From Upstream
+
+This is a fork of [usestrix/strix](https://github.com/usestrix/strix) (forked at `a1ccf777`). Upstream relies on prompts to ask agents to validate findings, stay in scope, and cover the attack surface. **This fork moves those checks into code**, so a finding counts only when the system observed it, and a scan cannot finish quietly with whole vulnerability classes untested. Full details: [Scanning & Verification Architecture](docs/advanced/architecture.mdx).
+
+**Finding verification**
+- **PoC oracle** - every filed `poc_script_code` is re-run in the sandbox under a marker + exit-code contract (`STRIX_POC_START` / `STRIX_POC_CONTROL` / `STRIX_POC_EVIDENCE`, exit `0`/`3`/`4`). In `enforce` mode (default) a PoC that doesn't demonstrate the finding is refused, and `confidence: high` requires a verified PoC.
+- **Independent validators** - the runner spawns a fresh-context validator per finding (or a majority-vote panel with `STRIX_VALIDATOR_COUNT`). It sees the claim and PoC, never the reporter's reasoning, and tries to refute it. Refuted findings are kept for human review, never deleted.
+- **Graded, not just filed** - each finding gets a disposition (`confirmed`, `validated`, `poc_verified`, `dormant`, `needs_review`, …), a proof-fidelity level (`full_exploit` → `theoretical`), and a 0-100 priority score across severity / exploitability / confidence / scope. `reachability=not_demonstrated` keeps a proven weakness whose attacker path wasn't shown instead of dropping it.
+- **`--fail-on-verified`** - CI exit code counts only system-verified findings. SARIF carries `properties.strix.verification`.
+
+**Guardrails and coverage**
+- **Roles in code** - the root agent can't file or edit findings; validators can't file, spawn, or be stopped. `STRIX_MAX_ACTIVE_AGENTS` caps workers.
+- **Tracked phases** (headless) - `recon → threat_model → testing → validation → report`, each with a budget share and a gate checked by `advance_phase` / `finish_scan`.
+- **Core risk-class gate** - 32 core classes (OWASP + PortSwigger topics: SQLi, XSS, SSRF, CSRF, IDOR, XXE, CORS, clickjacking, cache poisoning/deception, request smuggling, prototype pollution, prompt injection, …) must each get an agent or an explicit `not_applicable` before testing can close.
+- **Static pre-pass + call graph** - for source targets the runner runs opengrep, gitleaks and trivy before agents start; every grouped hit must be closed (`confirmed` / `ruled_out` / `open_proof_gap` / `not_applicable`). A sandbox-built call graph labels reachability and gives agents `code_callers` / `code_callees`.
+- **Scope enforcement** - headless proxy replays and reports aimed at out-of-scope hosts are refused; stray hosts seen in traffic are recorded in `run.json`.
+- **Audit log** - `STRIX_AUDIT_LOG` writes redacted verbatim LLM exchanges; `strix trace` shows the exchanges behind any finding.
+- **Model tiers** - `STRIX_LIGHT_MODEL` for recon/tooling agents, `STRIX_FALLBACK_MODEL` on content refusals, `STRIX_VALIDATOR_MODEL` to decorrelate validators.
+- **Budget by default** - `--max-budget` defaults by scan mode (quick $10, standard $25, deep $50); `none` disables it.
+
+**Memory across runs (git targets)**
+- **`--ref`, `--since`, `--fresh`** - scan a pinned commit from its own checkout; re-scans continue the newest prior run by default, scoped to what changed, with coverage, notes, threat model and findings carried over.
+- **Knowledge store** - `strix_data/knowledge/<repo>/…` keeps per-commit snapshots and each branch's latest documents; `strix_data/findings/…` keeps consolidated per-branch findings that every later scan re-tests. A finding is marked `remediated` only when re-testing ruled it out *and* its code changed.
+- **Finding history** - content-addressed fingerprints with human dispositions (`strix disposition set <fp> false_positive`) fed back to validators.
+
+**New commands** (AI-free unless noted)
+
+```bash
+strix verify [RUN]               # artifacts agree with each other
+strix reprove [RUN]              # re-run stored PoCs in a fresh sandbox (hits targets again)
+strix trace [RUN] ID             # model exchanges behind a finding
+strix funnel [RUN...]            # filed → validated → real → reachable → PoC-proven
+strix lost [RUN] --against OLD   # where each missing prior finding was lost
+strix corroborate RUN RUN...     # vote across replicate runs (-k N runs N scans)
+strix knowledge verify|list      # integrity of ./strix_data/knowledge
+strix synthesize [RUN]           # (model calls) architecture, code review, attack surface, I/O docs
+strix disposition list|set|clear # human dispositions on findings
+```
+
+**Also**
+- More skills: clickjacking (trusted pixel-click PoC), CORS, web cache poisoning/deception, WebSocket, client-side controls, input validation, plus GraphQL, SQLi, info-disclosure and counterevidence extensions.
+- Output moved from `strix_runs/` to `strix_data/runs/`, alongside `knowledge/` and `findings/`.
+- Prompts and skills pinned by `tests/prompt_baseline.json`; `strix.bench.variance` and `strix.bench.ground_truth` measure run-to-run variance and recall.
+
+All new settings are documented in the [configuration reference](docs/advanced/configuration.mdx#finding-verification-and-guardrails).
+
+---
+
 
 ## Strix Overview
 
@@ -368,6 +416,8 @@ See the [LLM Providers documentation](https://docs.strix.ai/llm-providers/overvi
 ## Documentation
 
 Full documentation is available at **[docs.strix.ai](https://docs.strix.ai)** - including detailed guides for usage, CI/CD integrations, skills, and advanced configuration.
+
+Fork-specific docs live in this repo: [Scanning & Verification Architecture](docs/advanced/architecture.mdx), [configuration reference](docs/advanced/configuration.mdx), and [CLI reference](docs/usage/cli.mdx).
 
 ## Contributing
 

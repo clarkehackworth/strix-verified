@@ -67,6 +67,7 @@
             "group": "Advanced",
             "pages": [
               "advanced/configuration",
+              "advanced/architecture",
               "advanced/skills",
               "contributing"
             ]

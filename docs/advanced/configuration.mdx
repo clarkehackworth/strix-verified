@@ -237,7 +237,7 @@ unless you pass one.
 
 ```bash
 # Run-to-run variance across k runs of the same scan
-python -m strix.bench.variance strix_runs/run-a strix_runs/run-b strix_runs/run-c
+python -m strix.bench.variance strix_data/runs/run-a strix_data/runs/run-b strix_data/runs/run-c
 
 # Recall against known security fixes
 python -m strix.bench.ground_truth commands corpus.yaml --workdir /tmp/gt
@@ -301,7 +301,7 @@ changing them, measure, then re-record with
 When remote OTEL vars are not set, Strix still writes complete run telemetry locally to:
 
 ```bash
-strix_runs/<run_name>/events.jsonl
+strix_data/runs/<run_name>/events.jsonl
 ```
 
 When remote vars are set, Strix dual-writes telemetry to both local JSONL and the remote OTEL endpoint.
