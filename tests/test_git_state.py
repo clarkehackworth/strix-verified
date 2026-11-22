@@ -351,7 +351,7 @@ def test_hooks_are_wired_into_the_cli(
     # The branch's documents: written on save, read by the next scan of any branch.
     branch = tmp_path / "knowledge" / first["source_refs"][0]["repo_id"] / "branches" / "main"
     assert (branch / "architecture.md").read_text() == "how it works\n"
-    plain = prepare("-t", str(repo), "--ref", "feat", "--instruction", "check auth")
+    plain = prepare("-t", str(repo), "--ref", "feat", "--fresh", "--instruction", "check auth")
     assert plain["knowledge"][0]["run"] == first["run_name"]
     assert "Files changed since (1): a.py" in plain["instruction"]
     assert plain["instruction"].endswith("check auth")
@@ -360,7 +360,8 @@ def test_hooks_are_wired_into_the_cli(
     )
     assert "baseline" not in plain
 
-    second = prepare("-t", str(repo), "--ref", "feat", "--since", "--instruction", "check auth")
+    # A re-scan with no flag continues the newest prior run, same as a bare --since.
+    second = prepare("-t", str(repo), "--ref", "feat", "--instruction", "check auth")
     assert second["source_refs"][0]["ref"] == "feat"
     assert second["baseline"]["snapshots"][0]["run"] == first["run_name"]
     assert second["diff_scope"]["repos"][0]["modified_files"] == ["a.py"]

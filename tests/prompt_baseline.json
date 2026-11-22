@@ -1,6 +1,6 @@
 {
-  "fingerprint": "7628b21d7e6717a4",
-  "chars": 782286,
-  "benchmark": "no live scan run; root prompt documents validators and phases (unit tests only)",
-  "growth_reason": null
+  "fingerprint": "e707f50458fa738c",
+  "chars": 810807,
+  "benchmark": "no live scan run; re-pinned after merging upstream skill/prompt changes (a1ccf777, cce68922, b1dfe059)",
+  "growth_reason": "growth is upstream's (merge 6e0db388), not local prompt edits; unmeasured"
 }

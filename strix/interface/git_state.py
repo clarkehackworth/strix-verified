@@ -566,16 +566,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "changed since the commit that run tested, with what it learned (coverage, "
             "notes, findings, threat model) carried over. Takes a run name or a scanned "
             "branch/tag/commit; without a value, the newest prior run. With --scope-mode "
-            "full, carries the context without narrowing the scope."
+            "full, carries the context without narrowing the scope. This is the default "
+            "when the repository has a prior run; pass --fresh to opt out."
+        ),
+    )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help=(
+            "Do not continue from the newest prior run automatically: scan the whole "
+            "target, with the branch's knowledge and findings as background only."
         ),
     )
 
 
 def on_resume_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Validate ``--resume`` against our flags; derive the run for a bare headless one."""
-    if args.ref or args.since is not None:
+    if args.ref or args.since is not None or getattr(args, "fresh", False):
         parser.error(
-            "Cannot combine --resume with --ref/--since: a resumed run keeps the "
+            "Cannot combine --resume with --ref/--since/--fresh: a resumed run keeps the "
             "source it started with. Start a new run with --since <run_name> instead."
         )
     if args.resume.strip() or not args.non_interactive:
@@ -616,6 +625,13 @@ def after_persist(args: argparse.Namespace) -> None:
     record = read_run_record(run_dir)
     record["source_refs"] = args.source_refs
     since = getattr(args, "since", None)
+    # A re-scan continues the newest prior run by default (--fresh opts out).
+    if (
+        since is None
+        and not getattr(args, "fresh", False)
+        and any(_pick_snapshot("", ref, run_dir.name) for ref in args.source_refs)
+    ):
+        since = ""
     baseline = load_baseline(since, args.source_refs, run_dir) if since is not None else None
     context = load_context(
         args.source_refs, run_dir, set(baseline["record"]["retest"]) if baseline else None
