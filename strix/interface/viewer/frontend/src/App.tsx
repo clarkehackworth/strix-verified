@@ -17,10 +17,7 @@ import { getSeverityDot } from "@/lib/vulnerability-utils";
 import VulnerabilityDetail from "@/components/vulnerability/VulnerabilityDetail";
 import { ContentSection } from "@/components/vulnerability/ContentSection";
 import { IssueSeveritySummary } from "@/components/IssueSeveritySummary";
-import AgentGraph from "@/components/live/AgentGraph";
-import { buildGraphAgents } from "@/components/live/AgentTranscript";
-import AgentDetailModal from "@/components/live/AgentDetailModal";
-import { ScanPromptComposer } from "@/components/live/ScanPromptComposer";
+import AgentExplorer from "@/components/live/AgentExplorer";
 import { severityCounts, type ParsedRunSummary } from "@/lib/local-run-parser";
 import {
   fetchAll,
@@ -249,11 +246,6 @@ export default function App() {
     userSetView("history");
   }, [refreshRuns, userSetView]);
 
-  const onPastRunsVerified = useCallback(async () => {
-    await refreshAuth();
-    await refreshRuns();
-  }, [refreshAuth, refreshRuns]);
-
   const onForget = useCallback(async () => {
     await forgetAuth();
     await refreshAuth();
@@ -302,7 +294,7 @@ export default function App() {
             </a>
             {run && <LiveIndicator finished={run.finished} />}
             <div className="ml-auto flex items-center gap-3">
-              {verified && runs && !runs.locked && runs.runs.length > 0 && (
+              {runs && !runs.locked && runs.runs.length > 0 && (
                 <RunSwitcher
                   runs={runs}
                   activeRun={activeRun}
@@ -365,7 +357,6 @@ export default function App() {
                 runs={runs}
                 activeRun={activeRun}
                 onSelectRun={selectRun}
-                onVerified={() => void onPastRunsVerified()}
               />
             </div>
           ) : !run && !error ? (
@@ -776,43 +767,14 @@ function TabButton({
 
 function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
   const { agents, events } = run.transcript;
-  const graphAgents = useMemo(() => buildGraphAgents(agents, events), [agents, events]);
-  // Clicking a graph node opens the agent's transcript in a modal; no node selected means no modal.
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedAgent = selectedId ? (agents.find((a) => a.id === selectedId) ?? null) : null;
-
   // Live steering is only possible in-process (canSteer) while the scan runs.
   const steerable = canSteer && !run.finished;
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
-        <div className="flex items-center gap-2">
-          <Bot className="w-4 h-4 text-[#888]" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-white">Agent graph</h2>
-          <span className="text-xs text-[#666]">
-            {agents.length} agent{agents.length === 1 ? "" : "s"}
-          </span>
-        </div>
-        <p className="mt-1 mb-4 text-xs text-[#666]">
-          Click an agent to open its full transcript.
-        </p>
-        <div className="h-[480px] rounded-lg border border-[#1a1a1a] overflow-hidden">
-          <AgentGraph
-            agents={graphAgents}
-            selectedAgentId={selectedId}
-            onSelectAgent={(id) => setSelectedId(id)}
-            eventsLoaded
-            eventsEmpty={graphAgents.size === 0}
-            scanCompleted={run.finished}
-          />
-        </div>
-      </div>
+      <AgentExplorer agents={agents} events={events} steerable={steerable} />
 
-      {/* Live steering: only in-process while the scan runs. Otherwise omitted. */}
-      {steerable && <ScanPromptComposer agents={agents} />}
-
-      {/* Re-run always routes to Strix Cloud. */}
+      {/* Paid: re-run always routes to Strix Cloud. Hidden until reimplemented locally.
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
         <p className="text-sm font-semibold text-white">Run this pentest with more depth</p>
         <p className="mt-0.5 text-xs text-[#666]">Run this pentest again in Strix Cloud.</p>
@@ -835,14 +797,7 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
           />
         </div>
       </div>
-
-      <AgentDetailModal
-        open={selectedAgent !== null}
-        agent={selectedAgent}
-        events={events}
-        steerable={steerable}
-        onClose={() => setSelectedId(null)}
-      />
+      */}
     </div>
   );
 }

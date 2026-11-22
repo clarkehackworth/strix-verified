@@ -163,16 +163,6 @@ body {
   animation: dialog-panel-out 200ms ease forwards;
 }
 
-/* Agent detail modal: fade only (no scale) and faster. Its panel holds the full
-   transcript, and animating a transform on that much DOM janks; fading the
-   overlay (the panel inherits its opacity) stays cheap and snappy. */
-.agent-modal[data-state="open"] {
-  animation: dialog-overlay-in 140ms ease;
-}
-.agent-modal[data-state="closed"] {
-  animation: dialog-overlay-out 140ms ease forwards;
-}
-
 /* Tab content transition. */
 @keyframes tab-in {
   from {

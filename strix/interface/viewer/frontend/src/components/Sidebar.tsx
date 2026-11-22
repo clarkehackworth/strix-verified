@@ -269,6 +269,7 @@ export default function Sidebar({
                 onClick={onOpenEmail}
               />
             )}
+            {/* Paid platform features, hidden until reimplemented locally.
             <NavItem
               icon={<IoChatbubblesOutline className="h-4 w-4" />}
               label="Feedback & support"
@@ -311,6 +312,7 @@ export default function Sidebar({
                 )
               }
             />
+            */}
           </div>
         </nav>
 
