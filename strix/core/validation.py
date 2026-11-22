@@ -50,7 +50,7 @@ def make_validator_spawner(
     root_context: Callable[[], dict[str, Any]],
     event_sink: Any = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
-) -> Callable[[str], Awaitable[str | None]] | None:
+) -> Callable[..., Awaitable[str | None]] | None:
     """Return ``spawn_validator(report_id)``, or ``None`` when validation is off.
 
     ``root_context`` returns the root agent's tool context; validators are its
@@ -108,7 +108,7 @@ def make_validator_spawner(
         )
         return result  # noqa: RET504
 
-    async def spawn_validator(report_id: str) -> str | None:
+    async def spawn_validator(report_id: str, *, resume: bool = False) -> str | None:
         state = get_global_report_state()
         report = next(
             (r for r in (state.vulnerability_reports if state else []) if r.get("id") == report_id),
@@ -140,12 +140,23 @@ def make_validator_spawner(
 
         # Panel mode: spawn N validators
         pending_slots = [{"verdict": "pending", "validator_agent_id": None} for _ in range(count)]
+        prior = (report.get("validation") or {}).get("validators")
+        if resume and isinstance(prior, list) and len(prior) == count:
+            # A resume re-runs only the validators that never recorded.
+            pending_slots = [
+                slot
+                if isinstance(slot, dict) and slot.get("verdict") not in (None, "pending")
+                else {"verdict": "pending", "validator_agent_id": None}
+                for slot in prior
+            ]
         state.set_system_fields(
             report_id,
             {"validation": {"validators": pending_slots, "expected_count": count}},
         )
         agent_ids = []
         for i in range(count):
+            if pending_slots[i]["verdict"] != "pending":
+                continue
             result = await _spawn_one(report_id, report, f" #{i + 1}")
             aid = result.get("agent_id")
             agent_ids.append(aid)
@@ -155,7 +166,8 @@ def make_validator_spawner(
             {"validation": {"validators": pending_slots, "expected_count": count}},
         )
         return (
-            f"{count} independent validators ({', '.join(str(a) for a in agent_ids)}) started; "
+            f"{len(agent_ids)} independent validators "
+            f"({', '.join(str(a) for a in agent_ids)}) started; "
             "their majority verdict is recorded when all finish"
         )
 
@@ -171,10 +183,14 @@ def _is_pending(validation: dict[str, Any]) -> bool:
 
 
 def pending_validation_ids() -> list[str]:
-    """Report ids whose validation was started but never recorded (resume)."""
+    """Report ids whose validation never recorded (resume).
+
+    A report with no validation record at all counts too: the run was
+    interrupted after the report was filed but before its validator started.
+    """
     state = get_global_report_state()
     return [
         str(r["id"])
         for r in (state.vulnerability_reports if state else [])
-        if _is_pending(r.get("validation") or {})
+        if not r.get("validation") or _is_pending(r["validation"])
     ]

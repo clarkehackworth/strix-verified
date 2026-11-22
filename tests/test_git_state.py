@@ -270,6 +270,7 @@ def test_since_over_two_repositories_merges_what_each_prior_run_learned(
         lib_run,
         {
             "run_name": "run-lib",
+            "status": "completed",
             "start_time": "2026-11-02T00:00:00+00:00",
             "source_refs": [lib_ref],
         },
@@ -341,7 +342,7 @@ def test_hooks_are_wired_into_the_cli(
     )
     state = ReportState(first["run_name"])
     state.hydrate_from_run_dir()
-    state.save_run_data()  # knowledge.on_save
+    state.save_run_data(status="completed")  # knowledge.on_save
 
     _git(repo, "checkout", "-q", "-b", "feat")
     (repo / "a.py").write_text("two\n")
@@ -367,6 +368,12 @@ def test_hooks_are_wired_into_the_cli(
     assert second["diff_scope"]["repos"][0]["modified_files"] == ["a.py"]
     assert second["instruction"].startswith("This scan continues prior run")
     assert second["instruction"].endswith("check auth")
+
+    # An interrupted run is never a baseline: the next scan is not diff-scoped to it.
+    state.run_record["status"] = "interrupted"
+    state.save_run_data()
+    third = prepare("-t", str(repo), "--ref", "feat", "--instruction", "check auth")
+    assert "baseline" not in third
 
     # on_resume_args (derives the run) and on_resume_loaded (drift note).
     (run_dir / ".state" / "agents.json").write_text("{}")

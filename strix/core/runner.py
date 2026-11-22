@@ -740,9 +740,11 @@ async def run_strix_scan(
 
         if is_resume and spawn_validator is not None:
             for report_id in pending_validation_ids():
-                await spawn_validator(report_id)
+                await spawn_validator(report_id, resume=True)
 
-        initial_input: Any = [] if is_resume else root_task
+        # On resume the task is seeded only if root's session is still empty
+        # (interrupted before its first turn); otherwise its history drives it.
+        initial_input: Any = root_task
 
         # Resume + new ``--instruction``: SDK replay drives root from
         # agents.db with ``initial_input=[]``, so a brand-new instruction
@@ -818,7 +820,8 @@ async def run_strix_scan(
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "stopped")
         return None
-    except (asyncio.CancelledError, KeyboardInterrupt):
+    # SystemExit: the headless CLI's SIGINT handler exits from inside the loop.
+    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
         logger.info("Scan %s interrupted by the user", scan_id)
         if root_id is not None:
             with contextlib.suppress(Exception):

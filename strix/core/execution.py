@@ -24,6 +24,7 @@ from openai import (
 )
 
 from strix.config import codex
+from strix.core.agents import TERMINAL_STATUSES
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
@@ -245,11 +246,17 @@ async def _salvage_stream_to_session(
 async def _seed_and_prepare_first_input(
     session: Session | None, initial_input: Any, *, start_parked: bool
 ) -> Any:
-    """Persist the opening input up front so it survives a first-turn crash."""
-    if initial_input and session is not None and not start_parked:
+    """Persist the opening input up front so it survives a first-turn crash.
+
+    A resume passes the agent's task again: it is committed only when the
+    session is still empty (interrupted between registration and the first
+    seed) and dropped when the session already holds the agent's history.
+    """
+    del start_parked  # a parked agent still needs its task in the session
+    if initial_input and session is not None:
         with contextlib.suppress(Exception):
-            if await seed_initial_input(session, initial_input):
-                return []
+            await seed_initial_input(session, initial_input)
+            return []
     return initial_input
 
 
@@ -500,7 +507,9 @@ async def respawn_subagents(
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
         stale_validators: list[str] = []
         for aid, status, md in agents_snapshot:
-            if not interactive and status not in {"running", "waiting"}:
+            # Only a finished agent is skipped: an interrupted one can be in any
+            # non-terminal state (running, waiting, budget_paused).
+            if not interactive and status in TERMINAL_STATUSES:
                 continue
             if coordinator.parent_of.get(aid) is None or aid == root_id:
                 continue
@@ -551,7 +560,15 @@ async def respawn_subagents(
                 parent_id=parent_id,
                 task=str(md.get("task", "")),
                 skills=child_skills,
-                initial_input=[],
+                # Seeded only if the session is empty (interrupted before its first turn).
+                initial_input=child_initial_input(
+                    name=name,
+                    child_id=child_id,
+                    parent_id=str(parent_id),
+                    task=str(md.get("task", "")),
+                    parent_history=[],
+                    finish_tool=subagent_finish_tool(parent_ctx),
+                ),
                 start_parked=start_parked,
                 event_sink=event_sink,
                 hooks=hooks,

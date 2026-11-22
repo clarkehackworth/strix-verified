@@ -206,11 +206,14 @@ def _pick_snapshot(since: str, ref: dict[str, Any], exclude: str) -> dict[str, A
     Name the run or commit when the newest one is on an unrelated branch.
     """
     snaps = [s for s in knowledge.snapshots(ref["repo_id"]) if s["run"] != exclude]
-    if not since:
-        return snaps[0] if snaps else None
     by_run = [s for s in snaps if s["run"] == since]
     if by_run:
         return by_run[0]
+    # Only a finished run is a baseline: one interrupted part-way would scope
+    # the new scan to the diff and skip everything it never got to. Resume it.
+    snaps = [s for s in snaps if s.get("status") == "completed"]
+    if not since:
+        return snaps[0] if snaps else None
     try:
         _, sha = resolve_ref(ref["source_path"], since)
     except ValueError:
