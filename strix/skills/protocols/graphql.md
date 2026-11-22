@@ -55,6 +55,18 @@ If disabled, infer schema via:
 - Type coercion errors exposing field structure
 - Error taxonomy: different codes for "unknown field" vs "unauthorized field" reveal existence
 
+**Introspection Defense Bypass**
+
+Introspection "disabled" via a naive regex on `__schema{` is defeated by characters GraphQL ignores but the filter doesn't — insert a space, newline, or comma between `__schema` and `{`:
+```graphql
+query{__schema
+{queryType{name}}}
+```
+If introspection is blocked only on POST, retry over GET with the query URL-encoded (note `%0A` = newline), or POST with `application/x-www-form-urlencoded`:
+```
+GET /graphql?query=query%7B__schema%0A%7BqueryType%7Bname%7D%7D%7D
+```
+
 **Schema Mapping**
 
 Map: root operations, object types, interfaces/unions, directives, custom scalars. Identify sensitive fields: email, tokens, roles, billing, API keys, admin flags, file URLs. Note cascade paths where child resolvers may skip auth under parent assumptions.
@@ -62,6 +74,14 @@ Map: root operations, object types, interfaces/unions, directives, custom scalar
 ## Key Vulnerabilities
 
 ### Authorization Bypass
+
+**Direct-Argument IDOR**
+
+Arguments that pass straight to object lookup expose records absent from any listing. If list results have sequential IDs with gaps (delisted/hidden/unpublished), query the missing IDs directly:
+```graphql
+query { product(id:3) { id name listed } }
+```
+A hidden object returned here is an IDOR regardless of whether it appears in any menu or connection.
 
 **Field-Level IDOR**
 
@@ -207,6 +227,7 @@ Gateway may enforce auth; subgraph resolvers may not. Look for cross-subgraph ID
 
 ### CORS & CSRF
 
+- CSRF is exploitable when the endpoint does not validate content type **and** has no CSRF token: `application/json` POST can't be forced cross-domain, but `application/x-www-form-urlencoded` POST and GET requests can. Confirm the endpoint accepts one of those and that cookie auth applies, then build the CSRF like any other.
 - Cookie-auth with GET queries enables CSRF on mutations via query parameters
 - GraphiQL/Playground cross-origin with credentials leaks data
 - Missing SameSite and origin validation

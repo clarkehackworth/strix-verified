@@ -86,7 +86,7 @@ _RISK_SKILL_CATEGORY = "vulnerabilities"
 #: because a false gap asserts something untrue in a report.
 _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     "agentic_system_security": (
-        False,
+        True,
         ("agentic", "agent tool", "mcp", "confused deputy", "tool invocation"),
     ),
     "argument_injection": (False, ("argument injection", "option injection", "argv")),
@@ -100,6 +100,7 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
         ("browser", "postmessage", "xs leak", "service worker", "cross origin state"),
     ),
     "business_logic": (True, ("business logic", "logic flaw")),
+    "clickjacking": (True, ("clickjacking", "ui redress", "frame busting", "x frame options")),
     "client_side_controls": (
         True,
         (
@@ -112,16 +113,20 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
             "cookie tampering",
         ),
     ),
+    "cors": (
+        True,
+        ("cors", "cross origin resource sharing", "access control allow origin"),
+    ),
     "csrf": (True, ("csrf", "cross site request forgery")),
-    "header_injection": (False, ("header injection", "host header", "crlf")),
-    "http_request_smuggling": (False, ("request smuggling", "desync")),
+    "header_injection": (True, ("header injection", "host header", "crlf")),
+    "http_request_smuggling": (True, ("request smuggling", "desync")),
     "idor": (True, ("idor", "object level authorization", "bola", "direct object reference")),
     "information_disclosure": (
         True,
         ("information disclosure", "information leak", "sensitive data", "data exposure"),
     ),
     "input_validation": (
-        False,
+        True,
         (
             "input validation",
             "constraint",
@@ -132,7 +137,7 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     ),
     "insecure_deserialization": (True, ("deserialization",)),
     "insecure_file_uploads": (True, ("file upload",)),
-    "llm_prompt_injection": (False, ("prompt injection",)),
+    "llm_prompt_injection": (True, ("prompt injection",)),
     "mass_assignment": (True, ("mass assignment", "parameter binding")),
     "nosql_injection": (True, ("nosql",)),
     "open_redirect": (True, ("redirect",)),
@@ -140,9 +145,9 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
         True,
         ("path traversal", "directory traversal", "file inclusion", "lfi", "rfi"),
     ),
-    "prototype_pollution": (False, ("prototype pollution",)),
+    "prototype_pollution": (True, ("prototype pollution",)),
     "query_language_injection": (
-        False,
+        True,
         (
             "query language injection",
             "expression injection",
@@ -165,9 +170,17 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     ),
     "sql_injection": (True, ("sql injection", "sqli")),
     "ssrf": (True, ("ssrf", "server side request forgery")),
-    "ssti": (False, ("ssti", "template injection")),
+    "ssti": (True, ("ssti", "template injection")),
     "subdomain_takeover": (False, ("subdomain takeover",)),
     "weak_password_detection": (True, ("password", "credential", "brute force")),
+    "web_cache_deception": (
+        True,
+        ("web cache deception", "cache deception", "path confusion"),
+    ),
+    "web_cache_poisoning": (
+        True,
+        ("web cache poisoning", "cache poisoning", "unkeyed header", "unkeyed input"),
+    ),
     "xss": (True, ("xss", "cross site scripting", "script injection")),
     "xxe": (True, ("xxe", "xml external entity", "xml entity")),
 }

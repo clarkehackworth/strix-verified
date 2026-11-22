@@ -55,10 +55,17 @@ Plan against the class list, not just the surface map. For a web target, every o
 - XXE, insecure deserialization (file/XML/YAML processing surfaces)
 - Client-side controls on a JS SPA — client-only validation, guessable routes, cookie/localStorage feature flags, UI-only actions (drive the rendered app, not just its API)
 - Information disclosure (errors, metrics, backups, source maps, JSONP)
+- CSRF, CORS misconfiguration, clickjacking (framable state-changing actions)
+- SSTI, prototype pollution (wherever the stack makes them reachable)
+- HTTP Host-header attacks, HTTP request smuggling (behind a proxy/CDN)
+- Web cache poisoning & web cache deception (when a cache fronts the origin)
+- Prompt injection on any LLM-backed feature; agentic/tool-invocation abuse (confused-deputy, MCP) where the app drives tools
+- Input validation (constraints, boundary values, negative quantities, missing-field checks)
+- Query-language injection (LDAP, XPath, JSONPath/JMESPath, OData, Lucene, Cypher — any non-SQL filter/selector sink)
 
 A target that genuinely lacks or disables the surface (no XML parser, upload path turned off for this deployment) records `not_applicable` with that reason — that is a disposition, not a skip. Ownership forces coverage, never a destructive PoC: prove file-processing bugs (XXE, deserialization, zip-slip) with a safe oracle — an OAST callback, a `sleep`, or a canary file — before any payload that could read, overwrite, or exhaust server resources.
 
-Other stack-specific classes (prototype pollution, SSTI, ...) are owned the same way wherever the stack makes them reachable, but do not gate. In standard and deep scans the testing phase will not close while a core class has neither an agent nor a coverage row — so assign these owners up front, during decomposition, not at the gate.
+A class is owned only where its surface exists: no proxy/CDN in front → `not_applicable` for smuggling, Host-header, and cache attacks; no cross-origin reads or framable actions → `not_applicable` for CORS and clickjacking; no LLM feature → `not_applicable` for prompt injection. In standard and deep scans the testing phase will not close while a core class has neither an agent nor a coverage row — so assign these owners up front, during decomposition, not at the gate.
 
 ## Compose Findings Before Finishing
 

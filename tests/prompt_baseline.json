@@ -1,6 +1,6 @@
 {
-  "fingerprint": "4505820ebec5a01a",
-  "chars": 829565,
-  "benchmark": "Recs 1-4: added client_side_controls core class (SPA/client-side gate) + skill; merged CORE_WEB_CLASSES and _SKILL_PHRASINGS into one derived _VULN_CLASSES registry (one row adds a class); root_agent.md finding-composition section + client-side bullet; information_disclosure.md forgotten-content/well-known/bundle-grep; sql_injection.md conjure/resurrect-row variants; insecure_file_uploads.md client-only gate bypass. Prompt+skill guidance additions; no behavior-engine change.",
+  "fingerprint": "27811f3bd8cffe5a",
+  "chars": 846625,
+  "benchmark": "promote agentic_system_security, input_validation, query_language_injection to core",
   "growth_reason": null
 }
