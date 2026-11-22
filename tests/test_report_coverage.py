@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 from strix.report.coverage import (
     _SKILL_PHRASINGS,
+    CORE_WEB_CLASSES,
     build_coverage_document,
+    dispatch_coverage_gaps,
     read_agent_graph,
     write_coverage,
 )
@@ -82,6 +84,37 @@ def test_assigned_risk_skill_without_coverage_becomes_a_gap() -> None:
 
     gaps = [gap for gap in doc["gaps"] if gap["kind"] == "unrecorded_risk_class"]
     assert [gap["risk_area"] for gap in gaps] == ["sql injection"]
+
+
+def test_core_class_never_dispatched_is_a_gap() -> None:
+    """The failure skill_coverage_gaps can't see: a class that got no agent at
+    all, so nothing in the graph mentions it. CSRF here has neither a carrier
+    agent nor a ledger row, so it must surface as never-attempted."""
+    entries = [_entry(risk_area="SQL injection", surface="/login")]
+    agents = [{"agent_name": "sqli", "skills": ["sql_injection"]}]
+
+    gaps = {g["risk_area"] for g in dispatch_coverage_gaps(entries, agents)}
+
+    assert "csrf" in gaps
+    assert "sql injection" not in gaps  # a ledger row covers it
+
+
+def test_core_class_is_cleared_by_a_carrier_agent() -> None:
+    """A dispatched hunter clears the dispatch gap even before it records a row
+    — its silence is skill_coverage_gaps' job, not this check's double-count."""
+    agents = [{"agent_name": "csrf-hunter", "skills": ["csrf"]}]
+
+    gaps = {g["risk_area"] for g in dispatch_coverage_gaps([], agents)}
+
+    assert "csrf" not in gaps
+
+
+def test_every_core_class_is_backed_by_a_real_skill() -> None:
+    """A core class with no skill file would be silently dropped by the
+    phantom-gap guard, so the denominator would quietly shrink."""
+    risk_skills = {e["name"] for e in get_available_skills().get("vulnerabilities", [])}
+
+    assert CORE_WEB_CLASSES <= risk_skills
 
 
 def test_recorded_risk_class_is_not_reported_as_a_gap() -> None:

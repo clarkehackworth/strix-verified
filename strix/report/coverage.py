@@ -65,6 +65,36 @@ _INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "runni
 #: so holding one implies no coverage obligation.
 _RISK_SKILL_CATEGORY = "vulnerabilities"
 
+#: Vulnerability classes a web-application assessment must positively
+#: disposition — dispatch a hunter, or record ``not_applicable`` with a
+#: reason. This is the denominator :func:`skill_coverage_gaps` lacks: that
+#: check only sees a class an agent actually *carried*, so a class that never
+#: got an agent at all is invisible to it. These are the near-universal web
+#: classes; stack-specific ones (xxe, deserialization, prototype_pollution,
+#: ssti, ...) stay out — they are covered by the carried-skill check plus
+#: scan-mode guidance, so they don't force a disposition on every target.
+CORE_WEB_CLASSES: frozenset[str] = frozenset(
+    {
+        "sql_injection",
+        "nosql_injection",
+        "xss",
+        "csrf",
+        "ssrf",
+        "idor",
+        "broken_function_level_authorization",
+        "authentication_jwt",
+        "business_logic",
+        "mass_assignment",
+        "open_redirect",
+        "information_disclosure",
+        "path_traversal_lfi_rfi",
+        "rce",
+        "insecure_file_uploads",
+        "race_conditions",
+        "weak_password_detection",
+    }
+)
+
 #: How each vulnerability skill can legitimately appear in a ledger row.
 #:
 #: Matching a skill to a row is textual, and a skill's filename is not how a
@@ -107,6 +137,13 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
         "information leak",
         "sensitive data",
         "data exposure",
+    ),
+    "input_validation": (
+        "input validation",
+        "constraint",
+        "boundary value",
+        "negative quantity",
+        "missing field validation",
     ),
     "insecure_deserialization": ("deserialization",),
     "insecure_file_uploads": ("file upload",),
@@ -280,6 +317,52 @@ def skill_coverage_gaps(
     return gaps
 
 
+def dispatch_coverage_gaps(
+    entries: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+    applicable: frozenset[str] = CORE_WEB_CLASSES,
+) -> list[dict[str, Any]]:
+    """Core risk classes that never got an agent *and* never got a ledger row.
+
+    :func:`skill_coverage_gaps` catches a class an agent *carried* but never
+    recorded. It cannot catch the more common and more damaging failure — a
+    class that never got an agent at all — because nothing in the graph
+    mentions it, so there is no carrier to notice the silence. This denominator
+    does: for each class a competent web assessment must disposition, a gap is
+    raised unless some ledger row is about it, or some agent carried its skill
+    (that agent's silence is the other check's job, not this one's).
+
+    The result is the dispatch-accountability signal the finish/phase gates
+    use to refuse a scan that simply never looked at whole OWASP categories.
+    """
+    risk_skills = _risk_skill_names()
+    carried = {_skill_leaf(skill) for agent in agents for skill in agent["skills"]}
+    gaps: list[dict[str, Any]] = []
+    for skill in sorted(applicable):
+        # Intersect with real skills so a renamed/removed skill never conjures
+        # a phantom gap the agent has no way to close.
+        if risk_skills and skill not in risk_skills:
+            continue
+        if skill in carried:
+            continue
+        phrasings = _skill_phrasings(skill)
+        if any(_entry_is_about(entry, phrasings) for entry in entries):
+            continue
+        gaps.append(
+            {
+                "kind": "unattempted_risk_class",
+                "risk_area": skill.replace("_", " "),
+                "detail": (
+                    f"'{skill.replace('_', ' ')}' is a core web risk class, but no agent was "
+                    "equipped for it and no coverage entry records it — it was never attempted. "
+                    "Dispatch a hunter, or if it truly cannot apply here record it "
+                    "not_applicable with a reason."
+                ),
+            }
+        )
+    return gaps
+
+
 def _silent_agent_gaps(
     entries: list[dict[str, Any]], agents: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -409,6 +492,7 @@ def build_coverage_document(
 
     gaps = [
         *_unresolved_gaps(entries),
+        *dispatch_coverage_gaps(entries, agents),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
     ]

@@ -60,6 +60,18 @@ def test_budget_ended_lifts_static_gate() -> None:
     assert phases.gate_failures("validation", {"pending_validations": 1})
 
 
+def test_unattempted_core_classes_block_leaving_testing() -> None:
+    failures = phases.gate_failures("testing", {"unattempted_core_classes": ["csrf", "ssrf"]})
+    assert failures and "csrf" in failures[0] and "ssrf" in failures[0]
+    # budget exhaustion lifts the gate — you can't dispatch anymore anyway
+    assert (
+        phases.gate_failures(
+            "testing", {"unattempted_core_classes": ["csrf"], "budget_ended": True}
+        )
+        == []
+    )
+
+
 def test_budget_notice_once(phase_state: Path) -> None:
     phases.init_phases([], cost=0.0)
     assert phases.budget_notice(1.0, 100.0) is None

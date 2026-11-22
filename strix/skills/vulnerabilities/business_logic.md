@@ -7,6 +7,12 @@ description: Business logic testing for workflow bypass, state manipulation, and
 
 Business logic flaws exploit intended functionality to violate domain invariants: move money without paying, exceed limits, retain privileges, or bypass reviews. They require a model of the business, not just payloads.
 
+Related: for the boundary/type/uniqueness sweep that feeds logic abuse —
+negative quantities, missing required fields, duplicate submissions — see the
+`input_validation` skill. This skill is the semantic layer on top of it:
+reasoning about the invariant a bad value breaks, not just that it was
+accepted.
+
 ## Attack Surface
 
 - Financial logic: pricing, discounts, payments, refunds, credits, chargebacks

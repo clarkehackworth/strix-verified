@@ -81,6 +81,8 @@ Information leaks accelerate exploitation by revealing code, configuration, iden
 
 - Referrer leakage: missing/weak referrer policy leading to path/query/token leaks to third parties
 - CORS: overly permissive Access-Control-Allow-Origin/Expose-Headers revealing data cross-origin; preflight error shapes
+- JSONP / callback endpoints: a `callback`/`jsonp`/`cb` parameter that wraps a JSON response in an attacker-named function returns authenticated data as executable script, bypassing the same-origin policy entirely — any site can `<script src>` it and read the victim's data. Test every data endpoint for a callback parameter, authenticated and anonymous.
+- Guessable/unlinked resources: object ids, export files, and "unlisted" endpoints that are not linked but are trivially enumerable (sequential ids, predictable filenames, removed-but-still-served products) — reachability without a link is still reachability.
 
 ### File Metadata
 

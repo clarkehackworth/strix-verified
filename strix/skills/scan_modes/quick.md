@@ -38,6 +38,7 @@ Test in priority order:
 4. **SQL injection** - authentication endpoints, search, filters
 5. **SSRF** - URL parameters, webhooks, integrations
 6. **Exposed secrets** - hardcoded credentials, API keys, config files
+7. **Business logic & input validation** - price/quantity/discount tampering, negative or zero values, missing required-field checks, duplicate/replay on once-only actions. Cheap to test, routinely missed, and not covered by the injection/authz checks above.
 
 Skip for quick scans:
 - Exhaustive subdomain enumeration

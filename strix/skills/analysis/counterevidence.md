@@ -76,6 +76,32 @@ controls. Establish that the control runs before the dangerous effect.
 override, a factory or config object supplied by the caller, or a
 allow-list that is empty by default — all leave the candidate alive.
 
+**Only the obvious mechanic tested, on an authz or business-logic
+endpoint.** Access-control and logic flaws usually hide in the *second*
+way to drive the endpoint, not the first. Before you rule one out, you
+must enumerate and test the alternate mechanics, not just the happy-path
+parameter:
+
+- *An omittable or optional field.* A guard that checks a value only
+  when it is present is no guard — send the request *without* it. (A
+  change-password that verifies the current password only when the field
+  is supplied is bypassed by omitting the field, not by guessing it.)
+- *An alternate identity key.* If the handler scopes by one identifier,
+  try the others it also accepts — a second id field, an email vs. user
+  id, a masked or normalized form that collides with another user's.
+  (A data export keyed on a *masked* email leaks the account whose
+  masked form matches.)
+- *An alternate verb or route.* The same object often has a `PATCH`, a
+  bulk endpoint, a legacy alias, or a finale/ORM-generated CRUD route
+  that skips the middleware the primary route enforces.
+- *A client-supplied field the server should set.* `role`, `author`,
+  `UserId`, `price`, `status` — if the body carries it, test whether the
+  server trusts it.
+
+A `ruled_out` on an authz or logic endpoint that tested only the first,
+obvious call is an `open_proof_gap`, not proof of safety. Name in
+`evidence` which alternate mechanics you tried and how each failed.
+
 **A safe sibling.** If one call site is correctly guarded, that says
 nothing about the other call sites of the same helper. Never let a safe
 instance close a vulnerable one, and never collapse multiple instances

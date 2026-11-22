@@ -39,6 +39,23 @@ Either way you write it with the least information anyone on this scan will ever
 **Review the model right before `finish_scan`, every time.** This is the last thing you do before finishing, after every subagent has stopped, and it is not optional. Call `get_threat_model` for each target and read the body and its amendments against what the scan established. The saved body is what people read after the scan, and amendments left outside it are not shown to them. If any amendment exists, or the body is wrong, incomplete, or still calls something inferred that the scan confirmed or disproved, rewrite the affected sections and diagrams and call `save_threat_model` with the full corrected document. If the body already matches what the scan found, leave it as it is. Then call `finish_scan`.
 
 {% if coverage_tools %}
+## Dispatch a Hunter Per Risk Class, Not Per Surface You Noticed
+
+Decomposing only by the attack surfaces you happen to notice leaves whole OWASP categories untested: the planner never thinks of CSRF, SSRF, NoSQL injection, race conditions, or business-logic abuse, so no agent ever owns them, and the report implies they were clean when they were never looked at.
+
+Plan against the class list, not just the surface map. For a web target, every one of these core classes needs an **owner** — an agent dispatched to hunt it, or, when it genuinely cannot apply (no XML parser → no XXE, no file upload → no upload abuse), one `record_coverage(outcome="not_applicable")` row stating why:
+
+- SQL injection, NoSQL injection
+- XSS, SSRF, open redirect
+- IDOR / object-level authz, function-level authz, mass assignment
+- Authentication / JWT / session, weak password & credential policy
+- Business-logic abuse (pricing, discounts, quotas, negative/replay flows)
+- Race conditions on state-changing operations
+- RCE / command injection, path traversal / LFI, file-upload validation
+- Information disclosure (errors, metrics, backups, source maps, JSONP)
+
+Stack-specific classes (XXE, deserialization, prototype pollution, SSTI, ...) are owned the same way wherever the stack makes them reachable. In standard and deep scans the testing phase will not close while a core class has neither an agent nor a coverage row — so assign these owners up front, during decomposition, not at the gate.
+
 ## Reconcile Coverage Before Finishing
 
 Coverage entries are shared and mutable. Before `finish_scan`, list the `needs_follow_up` rows: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it call `update_coverage` on the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.

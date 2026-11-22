@@ -1,6 +1,6 @@
 {
-  "fingerprint": "e707f50458fa738c",
-  "chars": 810807,
-  "benchmark": "no live scan run; re-pinned after merging upstream skill/prompt changes (a1ccf777, cce68922, b1dfe059)",
-  "growth_reason": "growth is upstream's (merge 6e0db388), not local prompt edits; unmeasured"
+  "fingerprint": "3e7eb669b6d6584e",
+  "chars": 821555,
+  "benchmark": "dispatch-gap gate + skills for input_validation/counterevidence/severity/provenance/jsonp; no live scan run \u2014 gate validated offline against recorded juice-shop run (strix_data): flags exactly the 5 unattempted classes (csrf, ssrf, nosql, race, business logic), silent on tested classes",
+  "growth_reason": "added input_validation skill + dispatch-matrix guidance across 9 skill/prompt files; deliberate net growth to close the 49 juice-shop coverage gaps"
 }

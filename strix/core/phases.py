@@ -157,6 +157,15 @@ def gate_failures(phase: str, facts: dict[str, Any]) -> list[str]:
                 f"{facts['open_static']} static candidate(s) are still open "
                 "(close_static_candidates)"
             )
+        unattempted = facts.get("unattempted_core_classes") or []
+        if unattempted and not budget_ended:
+            failures.append(
+                f"{len(unattempted)} core web risk class(es) were never attempted: "
+                f"{', '.join(unattempted)}. Testing is still open, so dispatch a hunter for "
+                "each — or, if one truly cannot apply to this target, record it with "
+                "record_coverage(outcome='not_applicable') and a reason. A breadth scan must "
+                "disposition every core class, not skip whole OWASP categories silently."
+            )
     elif phase == "validation" and not budget_ended:
         waiting = int(facts.get("pending_validations") or 0)
         if waiting or facts.get("active_validators"):

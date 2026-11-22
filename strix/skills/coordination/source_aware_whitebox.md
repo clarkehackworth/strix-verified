@@ -33,6 +33,14 @@ Coverage target per repository:
 - one AST structural pass (`sg` and/or `tree-sitter`)
 - one secrets pass (`gitleaks` and/or `trufflehog`)
 - one `trivy fs` pass
+- one dependency-provenance pass — not just known CVEs (`trivy` covers those),
+  but *supply-chain hygiene*: typosquatted or confusable package names, a
+  dependency resolving to an unexpected registry/scope, lockfile integrity
+  (a pinned version whose hash or source does not match the registry), and
+  packages with known-malicious advisories. These are a distinct finding
+  class from "outdated version with a CVE" and are missed when the pass is
+  framed as CVE-only. See the `dependency_cve_scanning` and `npx_confusion`
+  skills.
 
 ## Agent Delegation Guidance
 

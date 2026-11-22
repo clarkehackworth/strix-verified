@@ -126,7 +126,11 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     can still dispatch work or record the class as unresolved instead of
     letting the report imply it was clean.
     """
-    from strix.report.coverage import agents_from_graph, skill_coverage_gaps
+    from strix.report.coverage import (
+        agents_from_graph,
+        dispatch_coverage_gaps,
+        skill_coverage_gaps,
+    )
     from strix.tools.coverage.tools import get_coverage_entries, outcome_counts
 
     entries = get_coverage_entries()
@@ -157,7 +161,19 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             for e in unresolved
         ]
 
-    gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph))
+    agents = agents_from_graph(agent_graph)
+
+    dispatch_gaps = dispatch_coverage_gaps(entries, agents)
+    if dispatch_gaps:
+        summary["dispatch_gaps"] = [gap["risk_area"] for gap in dispatch_gaps]
+        summary["dispatch_gap_warning"] = (
+            f"{len(dispatch_gaps)} core web risk class(es) were never attempted — no agent "
+            "was equipped for them and no coverage entry records them: "
+            f"{', '.join(gap['risk_area'] for gap in dispatch_gaps)}. They will publish as "
+            "unexamined. Dispatch a hunter for each, or record it not_applicable with a reason."
+        )
+
+    gaps = skill_coverage_gaps(entries, agents)
     if gaps:
         summary["coverage_gaps"] = [gap["detail"] for gap in gaps]
         summary["coverage_gap_warning"] = (

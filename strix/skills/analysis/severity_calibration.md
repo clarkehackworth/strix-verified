@@ -92,6 +92,31 @@ circumstances to exceed medium:
   how to obtain it, this is usually low/medium.
 - Enumeration that only confirms an account, domain, or version exists.
 
+## Secrets Read From Source Are Not an Exploit Yet
+
+When the target ships with its own source (a public repo, a bundled client,
+a leaked archive), credentials, keys, and security-question answers found
+*in that source* are a real finding — but they are **hardcoded-secret /
+sensitive-data disclosure**, not the account takeover they would enable.
+The takeover severity is earned only when you reproduce it **live through
+the application's own flow**: the forged token is accepted, the login
+returns a session, the reset completes. Until then:
+
+- Rate the finding as the disclosure it is (secret committed to source),
+  and name the *potential* escalation in `severity_change_conditions`, not
+  in the severity itself.
+- A finding that claims "admin account takeover" must carry a PoC showing
+  the live request that authenticated — the exact call and the session it
+  returned — not just "the password is in `users.yml`". Reading a credential
+  is not using it.
+- Do not multiply one leaked file into many critical "takeover" findings,
+  one per seeded account. That is one disclosure with a blast radius;
+  describe the radius, file it once.
+
+This keeps the report honest about what was *proven against the running
+system* versus what was *read off disk*, and keeps a black-box reader from
+mistaking repository access for demonstrated exploitation.
+
 ## Downgrade, Don't Delete
 
 A finding that turns out to be constrained gets a lower severity — not a
