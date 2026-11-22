@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import TYPE_CHECKING, Any
 
 from strix.report.sarif import write_sarif
@@ -29,6 +30,29 @@ def _finding(**overrides: Any) -> dict[str, Any]:
     }
     base.update(overrides)
     return base
+
+
+def test_write_sarif_concurrent_writes_do_not_collide(tmp_path: Path) -> None:
+    """Many subagents call _write_artifacts in one process. A pid-only temp
+    name made the second writer's replace() raise FileNotFoundError when the
+    first had already moved the shared temp; the output must stay valid."""
+    errors: list[BaseException] = []
+
+    def write() -> None:
+        try:
+            for _ in range(20):
+                write_sarif(tmp_path, [_finding()])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    assert _read(tmp_path)["version"] == "2.1.0"
 
 
 def test_write_sarif_basic_shape(tmp_path: Path) -> None:
