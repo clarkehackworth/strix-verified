@@ -52,9 +52,24 @@ Plan against the class list, not just the surface map. For a web target, every o
 - Business-logic abuse (pricing, discounts, quotas, negative/replay flows)
 - Race conditions on state-changing operations
 - RCE / command injection, path traversal / LFI, file-upload validation
+- XXE, insecure deserialization (file/XML/YAML processing surfaces)
+- Client-side controls on a JS SPA — client-only validation, guessable routes, cookie/localStorage feature flags, UI-only actions (drive the rendered app, not just its API)
 - Information disclosure (errors, metrics, backups, source maps, JSONP)
 
-Stack-specific classes (XXE, deserialization, prototype pollution, SSTI, ...) are owned the same way wherever the stack makes them reachable. In standard and deep scans the testing phase will not close while a core class has neither an agent nor a coverage row — so assign these owners up front, during decomposition, not at the gate.
+A target that genuinely lacks or disables the surface (no XML parser, upload path turned off for this deployment) records `not_applicable` with that reason — that is a disposition, not a skip. Ownership forces coverage, never a destructive PoC: prove file-processing bugs (XXE, deserialization, zip-slip) with a safe oracle — an OAST callback, a `sleep`, or a canary file — before any payload that could read, overwrite, or exhaust server resources.
+
+Other stack-specific classes (prototype pollution, SSTI, ...) are owned the same way wherever the stack makes them reachable, but do not gate. In standard and deep scans the testing phase will not close while a core class has neither an agent nor a coverage row — so assign these owners up front, during decomposition, not at the gate.
+
+## Compose Findings Before Finishing
+
+Atomic findings are leads, not the ceiling. The highest-severity results usually come from chaining one finding's output into another's precondition, and a planner that only reports each bug in isolation leaves that impact on the table. Before `finish_scan`, review the filed findings and the disclosed artifacts together and ask, for each one, *what does this unlock*:
+
+- A leaked secret (private key, HMAC key, hardcoded credential, token) → forge the authentication or signature it was protecting, and prove the takeover.
+- An exposed config / IaC / backup file → identify the vulnerable version, the second credential, or the internal host it names, and pursue that.
+- A soft-delete, disable, or "erased" state → attempt to reach the account or record it supposedly removed.
+- A disclosed internal endpoint, route, or parameter → test it as a first-class surface.
+
+When a chain reaches further than its parts, file the chained result as its own finding at the severity the full impact warrants. Dispatch a subagent for any chain still open rather than noting it as untested.
 
 ## Reconcile Coverage Before Finishing
 

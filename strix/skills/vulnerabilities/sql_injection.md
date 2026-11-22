@@ -107,6 +107,13 @@ SQLi remains one of the most durable and impactful vulnerability classes. Modern
 - File write: `INTO OUTFILE`/`DUMPFILE`, `COPY TO`, `xp_cmdshell` redirection
 - Job/proc abuse: schedule tasks or create procedures/functions when permissions allow
 
+### Conjuring and Resurrecting Rows
+
+Generic UNION dumps and `OR 1=1` auth bypass are the start, not the ceiling. Two high-value variants need a hand-built payload, not just a scanner's tautology:
+
+- **Conjure a row that does not exist.** When a lookup (login, order, account) joins on a value, a `UNION SELECT` can *synthesize* the record the app expects — return attacker-chosen columns for a username/email that was never registered, and the app treats the fabricated row as real. Target endpoints that select-then-trust a single row.
+- **Resurrect or mutate state behind a filter.** Soft-deleted or "unavailable" rows are usually hidden by a `WHERE deleted = false` / status predicate, not removed. A boolean/blind or stacked injection that flips that predicate (or UPDATEs the flag) can un-delete a product, reopen a closed record, or restore a revoked entitlement — then exercise it (add the resurrected product to a basket and check out). Prove the state change, not just the read.
+
 ### ORM and Query Builders
 
 - Dangerous APIs: `whereRaw`/`orderByRaw`, string interpolation into LIKE/IN/ORDER clauses

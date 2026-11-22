@@ -58,6 +58,16 @@ Information leaks accelerate exploitation by revealing code, configuration, iden
 - Source maps (`.map`) reveal original sources, comments, and internal logic
 - Client env leakage: `NEXT_PUBLIC_`/`VITE_`/`REACT_APP_` variables; embedded secrets
 - `__NEXT_DATA__` and pre-fetched JSON can include internal IDs, flags, or PII
+- Grep the compiled bundle itself (not only `.map`): hardcoded credentials and API keys, base URLs for internal/admin hosts, and the SPA route table — every client route and feature flag ships to the browser and names a surface to test directly
+
+### Well-Known and Forgotten Paths
+
+The obvious loot directories (`/ftp`, `/backup`, `/metrics`) are a start, not the whole search. Enumerate the paths an app is *supposed* to serve and the ones it forgot:
+
+- `/.well-known/`: `security.txt` (names contacts and an advisory/CSAF feed — follow it, and verify the referenced checksum), `change-password`, `assetlinks.json`, `openid-configuration`
+- `robots.txt`, `sitemap.xml`, `humans.txt`, `crossdomain.xml` — disallowed entries routinely name the exact paths worth visiting
+- Guessable application routes not linked from the nav: `admin`, `debug`, `score-board`/dashboards, internal tools — pulled from the client route table above or guessed from convention
+- Infrastructure-as-code left in webroot: `Dockerfile`, `docker-compose.yml`, `.tf`/`terraform/`, `.github/workflows/`, `.env*`, CI config — these leak base images (→ CVE), second credentials, and internal hostnames
 
 ### Headers and Response Metadata
 

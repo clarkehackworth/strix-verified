@@ -29,6 +29,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 - Magic bytes vs extension: JPEG/GIF/PNG headers; mismatches reveal reliance on extension or MIME sniffing
 - SVG/HTML probe: do they render inline (text/html or image/svg+xml) or download (attachment)?
 - Archive probe: simple zip with nested path traversal entries and symlinks to detect extraction rules
+- Client-only gates: when the form rejects an oversized file or a disallowed extension in the browser, send the raw multipart request directly (oversized body, forbidden extension/MIME) — a size or type check enforced only in JavaScript is no check at all, and the bypass is often its own finding before any payload
 
 ## Detection Channels
 

@@ -65,128 +65,129 @@ _INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "runni
 #: so holding one implies no coverage obligation.
 _RISK_SKILL_CATEGORY = "vulnerabilities"
 
-#: Vulnerability classes a web-application assessment must positively
-#: disposition — dispatch a hunter, or record ``not_applicable`` with a
-#: reason. This is the denominator :func:`skill_coverage_gaps` lacks: that
-#: check only sees a class an agent actually *carried*, so a class that never
-#: got an agent at all is invisible to it. These are the near-universal web
-#: classes; stack-specific ones (xxe, deserialization, prototype_pollution,
-#: ssti, ...) stay out — they are covered by the carried-skill check plus
-#: scan-mode guidance, so they don't force a disposition on every target.
-CORE_WEB_CLASSES: frozenset[str] = frozenset(
-    {
-        "sql_injection",
-        "nosql_injection",
-        "xss",
-        "csrf",
-        "ssrf",
-        "idor",
-        "broken_function_level_authorization",
-        "authentication_jwt",
-        "business_logic",
-        "mass_assignment",
-        "open_redirect",
-        "information_disclosure",
-        "path_traversal_lfi_rfi",
-        "rce",
-        "insecure_file_uploads",
-        "race_conditions",
-        "weak_password_detection",
-    }
-)
 
-#: How each vulnerability skill can legitimately appear in a ledger row.
+#: Single source of truth for the vulnerability classes the coverage layer
+#: knows about. One row per class; ``CORE_WEB_CLASSES`` and ``_SKILL_PHRASINGS``
+#: below are derived from it, so adding or regrading a class is a one-line edit.
 #:
-#: Matching a skill to a row is textual, and a skill's filename is not how a
-#: pentester writes the class down: an agent carrying ``path_traversal_lfi_rfi``
-#: records "Path Traversal", and one carrying ``weak_password_detection``
-#: records "weak password policy". A row matches when it contains every word
-#: of *any one* phrasing here. Skills absent from this map fall back to their
-#: own words, so a new skill is merely matched strictly, never crashed on —
-#: but add an entry, because a false gap asserts something untrue in a report.
-_SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
+#: To add a vulnerability class:
+#:   1. add a row here, and
+#:   2. create ``skills/vulnerabilities/<name>.md`` (auto-discovered by glob).
+#: Set ``core=True`` to make the testing-phase gate force a positive
+#: disposition for it on standard/deep scans — a dispatched hunter, or a
+#: ``record_coverage(not_applicable, reason)`` row. Core classes are also
+#: enumerated for the planner in ``skills/coordination/root_agent.md``; keep
+#: that prose list in step when you add one. ``phrasings`` is how the class
+#: legitimately appears in a ledger row: matching is textual (a skill's
+#: filename is not how a pentester writes the class down — one carrying
+#: ``path_traversal_lfi_rfi`` records "Path Traversal"), and a row matches when
+#: it contains every word of *any one* phrasing. A class with no row here falls
+#: back to its own name, matched strictly — never crashed on — but give it one,
+#: because a false gap asserts something untrue in a report.
+_VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     "agentic_system_security": (
-        "agentic",
-        "agent tool",
-        "mcp",
-        "confused deputy",
-        "tool invocation",
+        False,
+        ("agentic", "agent tool", "mcp", "confused deputy", "tool invocation"),
     ),
-    "argument_injection": ("argument injection", "option injection", "argv"),
-    "authentication_jwt": ("authentication", "jwt", "session"),
+    "argument_injection": (False, ("argument injection", "option injection", "argv")),
+    "authentication_jwt": (True, ("authentication", "jwt", "session")),
     "broken_function_level_authorization": (
-        "function level authorization",
-        "authorization",
-        "access control",
-        "privilege escalation",
+        True,
+        ("function level authorization", "authorization", "access control", "privilege escalation"),
     ),
     "browser_security": (
-        "browser",
-        "postmessage",
-        "xs leak",
-        "service worker",
-        "cross origin state",
+        False,
+        ("browser", "postmessage", "xs leak", "service worker", "cross origin state"),
     ),
-    "business_logic": ("business logic", "logic flaw"),
-    "csrf": ("csrf", "cross site request forgery"),
-    "header_injection": ("header injection", "host header", "crlf"),
-    "http_request_smuggling": ("request smuggling", "desync"),
-    "idor": ("idor", "object level authorization", "bola", "direct object reference"),
+    "business_logic": (True, ("business logic", "logic flaw")),
+    "client_side_controls": (
+        True,
+        (
+            "client side control",
+            "client side validation",
+            "client side authorization",
+            "dom based access",
+            "hidden route",
+            "spa route",
+            "cookie tampering",
+        ),
+    ),
+    "csrf": (True, ("csrf", "cross site request forgery")),
+    "header_injection": (False, ("header injection", "host header", "crlf")),
+    "http_request_smuggling": (False, ("request smuggling", "desync")),
+    "idor": (True, ("idor", "object level authorization", "bola", "direct object reference")),
     "information_disclosure": (
-        "information disclosure",
-        "information leak",
-        "sensitive data",
-        "data exposure",
+        True,
+        ("information disclosure", "information leak", "sensitive data", "data exposure"),
     ),
     "input_validation": (
-        "input validation",
-        "constraint",
-        "boundary value",
-        "negative quantity",
-        "missing field validation",
+        False,
+        (
+            "input validation",
+            "constraint",
+            "boundary value",
+            "negative quantity",
+            "missing field validation",
+        ),
     ),
-    "insecure_deserialization": ("deserialization",),
-    "insecure_file_uploads": ("file upload",),
-    "llm_prompt_injection": ("prompt injection",),
-    "mass_assignment": ("mass assignment", "parameter binding"),
-    "nosql_injection": ("nosql",),
-    "open_redirect": ("redirect",),
+    "insecure_deserialization": (True, ("deserialization",)),
+    "insecure_file_uploads": (True, ("file upload",)),
+    "llm_prompt_injection": (False, ("prompt injection",)),
+    "mass_assignment": (True, ("mass assignment", "parameter binding")),
+    "nosql_injection": (True, ("nosql",)),
+    "open_redirect": (True, ("redirect",)),
     "path_traversal_lfi_rfi": (
-        "path traversal",
-        "directory traversal",
-        "file inclusion",
-        "lfi",
-        "rfi",
+        True,
+        ("path traversal", "directory traversal", "file inclusion", "lfi", "rfi"),
     ),
-    "prototype_pollution": ("prototype pollution",),
+    "prototype_pollution": (False, ("prototype pollution",)),
     "query_language_injection": (
-        "query language injection",
-        "expression injection",
-        "filter injection",
-        "selector injection",
-        "jsonpath",
-        "jmespath",
-        "odata",
-        "lucene",
-        "ldap injection",
-        "cypher injection",
-        "xpath",
+        False,
+        (
+            "query language injection",
+            "expression injection",
+            "filter injection",
+            "selector injection",
+            "jsonpath",
+            "jmespath",
+            "odata",
+            "lucene",
+            "ldap injection",
+            "cypher injection",
+            "xpath",
+        ),
     ),
-    "race_conditions": ("race condition", "toctou"),
-    "rce": ("rce", "remote code execution", "code execution", "command injection"),
+    "race_conditions": (True, ("race condition", "toctou")),
+    "rce": (True, ("rce", "remote code execution", "code execution", "command injection")),
     "semantic_confusion": (
-        "semantic confusion",
-        "parser differential",
-        "normalization",
-        "validator sink mismatch",
+        False,
+        ("semantic confusion", "parser differential", "normalization", "validator sink mismatch"),
     ),
-    "sql_injection": ("sql injection", "sqli"),
-    "ssrf": ("ssrf", "server side request forgery"),
-    "ssti": ("ssti", "template injection"),
-    "subdomain_takeover": ("subdomain takeover",),
-    "weak_password_detection": ("password", "credential", "brute force"),
-    "xss": ("xss", "cross site scripting", "script injection"),
-    "xxe": ("xxe", "xml external entity", "xml entity"),
+    "sql_injection": (True, ("sql injection", "sqli")),
+    "ssrf": (True, ("ssrf", "server side request forgery")),
+    "ssti": (False, ("ssti", "template injection")),
+    "subdomain_takeover": (False, ("subdomain takeover",)),
+    "weak_password_detection": (True, ("password", "credential", "brute force")),
+    "xss": (True, ("xss", "cross site scripting", "script injection")),
+    "xxe": (True, ("xxe", "xml external entity", "xml entity")),
+}
+
+#: Web classes a standard/deep assessment must positively disposition — the
+#: denominator ``skill_coverage_gaps`` lacks (it only sees a class an agent
+#: actually carried, so a class that never got an agent is invisible to it).
+#: Derived from the registry: near-universal web classes plus the high-impact
+#: file-processing ones (xxe, deserialization, uploads/zip-slip) and the
+#: client-side/SPA surface. The gate forces *a disposition*, never a
+#: destructive PoC — safe-oracle methodology (OAST / sleep / canary before any
+#: destructive payload) lives in the skills.
+CORE_WEB_CLASSES: frozenset[str] = frozenset(
+    name for name, (core, _phrasings) in _VULN_CLASSES.items() if core
+)
+
+#: How each vulnerability skill can legitimately appear in a ledger row,
+#: derived from the registry above.
+_SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
+    name: phrasings for name, (_core, phrasings) in _VULN_CLASSES.items()
 }
 
 

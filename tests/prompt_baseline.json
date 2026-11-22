@@ -1,6 +1,6 @@
 {
-  "fingerprint": "3e7eb669b6d6584e",
-  "chars": 821555,
-  "benchmark": "dispatch-gap gate + skills for input_validation/counterevidence/severity/provenance/jsonp; no live scan run \u2014 gate validated offline against recorded juice-shop run (strix_data): flags exactly the 5 unattempted classes (csrf, ssrf, nosql, race, business logic), silent on tested classes",
-  "growth_reason": "added input_validation skill + dispatch-matrix guidance across 9 skill/prompt files; deliberate net growth to close the 49 juice-shop coverage gaps"
+  "fingerprint": "4505820ebec5a01a",
+  "chars": 829565,
+  "benchmark": "Recs 1-4: added client_side_controls core class (SPA/client-side gate) + skill; merged CORE_WEB_CLASSES and _SKILL_PHRASINGS into one derived _VULN_CLASSES registry (one row adds a class); root_agent.md finding-composition section + client-side bullet; information_disclosure.md forgotten-content/well-known/bundle-grep; sql_injection.md conjure/resurrect-row variants; insecure_file_uploads.md client-only gate bypass. Prompt+skill guidance additions; no behavior-engine change.",
+  "growth_reason": null
 }
