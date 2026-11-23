@@ -1,4 +1,6 @@
-import { History, ChevronRight } from "lucide-react";
+import { useState } from "react";
+import { History, ChevronRight, BookOpen } from "lucide-react";
+import KnowledgeView from "@/components/KnowledgeView";
 import type { RunListEntry, RunsPayload, RunSeverityCounts } from "@/data/serverSource";
 import { runTitle } from "@/lib/target-utils";
 
@@ -75,6 +77,7 @@ export default function PastRunsView({
   activeRun,
   onSelectRun,
 }: PastRunsViewProps) {
+  const [docsFor, setDocsFor] = useState<string | null>(null);
   // Locked only when this browser has no viewer session (page opened without
   // the tokened link); every session holder gets the full history.
   if (!runs || runs.locked) {
@@ -103,10 +106,11 @@ export default function PastRunsView({
         const date = formatTimeAgo(run.start_time) ?? formatTimeAgo(run.end_time);
         const title = runTitle(run.target, run.name);
         return (
+          <div key={run.name} className="space-y-2">
+          <div className="flex items-stretch gap-2">
           <button
-            key={run.name}
             onClick={() => onSelectRun(run.name)}
-            className={`animate-card-in group flex w-full cursor-pointer items-center gap-4 rounded-lg border px-4 py-3 text-left transition-colors ${
+            className={`animate-card-in group flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-lg border px-4 py-3 text-left transition-colors ${
               active
                 ? "border-[#444] bg-[rgba(255,255,255,0.04)]"
                 : "border-[#222] bg-[rgba(255,255,255,0.02)] hover:border-[#444]"
@@ -132,6 +136,26 @@ export default function PastRunsView({
             <SeverityChips counts={run.severity_counts} />
             <ChevronRight className="h-4 w-4 flex-shrink-0 text-[#555] transition-colors group-hover:text-[#aaa]" aria-hidden="true" />
           </button>
+          <button
+            onClick={() => setDocsFor(docsFor === run.name ? null : run.name)}
+            aria-expanded={docsFor === run.name}
+            title="This run's knowledge documents"
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs transition-colors ${
+              docsFor === run.name
+                ? "border-[#444] bg-[rgba(255,255,255,0.06)] text-white"
+                : "border-[#222] text-[#888] hover:border-[#444] hover:text-white"
+            }`}
+          >
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Knowledge</span>
+          </button>
+          </div>
+          {docsFor === run.name && (
+            <div className="rounded-lg border border-[#222] p-4">
+              <KnowledgeView runName={run.name} scope="run" />
+            </div>
+          )}
+          </div>
         );
       })}
     </div>

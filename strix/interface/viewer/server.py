@@ -27,11 +27,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from strix.core.paths import run_record_path
-from strix.interface.viewer import auth
+from strix.interface.viewer import auth, trackers
 from strix.interface.viewer.transcript import (
     build_run_state,
     primary_target,
+    read_knowledge,
     read_report_markdown,
+    read_run_knowledge,
     read_run_summary,
     read_vulnerabilities,
     severity_counts,
@@ -125,6 +127,9 @@ class _ViewerState:
         # The strix_data/runs directory that holds the launched run; used to
         # enumerate and resolve other runs for the history list.
         self.base_dir = run_dir.parent
+        # strix_data/findings/tracker_issues.json: Jira/Linear issues filed per
+        # finding fingerprint, so a finding is never filed twice (across runs too).
+        self.tracker_store = self.base_dir.parent / "findings" / "tracker_issues.json"
         # Set only when the viewer runs inside a live scan process (the TUI
         # launcher), which can deliver a message to a running agent. Absent for
         # standalone ``strix view`` / finished runs, so steering is unavailable.
@@ -184,6 +189,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     self._handle_feedback()
                 elif path == "/api/agents/steer":
                     self._handle_steer()
+                elif path == "/api/trackers/sync":
+                    self._handle_tracker_sync()
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
             except BrokenPipeError:
@@ -244,7 +251,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/capabilities":
                 # Steering is only possible when the viewer shares a live scan's
                 # coordinator + event loop (the TUI launcher wires a handler).
-                self._send_json(HTTPStatus.OK, {"can_steer": state.steer_handler is not None})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "can_steer": state.steer_handler is not None,
+                        "trackers": trackers.configured_trackers(),
+                    },
+                )
                 return
             if path == "/api/auth/status":
                 self._handle_auth_status()
@@ -270,8 +283,15 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, read_vulnerabilities(run_dir))
             elif path == "/api/report":
                 self._send_json(HTTPStatus.OK, {"markdown": read_report_markdown(run_dir)})
+            elif path == "/api/knowledge":
+                scope = query.get("scope", [""])[0]
+                read = read_run_knowledge if scope == "run" else read_knowledge
+                self._send_json(HTTPStatus.OK, read(run_dir))
             elif path == "/api/transcript":
                 self._send_json(HTTPStatus.OK, build_run_state(run_dir))
+            elif path == "/api/trackers/issues":
+                issues = trackers.synced_issues(state.tracker_store, read_vulnerabilities(run_dir))
+                self._send_json(HTTPStatus.OK, issues)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
 
@@ -442,6 +462,50 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True})
             else:
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": "not_delivered"})
+
+        def _handle_tracker_sync(self) -> None:
+            if not self._has_session():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                return
+            body = self._read_body()
+            provider = body.get("provider")
+            vuln_id = body.get("vulnerability_id")
+            run_param = body.get("run")
+            run_dir = resolve_run_dir(
+                state.base_dir, run_param if isinstance(run_param, str) else None, state.run_dir
+            )
+            if run_dir is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
+                return
+            vuln = next(
+                (
+                    v
+                    for v in read_vulnerabilities(run_dir)
+                    if isinstance(v, dict) and isinstance(vuln_id, str) and v.get("id") == vuln_id
+                ),
+                None,
+            )
+            if vuln is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown vulnerability"})
+                return
+            # The id comes from the run's own JSON; still keep the read inside
+            # the run's vulnerabilities folder.
+            vuln_dir = (run_dir / "vulnerabilities").resolve()
+            md_path = (vuln_dir / f"{vuln_id}.md").resolve()
+            markdown = (
+                md_path.read_text(encoding="utf-8")
+                if md_path.parent == vuln_dir and md_path.is_file()
+                else None
+            )
+            try:
+                issue, created = trackers.sync_finding(
+                    state.tracker_store, str(provider), vuln, trackers.issue_body(vuln, markdown)
+                )
+            except trackers.TrackerError as exc:
+                logger.warning("tracker sync to %s failed: %s", provider, exc)
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "created": created, **issue})
 
         def _send_relay_error(self, exc: auth.RelayError) -> None:
             status_by_code = {

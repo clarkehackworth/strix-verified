@@ -10,12 +10,16 @@ import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from strix.config import apply_config_override
 from strix.core.paths import latest_run_dir, runs_base_dir
+from strix.interface.viewer import trackers
 from strix.interface.viewer.cli import _state_label, run_view
 from strix.interface.viewer.server import serve
 from strix.interface.viewer.transcript import (
     build_run_state,
+    read_knowledge,
     read_report_markdown,
+    read_run_knowledge,
     read_run_summary,
     read_vulnerabilities,
 )
@@ -641,9 +645,7 @@ def test_historical_run_data_requires_only_session(
         httpd.server_close()
 
 
-def test_runs_list_requires_only_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_runs_list_requires_only_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
@@ -738,3 +740,102 @@ def test_server_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.Monke
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_read_knowledge_returns_branch_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    run_dir = tmp_path / "strix_data" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    ref = {"repo_id": "abc", "sha": "deadbeef", "ref": "main"}
+    (run_dir / "run.json").write_text(json.dumps({"source_refs": [ref]}))
+    assert read_knowledge(run_dir) == {"docs": []}
+
+    branch = tmp_path / "strix_data" / "knowledge" / "abc" / "branches" / "main"
+    branch.mkdir(parents=True)
+    (branch / "branch.json").write_text(json.dumps({"branch": "main", "sha": "deadbeef"}))
+    (branch / "threat_model.md").write_text("# TM\n")
+    out = read_knowledge(run_dir)
+    assert out["branch"] == "main"
+    assert out["docs"] == [{"name": "threat_model.md", "markdown": "# TM\n"}]
+
+
+def test_read_run_knowledge_returns_run_docs(tmp_path: Path) -> None:
+    run_dir = tmp_path / "r1"
+    state = run_dir / ".state"
+    state.mkdir(parents=True)
+    (run_dir / "run.json").write_text("{}")
+    assert read_run_knowledge(run_dir) == {"run": "r1", "docs": []}
+
+    (state / "notes.json").write_text(
+        json.dumps({"n1": {"category": "wiki", "title": "Auth Flow", "content": "x"}})
+    )
+    (run_dir / "synthesis").mkdir()
+    (run_dir / "synthesis" / "architecture.md").write_text("# Arch\n")
+    names = [d["name"] for d in read_run_knowledge(run_dir)["docs"]]
+    assert names == ["architecture.md", "auth-flow.md"]
+
+
+def test_tracker_sync_only_when_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = _make_run(tmp_path, "sync", status="completed", end_time="2026-01-01")
+    vuln = {"id": "vuln-0001", "title": "SQLi", "severity": "high"}
+    (run_dir / "vulnerabilities.json").write_text(json.dumps([vuln]), encoding="utf-8")
+    (run_dir / "vulnerabilities").mkdir()
+    (run_dir / "vulnerabilities/vuln-0001.md").write_text("# SQLi report", encoding="utf-8")
+    _bundle(tmp_path, monkeypatch)
+    # Recorded so monkeypatch restores the real settings source afterwards.
+    monkeypatch.setattr("strix.config.loader._override", None)
+    monkeypatch.setattr("strix.config.loader._cached", None)
+    for var in ("JIRA_URL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY", "LINEAR_TEAM_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_x")
+    apply_config_override(tmp_path / "none.json")  # isolate from ~/.strix, reset cache
+    assert trackers.configured_trackers() == []  # key alone is not enough
+    monkeypatch.setenv("LINEAR_TEAM_ID", "team-1")
+    apply_config_override(tmp_path / "none.json")
+
+    sent: list[tuple[str, dict[str, object], str]] = []
+
+    def fake_post(url: str, payload: dict[str, object], auth: str) -> dict[str, object]:
+        sent.append((url, payload, auth))
+        issue = {"identifier": "SEC-1", "url": "https://linear.app/x/issue/SEC-1"}
+        return {"data": {"issueCreate": {"success": True, "issue": issue}}}
+
+    monkeypatch.setattr(trackers, "_post", fake_post)
+    httpd, url, token = serve(run_dir, open_browser=False)
+    try:
+        with urllib.request.urlopen(url + "/api/capabilities") as resp:  # noqa: S310  # nosec B310
+            assert json.loads(resp.read())["trackers"] == ["linear"]
+        body = {"provider": "linear", "vulnerability_id": "vuln-0001"}
+        assert _post(url, "/api/trackers/sync", body)[0] == 403
+        cookie = _session_cookie(url, token)
+        status, _ = _post(url, "/api/trackers/sync", {**body, "provider": "jira"}, cookie=cookie)
+        assert status == 502  # jira not configured
+        status, raw = _post(url, "/api/trackers/sync", body, cookie=cookie)
+        assert status == 200
+        assert json.loads(raw)["key"] == "SEC-1"
+        ((_, payload, auth),) = sent
+        assert auth == "lin_api_x"
+        assert payload["variables"]["input"]["description"] == "# SQLi report"  # type: ignore[index]
+
+        # A second click returns the stored issue instead of filing another.
+        status, raw = _post(url, "/api/trackers/sync", body, cookie=cookie)
+        assert status == 200
+        assert json.loads(raw)["created"] is False
+        assert len(sent) == 1
+        req = urllib.request.Request(  # noqa: S310 - localhost test server
+            url + "/api/trackers/issues?run=sync", headers={"Cookie": cookie}
+        )
+        with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
+            assert json.loads(resp.read())["vuln-0001"]["linear"]["key"] == "SEC-1"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_markdown_to_jira() -> None:
+    md = "## Impact\n**Bold** and `x*y` [doc](https://e.com)\n- a\n```py\nz = **1**\n```"
+    assert trackers.markdown_to_jira(md) == (
+        "h2. Impact\n*Bold* and {{x*y}} [doc|https://e.com]\n* a\n{code:py}\nz = **1**\n{code}"
+    )

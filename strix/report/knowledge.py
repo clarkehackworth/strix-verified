@@ -267,14 +267,8 @@ def branch_doc(record: dict[str, Any], name: str) -> str:
     return ""
 
 
-def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
-    """Write what this run documented over its branch's documents.
-
-    The threat model, and each ``wiki`` note as ``<title>.md``. A document the
-    run did not write is left as it was, so the directory is always the latest
-    known for the branch.
-    ponytail: a run over several repositories writes the same documents to each.
-    """
+def run_docs(run_dir: Path) -> dict[str, str]:
+    """The documents a run wrote itself: its threat model and each ``wiki`` note."""
     state_dir = runtime_state_dir(run_dir)
     docs: dict[str, str] = {}
     model = _threat_model_markdown(state_dir, f"run '{run_dir.name}'")
@@ -284,6 +278,18 @@ def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
         if isinstance(note, dict) and note.get("category") == "wiki" and note.get("content"):
             slug = re.sub(r"[^a-z0-9]+", "-", str(note.get("title") or "").lower()).strip("-")
             docs[f"{slug or 'notes'}.md"] = str(note["content"]).rstrip() + "\n"
+    return docs
+
+
+def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
+    """Write what this run documented over its branch's documents.
+
+    The threat model, and each ``wiki`` note as ``<title>.md``. A document the
+    run did not write is left as it was, so the directory is always the latest
+    known for the branch.
+    ponytail: a run over several repositories writes the same documents to each.
+    """
+    docs = run_docs(run_dir)
     if not docs:
         return
     for ref in _refs(record):

@@ -280,6 +280,17 @@ class IntegrationSettings(BaseSettings):
         alias="POSTMAN_API_KEY",
         repr=False,
     )
+    # Issue trackers the local viewer can file findings into. A tracker's
+    # "Sync" button appears only when its required fields are all set.
+    jira_url: str | None = Field(default=None, alias="JIRA_URL")
+    # Jira Cloud: account email + API token (basic auth). Leave the email unset
+    # to send the token as a Bearer personal access token (Server/Data Center).
+    jira_email: str | None = Field(default=None, alias="JIRA_EMAIL")
+    jira_api_token: str | None = Field(default=None, alias="JIRA_API_TOKEN", repr=False)
+    jira_project_key: str | None = Field(default=None, alias="JIRA_PROJECT_KEY")
+    jira_issue_type: str = Field(default="Bug", alias="JIRA_ISSUE_TYPE")
+    linear_api_key: str | None = Field(default=None, alias="LINEAR_API_KEY", repr=False)
+    linear_team_id: str | None = Field(default=None, alias="LINEAR_TEAM_ID")
 
 
 class ViewerSettings(BaseSettings):

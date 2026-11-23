@@ -274,6 +274,38 @@ changing them, measure, then re-record with
   Postman API key (`PMAK-…`). Enables fetching Postman collections by id as a target (`postman://<collection-uid>`), and Postman environments (`postman://<collection-uid>?env=<environment-uid>`) to resolve collection variables. Not needed when passing a local collection export file.
 </ParamField>
 
+### Issue tracker sync
+
+The local viewer (`strix view`) shows a **Sync to Jira** / **Sync to Linear** button on each finding once that tracker is configured; without the settings, no button appears. Each click files one issue (title, severity, full finding report) using your own credentials. Filed issues are recorded per finding in `strix_data/findings/tracker_issues.json`, so a finding (including the same finding in a later run) is filed only once and its button links to the existing issue. Set them as env vars or in the config file's `env` block.
+
+<ParamField path="JIRA_URL" type="string">
+  Jira site base URL, e.g. `https://your-org.atlassian.net`. Required for Jira.
+</ParamField>
+
+<ParamField path="JIRA_API_TOKEN" type="string">
+  Jira API token (Cloud) or personal access token (Server/Data Center). Required for Jira.
+</ParamField>
+
+<ParamField path="JIRA_EMAIL" type="string">
+  Atlassian account email, used with the API token for Jira Cloud basic auth. Leave unset to send the token as a Bearer PAT (Server/Data Center).
+</ParamField>
+
+<ParamField path="JIRA_PROJECT_KEY" type="string">
+  Project key issues are created in, e.g. `SEC`. Required for Jira.
+</ParamField>
+
+<ParamField path="JIRA_ISSUE_TYPE" default="Bug" type="string">
+  Issue type name for created issues.
+</ParamField>
+
+<ParamField path="LINEAR_API_KEY" type="string">
+  Linear personal API key (`lin_api_…`). Required for Linear.
+</ParamField>
+
+<ParamField path="LINEAR_TEAM_ID" type="string">
+  UUID of the Linear team issues are created in. Required for Linear.
+</ParamField>
+
 <ParamField path="STRIX_TELEMETRY" default="1" type="string">
   Telemetry toggle. Set to `0`, `false`, `no`, or `off` to disable telemetry (PostHog, Scarf, OTEL).
 </ParamField>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
   Users,
   History,
@@ -241,6 +242,12 @@ export default function Sidebar({
               count={issuesCount > 0 ? issuesCount : undefined}
               active={view === "issues"}
               onClick={() => onSelectView("issues")}
+            />
+            <NavItem
+              icon={<BookOpen className="h-4 w-4" />}
+              label="Knowledge"
+              active={view === "knowledge"}
+              onClick={() => onSelectView("knowledge")}
             />
             {agentCount > 0 && (
               <NavItem

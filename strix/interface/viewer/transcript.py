@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from strix.core.paths import run_record_path
 from strix.interface.tui.live_view import TuiLiveView
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from strix.report import knowledge
 
 
 logger = logging.getLogger(__name__)
@@ -58,6 +56,39 @@ def read_run_summary(run_dir: Path) -> dict[str, Any]:
     status = record.get("status")
     finished = status in _TERMINAL_STATUSES and bool(record.get("end_time"))
     return {**record, "finished": finished}
+
+
+def read_knowledge(run_dir: Path) -> dict[str, Any]:
+    """The run's branch knowledge documents (``*.md``), newest-known per branch."""
+    refs = read_run_summary(run_dir).get("source_refs")
+    for ref in refs if isinstance(refs, list) else []:
+        ok = isinstance(ref, dict) and ref.get("repo_id")
+        known = knowledge.branch_knowledge(ref) if ok else None
+        if not known:
+            continue
+        docs = [
+            {"name": doc.name, "markdown": doc.read_text(encoding="utf-8", errors="replace")}
+            for doc in sorted(Path(known["dir"]).glob("*.md"))
+        ]
+        return {
+            "branch": known.get("branch"),
+            "sha": known.get("sha"),
+            "run": known.get("run"),
+            "updated": known.get("updated"),
+            "docs": docs,
+        }
+    return {"docs": []}
+
+
+def read_run_knowledge(run_dir: Path) -> dict[str, Any]:
+    """The documents this run itself wrote, plus its ``strix synthesize`` output."""
+    docs = knowledge.run_docs(run_dir)
+    for path in sorted((run_dir / "synthesis").glob("*.md")):
+        docs[path.name] = path.read_text(encoding="utf-8", errors="replace")
+    return {
+        "run": run_dir.name,
+        "docs": [{"name": k, "markdown": v} for k, v in sorted(docs.items())],
+    }
 
 
 def primary_target(record: dict[str, Any]) -> str | None:

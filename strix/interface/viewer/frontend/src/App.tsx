@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Radar,
   Rocket,
-  ArrowUpRight,
   Building2,
   History,
 } from "lucide-react";
@@ -23,6 +22,7 @@ import {
   fetchAll,
   fetchAuthStatus,
   fetchCapabilities,
+  type Tracker,
   fetchRunSummary,
   fetchRuns,
   fetchTranscript,
@@ -33,7 +33,7 @@ import {
   type LoadedRun,
   type RunsPayload,
 } from "@/data/serverSource";
-import { SIGNUP_URL, DEMO_URL, ctaUrl, trackCta } from "@/lib/cta";
+import { DEMO_URL, ctaUrl, trackCta } from "@/lib/cta";
 import { runTitle } from "@/lib/target-utils";
 import Sidebar from "@/components/Sidebar";
 import PastRunsView from "@/components/PastRunsView";
@@ -41,9 +41,10 @@ import EmailReportView from "@/components/EmailReportView";
 import { RunDetails } from "@/components/RunDetails";
 import { TrustToast } from "@/components/TrustToast";
 import FeedbackView from "@/components/FeedbackView";
+import KnowledgeView from "@/components/KnowledgeView";
 import { ProInlineCta } from "@/components/ProCta";
 
-export type View = "overview" | "issues" | "agents" | "history" | "email" | "feedback";
+export type View = "overview" | "issues" | "knowledge" | "agents" | "history" | "email" | "feedback";
 
 const TRUST_BANNER =
   "Your findings stay on your machine. They're rendered here locally in your browser and never uploaded or stored by Strix.";
@@ -64,6 +65,7 @@ export default function App() {
   // Whether this viewer can steer a live scan (true only inside the in-TUI
   // launcher that shares the running scan's coordinator + event loop).
   const [canSteer, setCanSteer] = useState(false);
+  const [trackers, setTrackers] = useState<Tracker[]>([]);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -86,7 +88,10 @@ export default function App() {
     void refreshRuns();
     // Capabilities never change over a session, so fetch once on mount.
     fetchCapabilities()
-      .then((caps) => setCanSteer(caps.can_steer))
+      .then((caps) => {
+        setCanSteer(caps.can_steer);
+        setTrackers(caps.trackers);
+      })
       .catch(() => {
         /* absence of steering is the safe default */
       });
@@ -302,16 +307,6 @@ export default function App() {
                   onSelect={selectRun}
                 />
               )}
-              <a
-                href={ctaUrl(SIGNUP_URL, "run_in_cloud")}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => trackCta("run_in_cloud", "topbar")}
-                className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black transition-opacity hover:opacity-90"
-              >
-                Run in the cloud
-                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-              </a>
             </div>
           </div>
         </div>
@@ -376,6 +371,9 @@ export default function App() {
                 <TabButton active={view === "issues"} onClick={() => userSetView("issues")}>
                   Issues{run.vulnerabilities.length > 0 ? ` (${run.vulnerabilities.length})` : ""}
                 </TabButton>
+                <TabButton active={view === "knowledge"} onClick={() => userSetView("knowledge")}>
+                  Knowledge
+                </TabButton>
                 {agentCount > 0 && (
                   <TabButton active={view === "agents"} onClick={() => userSetView("agents")}>
                     Agents ({agentCount})
@@ -393,6 +391,8 @@ export default function App() {
                   finished={run.finished}
                   onOpenEmail={openEmailFromOverview}
                 />
+              ) : view === "knowledge" ? (
+                <KnowledgeView runName={activeRun} />
               ) : view === "agents" && agentCount > 0 ? (
                 <AgentsTab run={run} canSteer={canSteer} />
               ) : selected ? (
@@ -403,7 +403,7 @@ export default function App() {
                   >
                     <ArrowLeft className="w-4 h-4" /> Back to all findings
                   </button>
-                  <VulnerabilityDetail vulnerability={selected} />
+                  <VulnerabilityDetail vulnerability={selected} trackers={trackers} runName={activeRun} />
                 </div>
               ) : (
                 <FindingsList

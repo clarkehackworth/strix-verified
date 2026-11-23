@@ -126,6 +126,21 @@ export async function fetchTranscript(runName?: string | null): Promise<Transcri
   };
 }
 
+export interface Knowledge {
+  branch?: string | null;
+  sha?: string | null;
+  run?: string | null;
+  updated?: string | null;
+  docs: { name: string; markdown: string }[];
+}
+
+/** Branch documents (default), or with ``scope: "run"`` only what that run wrote. */
+export async function fetchKnowledge(runName?: string | null, scope?: "run"): Promise<Knowledge> {
+  const q = runQuery(runName) + (scope ? `${runName ? "&" : "?"}scope=${scope}` : "");
+  const obj = (await getJson("/api/knowledge" + q)) as Partial<Knowledge>;
+  return { ...obj, docs: Array.isArray(obj?.docs) ? obj.docs : [] };
+}
+
 /** One-shot fetch of every endpoint (used on mount and on final settle). */
 export async function fetchAll(runName?: string | null): Promise<LoadedRun> {
   const { summary, raw, finished } = await fetchRunSummary(runName);
@@ -211,8 +226,12 @@ export async function fetchRuns(): Promise<RunsPayload> {
   };
 }
 
+export type Tracker = "jira" | "linear";
+
 export interface Capabilities {
   can_steer: boolean;
+  /** Issue trackers with credentials configured (JIRA_* / LINEAR_* settings). */
+  trackers: Tracker[];
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string };
@@ -220,7 +239,38 @@ export type SteerResult = { ok: true } | { ok: false; error: string };
 /** GET /api/capabilities. can_steer is true only inside a live in-TUI scan. */
 export async function fetchCapabilities(): Promise<Capabilities> {
   const obj = (await getJson("/api/capabilities")) as Partial<Capabilities>;
-  return { can_steer: obj?.can_steer === true };
+  const trackers = Array.isArray(obj?.trackers) ? obj.trackers : [];
+  return {
+    can_steer: obj?.can_steer === true,
+    trackers: trackers.filter((t): t is Tracker => t === "jira" || t === "linear"),
+  };
+}
+
+export type TrackerSyncResult = { ok: true; key: string; url: string } | { ok: false; error: string };
+
+export type TrackerIssue = { key: string; url: string };
+
+/** GET /api/trackers/issues. Issues already filed for this run's findings, by finding id. */
+export async function fetchTrackerIssues(
+  runName?: string | null
+): Promise<Record<string, Partial<Record<Tracker, TrackerIssue>>>> {
+  const obj = await getJson("/api/trackers/issues" + runQuery(runName));
+  return obj && typeof obj === "object" ? (obj as Record<string, Partial<Record<Tracker, TrackerIssue>>>) : {};
+}
+
+/** POST /api/trackers/sync. Files one finding as an issue in Jira or Linear. */
+export async function syncToTracker(
+  provider: Tracker,
+  vulnerabilityId: string,
+  runName?: string | null
+): Promise<TrackerSyncResult> {
+  const { ok, data } = await postJson("/api/trackers/sync", {
+    provider,
+    vulnerability_id: vulnerabilityId,
+    ...(runName ? { run: runName } : {}),
+  });
+  if (ok && data.ok === true) return { ok: true, key: String(data.key ?? ""), url: String(data.url ?? "") };
+  return { ok: false, error: String(data.error ?? "unavailable") };
 }
 
 /** POST /api/agents/steer. Sends a steering instruction to a running agent. */
