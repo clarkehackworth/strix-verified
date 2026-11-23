@@ -118,6 +118,24 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
         ("cors", "cross origin resource sharing", "access control allow origin"),
     ),
     "csrf": (True, ("csrf", "cross site request forgery")),
+    "denial_of_service": (
+        True,
+        (
+            "denial of service",
+            "dos",
+            "resource exhaustion",
+            "uncontrolled resource",
+            "complexity attack",
+            "query cost",
+            "query depth",
+            "alias amplification",
+            "batch amplification",
+            "amplification",
+            "unbounded",
+            "redos",
+            "decompression bomb",
+        ),
+    ),
     "graphql_authorization": (
         True,
         (

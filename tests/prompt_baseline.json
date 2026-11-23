@@ -1,6 +1,6 @@
 {
-  "fingerprint": "b7fc924465f28301",
-  "chars": 852940,
-  "benchmark": "graphql_authorization gated class + versioned endpoint probes",
+  "fingerprint": "2801627f042649be",
+  "chars": 858904,
+  "benchmark": "add denial_of_service core class + skill; GraphQL checklist: field suggestions, GraphiQL exposure, error verbosity, complexity->DoS (closes DVGA gap-fill run docker-lan-5013_248a: 6 findings run1 missed)",
   "growth_reason": null
 }

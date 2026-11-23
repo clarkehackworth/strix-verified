@@ -55,6 +55,7 @@ Plan against the class list, not just the surface map. For a web target, every o
 - XXE, insecure deserialization (file/XML/YAML processing surfaces)
 - Client-side controls on a JS SPA — client-only validation, guessable routes, cookie/localStorage feature flags, UI-only actions (drive the rendered app, not just its API)
 - Information disclosure (errors, metrics, backups, source maps, JSONP)
+- Denial of service — application-layer amplification & algorithmic complexity (GraphQL batching/alias/depth, ReDoS, decompression bombs, blocking calls on an event loop); prove with a bounded safe probe showing super-linear cost, never an outage
 - CSRF, CORS misconfiguration, clickjacking (framable state-changing actions)
 - SSTI, prototype pollution (wherever the stack makes them reachable)
 - HTTP Host-header attacks, HTTP request smuggling (behind a proxy/CDN)
@@ -62,7 +63,7 @@ Plan against the class list, not just the surface map. For a web target, every o
 - Prompt injection on any LLM-backed feature; agentic/tool-invocation abuse (confused-deputy, MCP) where the app drives tools
 - Input validation (constraints, boundary values, negative quantities, missing-field checks)
 - Query-language injection (LDAP, XPath, JSONPath/JMESPath, OData, Lucene, Cypher — any non-SQL filter/selector sink)
-- GraphQL authorization & schema exposure (introspection, unauthenticated/cross-tenant dumps, mutation privilege escalation — wherever a GraphQL endpoint exists)
+- GraphQL authorization & schema exposure (introspection, field suggestions, GraphiQL exposure, unauthenticated/cross-tenant dumps, mutation privilege escalation — wherever a GraphQL endpoint exists; route query-complexity/batching DoS to the denial-of-service owner)
 
 A target that genuinely lacks or disables the surface (no XML parser, upload path turned off for this deployment) records `not_applicable` with that reason — that is a disposition, not a skip. Ownership forces coverage, never a destructive PoC: prove file-processing bugs (XXE, deserialization, zip-slip) with a safe oracle — an OAST callback, a `sleep`, or a canary file — before any payload that could read, overwrite, or exhaust server resources.
 

@@ -20,6 +20,16 @@ subscriptions). This skill names what the gate requires an owner for.
   plus any `/graphql` path harvested from crawling or JS bundles.
 - **Introspection exposure** — `{__schema{types{name}}}`; a returned schema is a
   configuration finding (also credit `information_disclosure`).
+- **Field suggestions & error verbosity** — even with introspection off, a
+  near-miss field name (`{ pastez }`) returns `Did you mean "pastes"?`, and an
+  induced error may return server paths/stack in `extensions`. Both are
+  information disclosure (credit `information_disclosure`).
+- **GraphiQL / Playground exposure** — request the IDE path (`/graphiql`,
+  `/playground`); if it renders unauthenticated (render path often bypasses any
+  cookie/header gate), that is a finding (credit `information_disclosure`).
+- **Query complexity / batching** — default mode usually has no depth/cost/batch
+  limit. Disposition batch-array, alias, and deep-nesting amplification under
+  `denial_of_service`, following that skill's bounded safe-probe discipline.
 - **Unauthenticated / cross-tenant data dump** — run sensitive queries
   (`{users{id email phone isAdmin}}`) with an unauth and a foreign principal;
   records returned without authorization are IDOR/BOLA (also credit `idor`).
