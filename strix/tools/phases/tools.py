@@ -73,11 +73,15 @@ async def _unattempted_core_classes(
         scan_mode = str(getattr(state, "run_record", {}).get("scan_mode") or "").lower()
     if scan_mode not in {"standard", "deep"}:
         return []
-    from strix.report.coverage import agents_from_graph, dispatch_coverage_gaps
+    from strix.report.coverage import agents_from_graph, core_classes_for, dispatch_coverage_gaps
     from strix.tools.coverage.tools import get_coverage_entries
 
     graph = await coordinator.snapshot() if coordinator is not None else {}
-    gaps = dispatch_coverage_gaps(get_coverage_entries(), agents_from_graph(graph))
+    gaps = dispatch_coverage_gaps(
+        get_coverage_entries(),
+        agents_from_graph(graph),
+        core_classes_for(getattr(state, "run_record", None)),
+    )
     return [str(gap["risk_area"]) for gap in gaps]
 
 

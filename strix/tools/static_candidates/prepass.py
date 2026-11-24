@@ -36,10 +36,22 @@ opengrep scan --config /opt/opengrep-rules --taint-intrafile --quiet \
   --json --output "$art/opengrep.json" . >/dev/null 2>"$art/opengrep.log" &
 gitleaks detect --no-git --source . --report-format json \
   --report-path "$art/gitleaks.json" --exit-code 0 >/dev/null 2>"$art/gitleaks.log" &
+# Secrets removed from the tree stay valid in history: scan every ref too. The
+# source is bind-mounted, so git's ownership check is relaxed for this call only.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+  gitleaks git --log-opts="--all" --report-format json \
+    --report-path "$art/gitleaks-history.json" --exit-code 0 . \
+    >/dev/null 2>"$art/gitleaks-history.log" &
+fi
+# Installed packages and vendored example apps duplicate the lockfiles and
+# bury the hits that matter; the lockfiles at the project roots cover them.
 trivy fs --scanners vuln --severity HIGH,CRITICAL --timeout 30m --offline-scan \
+  --skip-dirs '**/node_modules' --skip-dirs '**/.venv' --skip-dirs '**/venv' \
+  --skip-dirs '**/site-packages' --skip-dirs '**/Pods' --skip-dirs '**/vendor/bundle' \
   --format json --output "$art/trivy-fs.json" . >/dev/null 2>"$art/trivy.log" &
 wait
-for f in opengrep gitleaks trivy-fs; do
+for f in opengrep gitleaks gitleaks-history trivy-fs; do
   printf '===%s===\n' "$f"; cat "$art/$f.json" 2>/dev/null; printf '\n'
 done
 """
@@ -76,6 +88,36 @@ def _cwe_of(metadata: dict[str, Any]) -> str | None:
     if isinstance(first, str) and first.upper().startswith("CWE-"):
         return first.split(":")[0].strip().upper()
     return None
+
+
+def _add_history_leaks(
+    history: Any,
+    in_tree: set[tuple[str, str, str]],
+    add: Any,
+    grouped: dict[tuple[str, str, str], dict[str, Any]],
+) -> None:
+    """Candidates for secrets found only in git history (``gitleaks git --log-opts=--all``)."""
+    for r in history if isinstance(history, list) else []:
+        rule, file = str(r.get("RuleID") or "secret"), str(r.get("File") or "")
+        if (str(r.get("RuleID")), str(r.get("File")), str(r.get("Secret"))) in in_tree:
+            continue  # still in the working tree: the gitleaks candidate covers it
+        add(
+            "gitleaks-history",
+            rule,
+            file,
+            None,
+            # Below live secrets and high code hits: it matters only if never rotated.
+            severity="medium",
+            message=(
+                f"{r.get('Description') or 'possible hard-coded secret'} in git history "
+                "(removed from the working tree, still recoverable from history until rotated)"
+            )[:300],
+            cwe="CWE-798",
+        )
+        commits = grouped[("gitleaks-history", rule, file)].setdefault("commits", [])
+        commit = str(r.get("Commit") or "")[:12]
+        if commit and commit not in commits and len(commits) < 10:
+            commits.append(commit)
 
 
 def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[str, Any]]:
@@ -117,7 +159,9 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
         )
 
     leaks = outputs.get("gitleaks")
+    in_tree: set[tuple[str, str, str]] = set()
     for r in leaks if isinstance(leaks, list) else []:
+        in_tree.add((str(r.get("RuleID")), str(r.get("File")), str(r.get("Secret"))))
         add(
             "gitleaks",
             str(r.get("RuleID") or "secret"),
@@ -128,18 +172,30 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
             cwe="CWE-798",
         )
 
+    _add_history_leaks(outputs.get("gitleaks-history"), in_tree, add, grouped)
+
+    # One candidate per package version, however many manifests pin it: the
+    # question (is the vulnerable code reachable?) is the same for each copy.
     for result in (outputs.get("trivy-fs") or {}).get("Results") or []:
         target = str(result.get("Target") or "")
         for v in result.get("Vulnerabilities") or []:
             pkg = f"{v.get('PkgName')}@{v.get('InstalledVersion')}"
-            add("trivy", pkg, target, None, severity=str(v.get("Severity") or "high").lower())
-            ids = grouped[("trivy", pkg, target)].setdefault("advisories", [])
+            key = ("trivy", pkg, "")
+            severity = str(v.get("Severity") or "high").lower()
+            if key not in grouped:
+                add("trivy", pkg, "", None, severity=severity, manifests=[])
+            cand = grouped[key]
+            if _SEVERITY_RANK.get(severity, 3) < _SEVERITY_RANK.get(cand["severity"], 3):
+                cand["severity"] = severity
+            if target and target not in cand["manifests"]:
+                cand["manifests"].append(target)
+                if not cand["file"]:
+                    cand["file"] = target
+            ids = cand.setdefault("advisories", [])
             vid = v.get("VulnerabilityID")
             if vid and vid not in ids:
                 ids.append(vid)
-            grouped[("trivy", pkg, target)]["message"] = (
-                f"{pkg} has known advisories: {', '.join(ids[:8])}"
-            )
+            cand["message"] = f"{pkg} has known advisories: {', '.join(ids[:8])}"
 
     return sorted(
         grouped.values(),
@@ -220,6 +276,31 @@ async def run_static_prepass(
         per_source.append(candidates)
         logger.info("static pre-pass: %d candidate(s) in %s", len(candidates), root)
     return merge_by_severity(per_source)
+
+
+#: Tools whose hits are about third-party packages rather than this code.
+SCA_TOOLS = frozenset({"trivy"})
+#: Share of the ledger cap dependency hits may take while code hits are waiting.
+SCA_CAP_SHARE = 0.2
+
+
+def order_for_cap(found: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """Reorder ``found`` so the first ``cap`` entries are the ones worth tracking.
+
+    Dependency hits are numerous and rank high on CVSS alone, so left in
+    severity order they fill the cap before any finding in the code itself.
+    They get at most ``SCA_CAP_SHARE`` of the cap while code hits are left
+    over; a share neither side uses goes to the other. Order within each side
+    is kept, and everything is returned, so the over-cap count stays true.
+    """
+    code = [c for c in found if c.get("tool") not in SCA_TOOLS]
+    sca = [c for c in found if c.get("tool") in SCA_TOOLS]
+    sca_slots = max(int(cap * SCA_CAP_SHARE), 1) if sca else 0
+    sca_take = min(len(sca), max(sca_slots, cap - len(code)))
+    code_take = min(len(code), cap - sca_take)
+    head = code[:code_take] + sca[:sca_take]
+    head.sort(key=lambda c: _SEVERITY_RANK.get(c.get("severity", ""), 3))
+    return head + code[code_take:] + sca[sca_take:]
 
 
 def merge_by_severity(per_source: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:

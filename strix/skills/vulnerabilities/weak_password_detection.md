@@ -90,6 +90,25 @@ NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and re
 - Parallel login attempts not tracked (race conditions on attempt counters)
 - Verbose error messages revealing valid usernames
 
+A throttle that holds for an anonymous request often does not hold for every
+caller. Re-run the same attempt series in each variant before recording
+`no_issue_found`, and name the variants in the coverage evidence:
+
+- **Authenticated caller**: send a valid session or API token for an unrelated
+  account with the login request. Throttles that skip `is_authenticated`
+  requests skip the per-username, per-IP and CAPTCHA locks too.
+- **Client IP source**: `X-Forwarded-For` / `X-Real-IP` with a fresh first
+  entry per attempt; read which entry the code trusts and how many proxies it
+  assumes.
+- **Every code-entry endpoint, not just the password**: emailed or SMS login
+  codes, MFA/TOTP, recovery codes, email-change and phone-verification codes,
+  password-reset tokens. Each needs its own attempt limit and a short expiry;
+  a 6-digit code valid for a day with no lockout falls in hours.
+- **Code purpose binding**: a code issued for one purpose (receipt sender,
+  invite) accepted by another (email change, login).
+- Allowlists and test-account bypasses (`is_e2e`, CAPTCHA allowlists): who can
+  get an address onto them.
+
 ## Advanced Techniques
 
 ### Targeted Password Lists

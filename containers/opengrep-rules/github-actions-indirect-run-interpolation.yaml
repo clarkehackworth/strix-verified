@@ -1,0 +1,38 @@
+rules:
+  - id: github-actions-indirect-run-interpolation
+    languages:
+      - yaml
+    message: >-
+      A `run:` script interpolates `$EXPR` with `${{ }}`. The value is pasted into
+      the shell source before it runs, so quotes, `;` or `$(...)` in it execute.
+      Tag and branch names, workflow inputs, and step or job outputs that carry
+      them are attacker-chosen wherever someone with push access (or a fork, for
+      pull_request triggers) can create the ref. Pass it through `env:` and
+      reference the shell variable in double quotes instead.
+    patterns:
+      - pattern-inside: "steps: [...]"
+      - pattern-inside: |
+          - run: ...
+            ...
+      - pattern: "run: $SHELL"
+      - metavariable-pattern:
+          metavariable: $SHELL
+          language: generic
+          patterns:
+            - pattern-regex: >-
+                \$\{\{\s*(?P<EXPR>env\.[A-Za-z0-9_]+|inputs\.[A-Za-z0-9_-]+|github\.(?:ref_name|ref|event\.release\.tag_name|event\.ref)|(?:steps|needs)\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+)\s*\}\}
+    severity: WARNING
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+      owasp: A03:2021 - Injection
+      references:
+        - https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#understanding-the-risk-of-script-injections
+      category: security
+      technology:
+        - github-actions
+      subcategory:
+        - audit
+      likelihood: MEDIUM
+      impact: HIGH
+      confidence: MEDIUM

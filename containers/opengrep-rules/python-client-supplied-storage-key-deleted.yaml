@@ -1,0 +1,44 @@
+rules:
+  - id: python-client-supplied-storage-key-deleted
+    languages:
+      - python
+    message: >-
+      An object-storage delete receives a key that may come from the request.
+      If the key is not checked against a prefix or folder owned by the caller,
+      any caller can delete (and often first read or re-attach) another
+      tenant's or a shared file by naming it.
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  def mutate(..., $ARG, ...):
+                    ...
+              - pattern-inside: |
+                  def $RESOLVER(self, info, ..., $ARG, ...):
+                    ...
+          - pattern: $ARG
+      - pattern: request.data
+      - pattern: request.POST
+      - pattern: request.GET
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: cloudinary.uploader.destroy($KEY, ...)
+              - pattern: cloudinary.api.delete_resources($KEY, ...)
+              - pattern: $S3.delete_object(..., Key=$KEY, ...)
+              - pattern: $BUCKET.Object($KEY).delete(...)
+          - focus-metavariable: $KEY
+    severity: WARNING
+    metadata:
+      cwe:
+        - "CWE-639: Authorization Bypass Through User-Controlled Key"
+      owasp: A01:2021 - Broken Access Control
+      category: security
+      technology:
+        - python
+      subcategory:
+        - audit
+      likelihood: LOW
+      impact: MEDIUM
+      confidence: LOW

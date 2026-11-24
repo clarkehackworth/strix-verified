@@ -61,10 +61,15 @@ Before any agent starts, for source (white-box) targets:
    `code_callees` and labels each static candidate with whether an entry point
    reaches it.
 2. **Static pre-pass** (`STRIX_STATIC_PREPASS`, fresh scans only). The runner
-   runs opengrep, gitleaks and trivy once. Raw output lands in
-   `/workspace/.source-aware/`; hits are grouped into **static candidates** and
-   seeded into a ledger. Diff-scoped scans track only hits in changed files;
-   quick scans cap at 25 candidates (`STRIX_STATIC_MAX_CANDIDATES` otherwise).
+   runs opengrep, gitleaks (working tree, plus every git ref when `.git` is
+   mounted) and trivy once. Raw output lands in `/workspace/.source-aware/`;
+   hits are grouped into **static candidates** and seeded into a ledger: one
+   per rule and file, one per vulnerable package version across all its
+   manifests (installed `node_modules`, virtualenvs and Pods are skipped).
+   Candidates from all repositories share the cap in turns, and dependency
+   hits take at most a fifth of it while code hits are waiting. Diff-scoped
+   scans track only hits in changed files; quick scans cap at 25 candidates
+   (`STRIX_STATIC_MAX_CANDIDATES` otherwise).
 3. **Closure cache.** `ruled_out` / `not_applicable` closures from earlier runs
    are reapplied when rule, file content hash and prompt fingerprint all match
    (`~/.strix/cache/static-closures.json`). About one carried closure in five is

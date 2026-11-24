@@ -1,6 +1,6 @@
 {
-  "fingerprint": "ea60805fb0fe3170",
-  "chars": 823611,
-  "benchmark": "prompt slimming changes",
+  "fingerprint": "6da316d6a8cb4ceb",
+  "chars": 840003,
+  "benchmark": "Devin vs Strix gap analysis on api+apps (runs apps_8772, apps_3895 vs devin-security-findings-2026-11-24): add delegated_access core class, ci_cd_pipeline_security and mobile_application_security white-box classes, reference-ID sweep (idor), throttle-bypass variants, WebSocket middleware parity, root-agent principals/static-review/IDOR sizing/variant sweep. Not yet re-measured with a scan.",
   "growth_reason": null
 }

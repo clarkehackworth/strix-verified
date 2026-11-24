@@ -1,0 +1,58 @@
+rules:
+  - id: python-orm-lookup-by-caller-id-without-scope
+    languages:
+      - python
+    message: >-
+      A request handler loads `$MODEL` by id alone (`$LOOKUP`). Nothing in the
+      query binds the row to the caller's user, tenant or parent object, so any
+      caller who sends another tenant's id reads or changes that row unless a
+      check after this line rejects it. Scope the query (for example
+      `filter(id=..., household=caller.household)`) or confirm the check that
+      follows covers every path.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              def mutate(...):
+                ...
+          - pattern-inside: |
+              def mutate_and_get_payload(...):
+                ...
+          - pattern-inside: |
+              def $RESOLVER(self, info, ...):
+                ...
+          - pattern-inside: |
+              def $RESOLVER(root, info, ...):
+                ...
+          - pattern-inside: |
+              def $METHOD(self, request, ...):
+                ...
+      - pattern-either:
+          - pattern: $MODEL.objects.get(id=$X)
+          - pattern: $MODEL.objects.get(pk=$X)
+          - pattern: $MODEL.objects.filter(id=$X)
+          - pattern: $MODEL.objects.filter(pk=$X)
+          - pattern: $MODEL.objects.filter(id__in=$X)
+          - pattern: $MODEL.objects.filter(pk__in=$X)
+          - pattern: get_object_or_404($MODEL, id=$X)
+          - pattern: get_object_or_404($MODEL, pk=$X)
+      - pattern: $LOOKUP
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: request.user.$ATTR
+            - pattern-not: info.context.user.$ATTR
+            - pattern-not: self.request.user.$ATTR
+    severity: WARNING
+    metadata:
+      cwe:
+        - "CWE-639: Authorization Bypass Through User-Controlled Key"
+      owasp: A01:2021 - Broken Access Control
+      category: security
+      technology:
+        - django
+        - graphene
+      subcategory:
+        - audit
+      likelihood: MEDIUM
+      impact: HIGH
+      confidence: LOW

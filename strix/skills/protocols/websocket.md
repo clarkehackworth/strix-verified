@@ -51,6 +51,21 @@ Test the same frames for SQLi, XXE, path traversal, and blind bugs (use OAST for
 - Server trusts `X-Forwarded-For`/custom headers for auth or ACLs — spoof them in the handshake.
 - Session fixation / context confusion: the message session follows the handshake session.
 
+### Handshake Authentication and Middleware Parity
+
+- Find the ASGI/Channels/Socket.IO routing (`asgi.py`, `routing.py`,
+  `ProtocolTypeRouter`, gateway configs): WebSocket routes are not in the HTTP
+  URL map and are easy to miss in a route inventory.
+- Connect with **no credentials**. A consumer that accepts the connection and
+  executes operations for an anonymous user is a finding even if the
+  resolvers later scope data, because:
+- GraphQL over WebSocket (`graphql-ws`, `channels_graphql_ws`, subscriptions)
+  often runs the schema without the HTTP middleware stack. Compare the
+  middleware list on each transport: introspection blocking, rate limits,
+  paywall/entitlement checks and auth decorators applied as middleware do not
+  run on the socket unless configured there too. Send a query, a mutation and a
+  subscription over the socket and compare with HTTP.
+
 ## Validation
 
 1. **CSWSH:** from an attacker-controlled page, open the socket with the victim's ambient cookies, prove you receive authenticated data or trigger an action; show the handshake lacks a CSRF token and that `Origin` is not enforced.

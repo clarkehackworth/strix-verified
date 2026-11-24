@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import tempfile
 import threading
 import uuid
@@ -46,6 +47,42 @@ VALID_OUTCOMES: tuple[str, ...] = (
 )
 
 _OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
+
+#: Outcomes that claim a surface is clean. On a surface naming several
+#: operations they must say which operations were actually exercised.
+_CLEARING_OUTCOMES = frozenset({"ruled_out", "no_issue_found"})
+
+#: Words that make a surface a group of operations rather than one.
+_GROUP_WORDS = re.compile(
+    r"\b(resolvers|mutations|queries|endpoints|routes|handlers|views|operations|"
+    r"tools|webhooks|workflows|all)\b|\*",
+    re.IGNORECASE,
+)
+_ITEM_SEPARATORS = re.compile(r"\s*(?:,|;|\+|&|\band\b)\s*", re.IGNORECASE)
+
+
+def is_grouped_surface(surface: str) -> bool:
+    """True when ``surface`` names several operations, or a class of them.
+
+    One example tested cannot clear its siblings: a resolver group marked
+    ``ruled_out`` after one probe hides every unprobed resolver in it.
+    """
+    if _GROUP_WORDS.search(surface):
+        return True
+    items = [i for i in _ITEM_SEPARATORS.split(surface) if i.strip()]
+    return len(items) >= 2
+
+
+def _parse_operations(operations: str | list[str] | None) -> list[str]:
+    if not operations:
+        return []
+    raw = operations if isinstance(operations, list) else re.split(r"[\n,]", operations)
+    seen: list[str] = []
+    for item in raw:
+        name = str(item).strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
 
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
@@ -150,7 +187,7 @@ def outcome_counts() -> dict[str, int]:
 
 
 def _validate(
-    *, surface: str, risk_area: str, outcome: str, evidence: str
+    *, surface: str, risk_area: str, outcome: str, evidence: str, operations: list[str]
 ) -> tuple[str, list[str]]:
     errors: list[str] = []
     if not surface.strip():
@@ -164,6 +201,12 @@ def _validate(
         errors.append(
             f"evidence is required for outcome '{normalized}' - name the specific control, "
             "the reason it does not apply, or what is still missing"
+        )
+    if normalized in _CLEARING_OUTCOMES and not operations and is_grouped_surface(surface):
+        errors.append(
+            f"'{surface.strip()}' names several operations, so '{normalized}' must list in "
+            "`operations` each one you actually exercised. Record the ones you did not test "
+            "as their own needs_follow_up entries; a sample does not clear its siblings."
         )
     return normalized, errors
 
@@ -196,9 +239,11 @@ def _record_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    operations: list[str] | None = None,
 ) -> dict[str, Any]:
+    ops = operations or []
     normalized, errors = _validate(
-        surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
+        surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence, operations=ops
     )
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
@@ -211,6 +256,8 @@ def _record_impl(
     }
     if evidence.strip():
         entry["evidence"] = evidence.strip()
+    if ops:
+        entry["operations"] = ops
     if agent_id:
         entry["agent_id"] = agent_id
     if agent_name:
@@ -263,6 +310,7 @@ def _update_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    operations: list[str] | None = None,
 ) -> dict[str, Any]:
     key = (entry_id or "").strip()
     with _coverage_lock:
@@ -277,8 +325,10 @@ def _update_impl(
             }
         surface = str(existing.get("surface", ""))
         risk_area = str(existing.get("risk_area", ""))
+        # Operations named earlier still count: they were exercised either way.
+        ops = operations or list(existing.get("operations") or [])
         normalized, errors = _validate(
-            surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
+            surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence, operations=ops
         )
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
@@ -295,10 +345,14 @@ def _update_impl(
         history = existing.get("history")
         existing["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
 
+        if existing.get("operations"):
+            superseded["operations"] = existing["operations"]
         existing["outcome"] = normalized
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
+        if ops:
+            existing["operations"] = ops
         if agent_id:
             existing["agent_id"] = agent_id
         if agent_name:
@@ -355,6 +409,8 @@ def _list_impl(
                 if len(evidence) > _EVIDENCE_PREVIEW_CHARS
                 else evidence
             )
+        if entry.get("operations"):
+            listing["operations"] = entry["operations"]
         agent_name = entry.get("agent_name")
         if agent_name:
             listing["agent_name"] = agent_name
@@ -381,6 +437,7 @@ async def record_coverage(
     risk_area: str,
     outcome: str,
     evidence: str = "",
+    operations: str = "",
 ) -> str:
     """Record that you reviewed a surface, and how that review closed.
 
@@ -435,6 +492,13 @@ async def record_coverage(
             ``not_applicable``, and ``needs_follow_up``; recommended
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
+        operations: Comma- or newline-separated operations you actually
+            exercised (``updateTransactionSplit, bulkUpdateTransactions``).
+            Required to mark a surface that names several operations (a
+            resolver group, "all webhooks", ``a + b``) ``ruled_out`` or
+            ``no_issue_found``: one sample does not clear its siblings.
+            Record the ones you did not test separately as
+            ``needs_follow_up``.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -445,6 +509,7 @@ async def record_coverage(
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        operations=_parse_operations(operations),
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
@@ -455,6 +520,7 @@ async def update_coverage(
     entry_id: str,
     outcome: str,
     evidence: str = "",
+    operations: str = "",
 ) -> str:
     """Change how an already-recorded surface closed.
 
@@ -490,6 +556,8 @@ async def update_coverage(
             ``not_applicable``, and ``needs_follow_up``. Say what
             changed, not just what you concluded — the reader needs to
             know why this closed differently the second time.
+        operations: The operations you exercised, as for
+            ``record_coverage``. Ones recorded earlier are kept.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -499,6 +567,7 @@ async def update_coverage(
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        operations=_parse_operations(operations),
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 

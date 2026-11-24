@@ -138,6 +138,30 @@ query IDOR {
 - Webhooks/callbacks referencing foreign objects (e.g., `invoice_id`) processed without verifying ownership
 - Third-party importers syncing data into wrong tenant due to missing tenant binding
 
+### Reference-ID Sweep (source available)
+
+Most cross-tenant bugs in mature code are not on the primary object (that one
+is usually checked) but on the **other IDs in the same input**: the split's
+child transaction, the rule's category and reviewer, the bulk edit's owner,
+the account's default payment account, the goal a transaction is linked to.
+
+- Inventory first: `inventory_graphql_operations` opens one coverage row per
+  mutation with ID-typed inputs; for REST, list every write that accepts an ID
+  in its body. Each row closes only when every listed reference is tested.
+- For each reference, follow it to the lookup: a repository getter whose tenant
+  argument is optional and omitted, or `Model.objects.get(id=...)` with no
+  tenant filter, is the bug. A check on the parent does not cover its children.
+- Check the **read-back**: data loaders and plain foreign-key fields that
+  resolve a stored ID without scoping turn one accepted foreign ID into a
+  disclosure of that object (profile, budget, account) on every later read.
+- Check **sibling paths** of anything already filed or ruled out: single vs
+  bulk, create vs update vs preview, rule create vs rule execution, one storage
+  backend vs the other, REST vs GraphQL vs WebSocket.
+- Client-supplied **external keys** count as references: storage keys
+  (Cloudinary `public_id`, S3 keys), provider account IDs, file names. Accepted
+  without a prefix or ownership check, they let a caller read, re-attach or
+  delete another tenant's or a shared file.
+
 ## Bypass Techniques
 
 **Parser & Transport**

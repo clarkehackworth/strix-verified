@@ -1539,7 +1539,61 @@ async def create_vulnerability_report(
         note = await _request_validation(ctx, str(result["report_id"]))
         if note:
             result["validation"] = note
+        if inner.get("coverage_tools", True):
+            sweep = _open_variant_sweep(
+                str(result["report_id"]), title, code_locations, agent_id, agent_name
+            )
+            if sweep:
+                result["variant_sweep"] = sweep
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
+
+
+def _open_variant_sweep(
+    report_id: str,
+    title: str,
+    code_locations: list[dict[str, Any]] | None,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> str | None:
+    """Open a coverage row asking for the finding's siblings, and say so to the filer.
+
+    A confirmed bug is evidence of a pattern: the same missing check usually
+    recurs in the parallel path (bulk next to single, preview next to create,
+    the other storage backend). Left to memory, the sweep does not happen.
+    """
+    from strix.tools.coverage.tools import _record_impl
+
+    files = sorted(
+        {
+            str(loc.get("file"))
+            for loc in code_locations or []
+            if isinstance(loc, dict) and loc.get("file")
+        }
+    )
+    where = f" Root-cause code: {', '.join(files[:5])}." if files else ""
+    try:
+        recorded = _record_impl(
+            surface=f"Variant sweep for {report_id}: {title}"[:300],
+            risk_area="Same root cause in sibling operations",
+            outcome="needs_follow_up",
+            evidence=(
+                "Opened automatically when the finding was filed. Search the codebase for every "
+                "other call site of the unscoped lookup or missing check, and the parallel paths "
+                f"(bulk vs single, preview vs create, other transports and backends).{where}"
+            ),
+            agent_id=agent_id,
+            agent_name=agent_name,
+        )
+    except Exception:
+        logger.warning("could not open variant sweep for %s", report_id, exc_info=True)
+        return None
+    if not recorded.get("success"):
+        return None
+    return (
+        f"Coverage entry {recorded['entry_id']} asks for this finding's siblings. Sweep for the "
+        "same root cause elsewhere (or ask the root agent to assign it), file each new instance, "
+        "then close the entry with update_coverage listing the operations checked."
+    )
 
 
 @function_tool(timeout=60, strict_mode=False)

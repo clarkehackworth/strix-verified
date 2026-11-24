@@ -128,9 +128,11 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     """
     from strix.report.coverage import (
         agents_from_graph,
+        core_classes_for,
         dispatch_coverage_gaps,
         skill_coverage_gaps,
     )
+    from strix.report.state import get_global_report_state
     from strix.tools.coverage.tools import get_coverage_entries, outcome_counts
 
     entries = get_coverage_entries()
@@ -163,11 +165,14 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
 
     agents = agents_from_graph(agent_graph)
 
-    dispatch_gaps = dispatch_coverage_gaps(entries, agents)
+    state = get_global_report_state()
+    dispatch_gaps = dispatch_coverage_gaps(
+        entries, agents, core_classes_for(getattr(state, "run_record", None))
+    )
     if dispatch_gaps:
         summary["dispatch_gaps"] = [gap["risk_area"] for gap in dispatch_gaps]
         summary["dispatch_gap_warning"] = (
-            f"{len(dispatch_gaps)} core web risk class(es) were never attempted — no agent "
+            f"{len(dispatch_gaps)} core risk class(es) were never attempted — no agent "
             "was equipped for them and no coverage entry records them: "
             f"{', '.join(gap['risk_area'] for gap in dispatch_gaps)}. They will publish as "
             "unexamined. Dispatch a hunter for each, or record it not_applicable with a reason."

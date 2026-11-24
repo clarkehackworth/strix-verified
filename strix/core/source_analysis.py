@@ -64,7 +64,7 @@ async def run_static_baseline(
 ) -> str:
     """Run the static tools, seed the ledger, and return the note for the root's task."""
     from strix.agents.fingerprint import prompt_fingerprint
-    from strix.tools.static_candidates.prepass import run_static_prepass
+    from strix.tools.static_candidates.prepass import order_for_cap, run_static_prepass
     from strix.tools.static_candidates.tools import seed_candidates
 
     if not trees:
@@ -73,6 +73,7 @@ async def run_static_baseline(
     cap = settings.verification.static_max_candidates
     if scan_mode == "quick":
         cap = min(cap, _QUICK_MODE_CANDIDATE_CAP)
+    found = order_for_cap(found, cap)
     report_state = get_global_report_state()
     counts = seed_candidates(
         found,
@@ -84,8 +85,9 @@ async def run_static_baseline(
     if not counts["tracked"]:
         return ""
     notes = [
-        "STATIC BASELINE (run by the system before you started): opengrep, gitleaks and "
-        f"trivy produced {counts['tracked']} candidate(s) in the static candidate ledger."
+        "STATIC BASELINE (run by the system before you started): opengrep, gitleaks (working "
+        f"tree and every git ref) and trivy produced {counts['tracked']} candidate(s) in the "
+        "static candidate ledger."
     ]
     if any("only_files" in tree for tree in trees):
         notes.append("Only hits in the changed files are tracked (diff scope).")
@@ -100,8 +102,8 @@ async def run_static_baseline(
         )
     if counts["over_cap"]:
         notes.append(
-            f"{counts['over_cap']} lower-severity hit group(s) were over the cap "
-            "and are not tracked."
+            f"{counts['over_cap']} hit group(s) were over the cap and are not tracked "
+            "(dependency hits give way first, then the lowest severities)."
         )
     notes.append(
         "Raw output is in /workspace/.source-aware/. Every open candidate must be closed with "

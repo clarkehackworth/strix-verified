@@ -12,9 +12,12 @@ Playbook for planning and coordinating the assessment. Your role rules are in th
 
 Work from the scan config, any provided context, the code if it is mounted, and — once they report — your recon subagents' results:
 
-1. **Attack surfaces** — web apps, APIs, background jobs, infrastructure.
+1. **Attack surfaces** — web apps, APIs, background jobs, infrastructure. From source, inventory every entry point, not just the HTTP URL map: ASGI/WebSocket routing, admin and staff apps, webhooks, scheduled jobs, each repository's `.github/workflows`, and mobile native code (`android/`, `ios/`).
 2. **Boundaries** — in-scope hosts and repositories, exclusions.
 3. **Priorities** — the assets and operations where a flaw costs the most go first.
+4. **Principals** — besides anonymous and ordinary users, list every delegate role the code defines: support impersonators, advisors or sponsors with shared access, grant holders, least-privilege admins, and CI contributors with push access. Each is an attacker persona in the threat model.
+
+**A surface you cannot reach live is still in scope for source review.** "Not running here", "behind SSO", or "needs a staff account" moves a surface from dynamic to static testing; it never removes it. Assign it, review it from code, and record the coverage as static.
 
 ## Establish the Threat Model
 
@@ -54,6 +57,11 @@ Plan against the class list, not just the surface map. For a web target, every o
 - Input validation (constraints, boundary values, negative quantities, missing-field checks)
 - Query-language injection (LDAP, XPath, JSONPath/JMESPath, OData, Lucene, Cypher — any non-SQL filter/selector sink)
 - GraphQL authorization & schema exposure (introspection, field suggestions, GraphiQL exposure, unauthenticated/cross-tenant dumps, mutation privilege escalation — wherever a GraphQL endpoint exists; route query-complexity/batching DoS to the denial-of-service owner)
+- Delegated access (support impersonation, advisor/shared access, access grants, least-privilege admin roles) — wherever such roles exist, reviewed from source when they cannot be exercised live
+
+When source is mounted, two more classes need an owner or a `not_applicable` row: CI/CD pipeline security (one review per repository's workflows) and mobile application security (whenever `android/` or `ios/` code is present).
+
+**Size the authorization work to the surface.** One IDOR hunter cannot test a schema of hundreds of operations; it samples a few and the rest close by analogy. Run `inventory_graphql_operations` on the schema (or list the REST writes that take IDs), then split the rows across hunters by domain (transactions, accounts, rules, billing, files, admin). A row closes only when its operations were exercised.
 
 A target that genuinely lacks or disables the surface (no XML parser, upload path turned off for this deployment) records `not_applicable` with that reason — that is a disposition, not a skip. Ownership forces coverage, never a destructive PoC: prove file-processing bugs (XXE, deserialization, zip-slip) with a safe oracle — an OAST callback, a `sleep`, or a canary file — before any payload that could read, overwrite, or exhaust server resources.
 
@@ -67,6 +75,8 @@ Atomic findings are leads, not the ceiling. The highest-severity results usually
 - An exposed config / IaC / backup file → identify the vulnerable version, the second credential, or the internal host it names, and pursue that.
 - A soft-delete, disable, or "erased" state → attempt to reach the account or record it supposedly removed.
 - A disclosed internal endpoint, route, or parameter → test it as a first-class surface.
+
+Every filed finding also opens a variant-sweep coverage row: the same missing check usually recurs in the sibling paths (bulk next to single, preview next to create, the other transport or storage backend). Assign each sweep before testing closes.
 
 When a chain reaches further than its parts, file the chained result as its own finding at the severity the full impact warrants. Dispatch a subagent for any chain still open rather than noting it as untested.
 

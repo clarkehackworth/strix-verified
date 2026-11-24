@@ -113,11 +113,36 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
             "cookie tampering",
         ),
     ),
+    "ci_cd_pipeline_security": (
+        False,
+        (
+            "ci cd",
+            "github actions",
+            "pipeline security",
+            "workflow injection",
+            "oidc trust",
+            "deploy pipeline",
+            "build provenance",
+        ),
+    ),
     "cors": (
         True,
         ("cors", "cross origin resource sharing", "access control allow origin"),
     ),
     "csrf": (True, ("csrf", "cross site request forgery")),
+    "delegated_access": (
+        True,
+        (
+            "impersonation",
+            "impersonator",
+            "delegated access",
+            "support access",
+            "access grant",
+            "insider",
+            "staff authorization",
+            "admin authorization",
+        ),
+    ),
     "denial_of_service": (
         True,
         (
@@ -167,6 +192,10 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     "insecure_deserialization": (True, ("deserialization",)),
     "insecure_file_uploads": (True, ("file upload",)),
     "llm_prompt_injection": (True, ("prompt injection",)),
+    "mobile_application_security": (
+        False,
+        ("mobile", "android", "ios", "deep link", "exported component", "intent"),
+    ),
     "mass_assignment": (True, ("mass assignment", "parameter binding")),
     "nosql_injection": (True, ("nosql",)),
     "open_redirect": (True, ("redirect",)),
@@ -225,6 +254,26 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
 CORE_WEB_CLASSES: frozenset[str] = frozenset(
     name for name, (core, _phrasings) in _VULN_CLASSES.items() if core
 )
+
+#: Classes that live only in source: a white-box scan must disposition them
+#: too (``not_applicable`` when the repository has no such code), a black-box
+#: scan cannot see them at all.
+WHITEBOX_CORE_CLASSES: frozenset[str] = frozenset(
+    {"ci_cd_pipeline_security", "mobile_application_security"}
+)
+
+
+def core_classes_for(run_record: dict[str, Any] | None) -> frozenset[str]:
+    """The classes the dispatch gate enforces for this run's targets."""
+    # Imported here: strix.core.inputs pulls in the agent stack, which
+    # strix.report must not load at import time.
+    from strix.core.inputs import WHITEBOX_TARGET_TYPES  # noqa: PLC0415
+
+    infos = (run_record or {}).get("targets_info") or []
+    if any(isinstance(t, dict) and t.get("type") in WHITEBOX_TARGET_TYPES for t in infos):
+        return CORE_WEB_CLASSES | WHITEBOX_CORE_CLASSES
+    return CORE_WEB_CLASSES
+
 
 #: How each vulnerability skill can legitimately appear in a ledger row,
 #: derived from the registry above.
@@ -396,7 +445,7 @@ def dispatch_coverage_gaps(
                 "kind": "unattempted_risk_class",
                 "risk_area": skill.replace("_", " "),
                 "detail": (
-                    f"'{skill.replace('_', ' ')}' is a core web risk class, but no agent was "
+                    f"'{skill.replace('_', ' ')}' is a core risk class, but no agent was "
                     "equipped for it and no coverage entry records it — it was never attempted. "
                     "Dispatch a hunter, or if it truly cannot apply here record it "
                     "not_applicable with a reason."
@@ -520,6 +569,7 @@ def build_coverage_document(
             "outcome": entry.get("outcome", ""),
             "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
             "evidence": entry.get("evidence", ""),
+            **({"operations": entry["operations"]} if entry.get("operations") else {}),
             "recorded_by": entry.get("agent_name", ""),
             "recorded_at": entry.get("created_at", ""),
             "updated_at": entry.get("updated_at", ""),
@@ -535,7 +585,7 @@ def build_coverage_document(
 
     gaps = [
         *_unresolved_gaps(entries),
-        *dispatch_coverage_gaps(entries, agents),
+        *dispatch_coverage_gaps(entries, agents, core_classes_for(run_record)),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
     ]

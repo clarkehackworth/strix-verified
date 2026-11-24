@@ -188,7 +188,8 @@ in `run.json` (`verification_summary`).
 </ParamField>
 
 <ParamField path="STRIX_STATIC_PREPASS" type="boolean" default="true">
-  For source targets, run opengrep, gitleaks and trivy before the agents start.
+  For source targets, run opengrep, gitleaks (working tree and git history) and
+  trivy before the agents start.
   Grouped hits become static candidates that must each be closed (`confirmed`,
   `ruled_out`, `open_proof_gap`, `not_applicable`) before `finish_scan` is
   accepted, unless the budget ends the scan. `ruled_out` and `not_applicable`
@@ -198,6 +199,8 @@ in `run.json` (`verification_summary`).
 
 <ParamField path="STRIX_STATIC_MAX_CANDIDATES" type="integer" default="150">
   Most static candidates tracked per scan; the rest are counted in the report.
+  Dependency (trivy) candidates get at most a fifth of the cap while code
+  candidates are left over.
 </ParamField>
 
 <ParamField path="STRIX_AUDIT_LOG" type="boolean" default="false">

@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from strix.tools.static_candidates import callgraph
-from strix.tools.static_candidates.prepass import merge_by_severity
+from strix.tools.static_candidates.prepass import (
+    candidates_from_outputs,
+    merge_by_severity,
+    order_for_cap,
+)
 
 
 if TYPE_CHECKING:
@@ -67,3 +71,77 @@ def test_merge_by_severity_shares_the_cap_between_sources() -> None:
     top = [c["id"] for c in merged[:150]]
     assert sum(i.startswith("api-") for i in top) == 51
     assert top[1:5] == ["apps-high-0", "api-high-0", "apps-high-1", "api-high-1"]
+
+
+def test_trivy_hits_group_per_package_across_manifests() -> None:
+    vuln = {"PkgName": "axios", "InstalledVersion": "0.19.1", "VulnerabilityID": "CVE-1"}
+    outputs = {
+        "trivy-fs": {
+            "Results": [
+                {"Target": "pnpm-lock.yaml", "Vulnerabilities": [{**vuln, "Severity": "HIGH"}]},
+                {
+                    "Target": "packages/web/package-lock.json",
+                    "Vulnerabilities": [
+                        {**vuln, "VulnerabilityID": "CVE-2", "Severity": "CRITICAL"}
+                    ],
+                },
+            ]
+        }
+    }
+
+    (cand,) = candidates_from_outputs(outputs, root="/workspace/apps")
+
+    assert cand["rule"] == "axios@0.19.1"
+    assert cand["file"] == "pnpm-lock.yaml"
+    assert cand["manifests"] == ["pnpm-lock.yaml", "packages/web/package-lock.json"]
+    assert cand["severity"] == "critical"
+    assert cand["advisories"] == ["CVE-1", "CVE-2"]
+
+
+def test_history_secrets_become_candidates_unless_still_in_tree() -> None:
+    live = {"RuleID": "generic-api-key", "File": "config.prod", "Secret": "aaa", "StartLine": 3}
+    outputs = {
+        "gitleaks": [live],
+        "gitleaks-history": [
+            {**live, "Commit": "1111111111111111"},
+            {
+                "RuleID": "sentry-token",
+                "File": "sentry.properties",
+                "Secret": "bbb",
+                "Commit": "abcdef0123456789",
+                "Description": "Sentry token",
+            },
+        ],
+    }
+
+    cands = candidates_from_outputs(outputs, root="/workspace/apps")
+
+    tools = sorted((c["tool"], c["file"]) for c in cands)
+    assert tools == [("gitleaks", "config.prod"), ("gitleaks-history", "sentry.properties")]
+    (hist,) = [c for c in cands if c["tool"] == "gitleaks-history"]
+    assert hist["commits"] == ["abcdef012345"]
+    assert "git history" in hist["message"]
+    assert "bbb" not in json.dumps(hist)
+
+
+def test_order_for_cap_keeps_dependency_hits_from_crowding_out_code() -> None:
+    sca = [{"id": f"cve-{i}", "tool": "trivy", "severity": "critical"} for i in range(300)]
+    code = [{"id": f"code-{i}", "tool": "opengrep", "severity": "medium"} for i in range(200)]
+
+    ordered = order_for_cap(sca + code, 150)
+
+    head = ordered[:150]
+    assert sum(c["tool"] == "trivy" for c in head) == 30
+    assert sum(c["tool"] == "opengrep" for c in head) == 120
+    assert len(ordered) == 500  # nothing dropped: the over-cap count stays true
+    assert head[0]["tool"] == "trivy"  # severity order within the tracked set
+
+
+def test_order_for_cap_gives_unused_share_to_the_other_side() -> None:
+    sca = [{"tool": "trivy", "severity": "high"} for _ in range(100)]
+    code = [{"tool": "opengrep", "severity": "high"} for _ in range(10)]
+
+    head = order_for_cap(sca + code, 150)[:150]
+
+    assert sum(c["tool"] == "opengrep" for c in head) == 10
+    assert sum(c["tool"] == "trivy" for c in head) == 100
