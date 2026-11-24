@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.interface.tui.backend.live_view import TuiLiveView
+from strix.interface.tui.backend.model_roles import models_snapshot
 from strix.interface.tui.backend.projection import (
     MAX_TERMINAL_EVENTS,
     MAX_TERMINAL_VULNERABILITIES,
@@ -175,11 +176,16 @@ class TuiController:
     def snapshot(self) -> dict[str, Any]:
         """Return small mutable state; histories are streamed as collections."""
         model = ""
+        settings = None
         with contextlib.suppress(Exception):
-            model = (load_settings().llm.model or "").strip()
+            settings = load_settings()
+            model = (settings.llm.model or "").strip()
         usage: dict[str, Any] = {}
         if self.report_state is not None:
             usage = dict(self.report_state.get_total_llm_usage())
+        models: dict[str, Any] = {"roles": [], "usage": []}
+        with contextlib.suppress(Exception):
+            models = models_snapshot(settings, usage)
         subscription = False
         with contextlib.suppress(Exception):
             subscription = is_subscription_run(self.report_state)
@@ -200,6 +206,7 @@ class TuiController:
             "scope_mode": self.scope_mode,
             "diff_base": terminal_projection(self.diff_base, max_string=256),
             "model": terminal_projection(model, max_string=256),
+            "models": models,
             "caido_url": terminal_projection(
                 getattr(self.report_state, "caido_url", None), max_string=1024
             ),

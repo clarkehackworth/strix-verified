@@ -64,6 +64,7 @@ const (
 	modalStop
 	modalConfirmMount
 	modalVulnerability
+	modalModels
 )
 
 type focusMode int

@@ -289,3 +289,73 @@ async def test_run_cycle_retry_budget_resets_after_progress(
 
     assert result is streams[-1]
     assert attempts == failures + 1
+
+
+_SAFEGUARD_FLAG = (
+    "litellm.APIConnectionError: APIConnectionError: OpenAIException - Claude Code returned "
+    "an error result: API Error: Opus 4.8's safeguards flagged this message. Our "
+    "intentionally broad safeguards allow us to deliver more capabilities faster."
+)
+
+
+def test_anthropic_safeguard_flag_is_a_retryable_guardrail() -> None:
+    flagged = APIConnectionError(message=_SAFEGUARD_FLAG, request=_request())
+    assert codex.is_content_guardrail_error(flagged) is True
+    assert codex.is_retryable_guardrail_error(flagged) is True
+    # The classifier is probabilistic, so with no fallback the turn is replayed.
+    assert execution._is_transient_model_error(flagged) is True
+
+
+@pytest.mark.asyncio
+async def test_safeguard_flag_switches_to_fallback_before_replaying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_fast_backoff(monkeypatch)
+    flagged = APIConnectionError(message=_SAFEGUARD_FLAG, request=_request())
+    streams = [_FakeStream(exc=flagged), _FakeStream()]
+    seen: list[Any] = []
+
+    def _fake_run_streamed(*_args: Any, **kwargs: Any) -> _FakeStream:
+        seen.append(kwargs["run_config"])
+        return streams[len(seen) - 1]
+
+    monkeypatch.setattr(Runner, "run_streamed", _fake_run_streamed)
+    monkeypatch.setattr(execution, "_with_image_scrub", lambda run_config, _ctx: run_config)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    primary, fallback = RunConfig(model="primary"), RunConfig(model="fallback")
+    context: dict[str, Any] = {execution.FALLBACK_RUN_CONFIG_KEY: fallback}
+
+    result = await execution._run_cycle(
+        object(),
+        coordinator,
+        "root",
+        input_data="task",
+        run_config=primary,
+        context=context,
+        max_turns=5,
+        session=None,
+        interactive=False,
+        event_sink=None,
+        hooks=None,
+    )
+
+    assert result is streams[1]
+    assert [config.model for config in seen] == ["primary", "fallback"]
+    assert context[execution.MODEL_NAME_KEY] == "fallback"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "A safety classifier stopped my last response, so I've ended this validation here.",
+            True,
+        ),
+        ("The safeguards flagged my previous message, so I stopped.", True),
+        ("The app's safety classifier blocked the prompt injection payload.", False),
+        ("I'll record an inconclusive verdict.", False),
+    ],
+)
+def test_reports_classifier_stop(text: str, expected: bool) -> None:
+    assert bool(execution._CLASSIFIER_STOP.search(text)) is expected

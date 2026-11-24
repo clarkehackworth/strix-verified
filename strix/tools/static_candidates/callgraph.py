@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import shlex
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from agents import RunContextWrapper, function_tool
 logger = logging.getLogger(__name__)
 
 SCRIPT_PATH = "/workspace/.source-aware/callgraph.py"
+_STDIN_DIR = "/workspace/.source-aware"
 CALL_GRAPHS_KEY = "call_graphs"
 _BUILD_TIMEOUT_S = 20 * 60
 _SCRIPT_SOURCE = Path(__file__).with_name("callgraph_sandbox.py")
@@ -29,7 +31,12 @@ _SCRIPT_SOURCE = Path(__file__).with_name("callgraph_sandbox.py")
 async def _run(session: Any, *args: str, stdin: str | None = None, timeout: int = 120) -> Any:
     command = "python3 " + " ".join(shlex.quote(a) for a in (SCRIPT_PATH, *args))
     if stdin is not None:
-        command = f"printf %s {shlex.quote(stdin)} | {command}"
+        # Stdin goes through a file: passed inline it becomes one argv string,
+        # and a large candidate list overflows the exec argument limit.
+        stdin_path = f"{_STDIN_DIR}/{uuid.uuid4().hex}.json"
+        await session.write(Path(stdin_path), io.BytesIO(stdin.encode("utf-8")))
+        quoted = shlex.quote(stdin_path)
+        command = f"{command} < {quoted}; status=$?; rm -f {quoted}; exit $status"
     result = await session.exec("sh", "-c", command, timeout=timeout, shell=False)
     if not result.ok():
         raise RuntimeError(result.stderr.decode("utf-8", "replace")[:300] or "call graph failed")

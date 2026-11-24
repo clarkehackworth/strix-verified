@@ -147,6 +147,9 @@ class CodexContentGuardrailError(Exception):
         )
 
 
+# Anthropic's cyber safeguards, e.g. "Opus 4.8's safeguards flagged this message".
+_RETRYABLE_GUARDRAIL_MARKERS = ("safeguards flagged this message",)
+
 _GUARDRAIL_MARKERS = (
     "flagged for possible cybersecurity risk",
     "trusted access for cyber",
@@ -155,6 +158,7 @@ _GUARDRAIL_MARKERS = (
     "contentpolicyviolationerror",
     "content management policy",
     "guardrail_intervened",
+    *_RETRYABLE_GUARDRAIL_MARKERS,
 )
 
 
@@ -163,6 +167,16 @@ def is_content_guardrail_error(exc: BaseException) -> bool:
         return True
     text = str(exc).lower()
     return any(marker in text for marker in _GUARDRAIL_MARKERS)
+
+
+def is_retryable_guardrail_error(exc: BaseException) -> bool:
+    """A content block that replaying the same request can clear.
+
+    Anthropic's cyber safeguards are a probabilistic classifier: the identical
+    request usually passes on a later attempt, unlike ChatGPT's guardrail.
+    """
+    text = str(exc).lower()
+    return any(marker in text for marker in _RETRYABLE_GUARDRAIL_MARKERS)
 
 
 def _b64url(raw: bytes) -> str:

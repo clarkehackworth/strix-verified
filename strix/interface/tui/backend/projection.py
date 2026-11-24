@@ -172,6 +172,10 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
         "scope_mode": state["scope_mode"],
         "diff_base": state["diff_base"],
         "model": state["model"],
+        "models": {
+            "roles": (state.get("models") or {}).get("roles", [])[:8],
+            "usage": (state.get("models") or {}).get("usage", [])[:8],
+        },
         "caido_url": None,
         "messages": [],
         "usage": state["usage"],

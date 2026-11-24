@@ -51,9 +51,14 @@ def _read(path: Path) -> Any:
 
 
 def _snapshot_dirs() -> Iterator[Path]:
-    root = knowledge._ROOT
-    # <repo_id>/branches/<branch>/ holds the branch's latest documents, not a snapshot.
-    yield from (p for p in root.glob("*/*/*") if p.is_dir() and p.parent.name != "branches")
+    # projects/<project>/runs/<run>/; branches/<branch>/ holds documents, not a snapshot.
+    yield from (p for p in knowledge.projects_root().glob("*/runs/*") if p.is_dir())
+
+
+def _snapshot_refs(snap: Path) -> list[dict[str, Any]]:
+    meta = _read(snap / "meta.json")
+    refs = meta.get("refs") if isinstance(meta, dict) else None
+    return [ref for ref in refs if isinstance(ref, dict)] if isinstance(refs, list) else []
 
 
 def _readable() -> list[str]:
@@ -74,21 +79,28 @@ def _keyed_as_stored() -> list[str]:
         meta = _read(snap / "meta.json")
         if not isinstance(meta, dict):
             continue
-        sha, run = str(meta.get("sha")), str(meta.get("run"))
-        if not _HEX40.match(sha):
-            out.append(f"{snap}: sha {sha!r} is not a full commit hash")
-        if (snap.parent.name, snap.name) != (sha, run):
-            out.append(f"{snap}: meta says {run} @ {sha[:12]}, but it is stored elsewhere")
+        run, project = str(meta.get("run")), str(meta.get("project"))
+        if (snap.parent.parent.name, snap.name) != (project, run):
+            out.append(
+                f"{snap}: meta says run {run} of project {project}, but it is stored elsewhere"
+            )
+        refs = _snapshot_refs(snap)
+        if not refs:
+            out.append(f"{snap}: meta.json names no repository commits")
+        for ref in refs:
+            sha = str(ref.get("sha"))
+            if not _HEX40.match(sha):
+                out.append(f"{snap}: sha {sha!r} of {ref.get('name')} is not a full commit hash")
     return out
 
 
 def _origin_is_not_a_run_checkout() -> list[str]:
     out = []
     for snap in _snapshot_dirs():
-        meta = _read(snap / "meta.json")
-        origin = str((meta or {}).get("origin") or "") if isinstance(meta, dict) else ""
-        if "/strix_data/runs/" in origin and "/sources/" in origin:
-            out.append(f"{snap}: origin is a --ref checkout ({origin}), not the repository")
+        for ref in _snapshot_refs(snap):
+            origin = str(ref.get("origin") or "")
+            if "/strix_data/runs/" in origin and "/sources/" in origin:
+                out.append(f"{snap}: origin is a --ref checkout ({origin}), not the repository")
     return out
 
 
@@ -101,7 +113,11 @@ def _not_empty() -> list[str]:
 
 
 def _carried_entries_have_a_source() -> list[str]:
-    known = {(snap.parent.name, snap.name) for snap in _snapshot_dirs()}
+    known = {
+        (str(ref.get("sha")), snap.name)
+        for snap in _snapshot_dirs()
+        for ref in _snapshot_refs(snap)
+    }
     out = []
     for snap in _snapshot_dirs():
         for name in ("coverage.json", "notes.json"):
@@ -129,6 +145,20 @@ def _findings_have_history() -> list[str]:
             fp = finding.get("finding_fingerprint") or history.fingerprint(finding)
             if fp not in store:
                 out.append(f"{snap}: finding {finding.get('id')} ({fp}) has no history entry")
+    return out
+
+
+def _projects_name_their_repositories() -> list[str]:
+    out: list[str] = []
+    for snap in _snapshot_dirs():
+        project = _read(snap.parent.parent / "project.json")
+        repos = set(project.get("repo_ids") or []) if isinstance(project, dict) else set()
+        out.extend(
+            f"{snap}: tested repository {ref.get('name')} ({ref.get('repo_id')}), "
+            "which its project.json does not list"
+            for ref in _snapshot_refs(snap)
+            if ref.get("repo_id") not in repos
+        )
     return out
 
 
@@ -162,7 +192,7 @@ REGISTRY: tuple[Invariant, ...] = (
     ),
     Invariant(
         "K002",
-        "A snapshot is stored under the commit and run its meta.json names.",
+        "A snapshot is stored under the project and run its meta.json names, with full commits.",
         "--since finds snapshots by path and trusts meta.json for the commit to diff "
         "against; if they disagree, the run diffs against the wrong commit.",
         _keyed_as_stored,
@@ -201,6 +231,13 @@ REGISTRY: tuple[Invariant, ...] = (
         "A truncated or mistyped commit cannot be diffed against, and an unknown "
         "disposition is passed to validators as if a human had said it.",
         _history_is_well_formed,
+    ),
+    Invariant(
+        "K008",
+        "A project's project.json lists every repository its stored runs tested.",
+        "A scan finds its project by the set of repositories in project.json; one missing "
+        "there starts a second project and loses what the first one knew.",
+        _projects_name_their_repositories,
     ),
 )
 

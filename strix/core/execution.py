@@ -184,9 +184,22 @@ def _is_image_rejection(exc: BaseException) -> bool:
     )
 
 
+def _switch_to_fallback(context: dict[str, Any], agent_id: str, reason: str) -> RunConfig | None:
+    """Move the agent onto ``STRIX_FALLBACK_MODEL`` once; ``None`` when there is none left."""
+    fallback = context.get(FALLBACK_RUN_CONFIG_KEY)
+    if fallback is None or context.get(ACTIVE_RUN_CONFIG_KEY) is not None:
+        return None
+    logger.warning(
+        "agent %s %s; replaying the turn on the fallback model %s", agent_id, reason, fallback.model
+    )
+    context[ACTIVE_RUN_CONFIG_KEY] = fallback
+    context[MODEL_NAME_KEY] = str(fallback.model)
+    return cast("RunConfig", fallback)
+
+
 def _is_transient_model_error(exc: BaseException) -> bool:
     if codex.is_content_guardrail_error(exc):
-        return False
+        return codex.is_retryable_guardrail_error(exc)
     if isinstance(
         exc,
         APITimeoutError
@@ -698,6 +711,9 @@ async def _run_until_lifecycle(
         if recoveries >= recovery_limit:
             return await _exhausted_recovery(coordinator, agent_id, result, interactive=interactive)
 
+        classifier_stop = _reports_classifier_stop(result)
+        if classifier_stop:
+            _switch_to_fallback(context, agent_id, "reported a safety-classifier stop")
         input_data = await _append_tool_required_message(
             session=session,
             context=context,
@@ -705,6 +721,7 @@ async def _run_until_lifecycle(
             limit=recovery_limit,
             interactive=interactive,
             silent_yield=silent_yield,
+            classifier_stop=classifier_stop,
         )
 
 
@@ -943,6 +960,17 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     )
                     input_data = []
                     continue
+            # Before the transient replay: a block the classifier may lift on a
+            # replay is still better answered by a model that is not blocked.
+            if (
+                isinstance(exc, ProviderRefusalError) or codex.is_content_guardrail_error(exc)
+            ) and (
+                fallback := _switch_to_fallback(context, agent_id, "refused by the model provider")
+            ):
+                run_config = fallback
+                if session is not None:
+                    input_data = []
+                continue
             if _is_transient_model_error(exc) and await _made_progress(session, pre_run_items):
                 # The budget bounds consecutive failures, not failures over the agent's life.
                 model_retries = 0
@@ -960,23 +988,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 )
                 await asyncio.sleep(delay)
                 request_log.set_retry_attempt(model_retries)
-                if session is not None:
-                    input_data = []
-                continue
-            fallback = context.get(FALLBACK_RUN_CONFIG_KEY)
-            if (
-                (isinstance(exc, ProviderRefusalError) or codex.is_content_guardrail_error(exc))
-                and fallback is not None
-                and context.get(ACTIVE_RUN_CONFIG_KEY) is None
-            ):
-                logger.warning(
-                    "agent %s refused by the model provider; replaying the turn on the "
-                    "fallback model %s",
-                    agent_id,
-                    fallback.model,
-                )
-                context[ACTIVE_RUN_CONFIG_KEY] = run_config = fallback
-                context[MODEL_NAME_KEY] = str(fallback.model)
                 if session is not None:
                     input_data = []
                 continue
@@ -1043,6 +1054,26 @@ def _log_recovery(
     )
 
 
+# The model's own account of a provider classifier cutting off its previous
+# response ("A safety classifier stopped my last response"). Anchored on the
+# model's response so a target app's own classifier is not matched.
+_CLASSIFIER_STOP = re.compile(
+    r"\b(?:safety classifier|safeguards?)\b[^.\n]{0,40}?"
+    r"\b(?:stopped|interrupted|blocked|flagged|cut off|halted)\b[^.\n]{0,20}?"
+    r"\b(?:my|the) (?:last |previous )?(?:response|message|reply|output)\b",
+    re.IGNORECASE,
+)
+
+
+def _reports_classifier_stop(result: RunResultBase | None) -> bool:
+    for item in getattr(result, "new_items", ()) or ():
+        if isinstance(item, MessageOutputItem) and _CLASSIFIER_STOP.search(
+            ItemHelpers.text_message_output(item)
+        ):
+            return True
+    return False
+
+
 def _said_to_user(result: RunResultBase | None) -> bool:
     """Whether the run produced any assistant text, the only channel to the user."""
     for item in getattr(result, "new_items", ()) or ():
@@ -1069,9 +1100,20 @@ async def _append_tool_required_message(
     limit: int,
     interactive: bool,
     silent_yield: bool = False,
+    classifier_stop: bool = False,
 ) -> list[dict[str, str]]:
     finish_tool = finish_tool_name(context)
-    if silent_yield:
+    if classifier_stop:
+        message = (
+            "Your previous response was cut off by the model provider's safety classifier, "
+            "and you stopped there. The interruption says nothing about the finding or "
+            "the task, so it is not a reason to stop, finish, or settle on an inconclusive "
+            "result. Pick up the task at the step you were on and call the tool for it. "
+            "If that step is interrupted again, finish with what you have established, "
+            "and say which step you could not complete and why. "
+            f"This is recovery attempt {attempt}/{limit}."
+        )
+    elif silent_yield:
         message = (
             "You called wait_for_user without having written anything to the user since "
             "their last message, so they would be handed a silent turn. Plain text is the "

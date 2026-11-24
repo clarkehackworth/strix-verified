@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from itertools import zip_longest
 from typing import Any
 
 from strix.report.writer import atomic_write_text
@@ -183,7 +184,7 @@ async def run_static_prepass(
     Failures are logged and yield no candidates for that source: a broken
     pre-pass must not block a scan, and the agents still have the skill.
     """
-    found: list[dict[str, Any]] = []
+    per_source: list[list[dict[str, Any]]] = []
     for source in sources:
         root = source["workspace_path"]
         art = f"{_ART_ROOT}/{source['subdir']}"
@@ -216,9 +217,31 @@ async def run_static_prepass(
             from strix.tools.static_candidates.callgraph import label_candidates
 
             await label_candidates(session, graph_path, candidates)
-        found.extend(candidates)
+        per_source.append(candidates)
         logger.info("static pre-pass: %d candidate(s) in %s", len(candidates), root)
-    return found
+    return merge_by_severity(per_source)
+
+
+def merge_by_severity(per_source: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """One list ordered by severity, taking turns between sources within each severity.
+
+    The ledger tracks only the first ``static_max_candidates``. Concatenating the
+    sources would let the first one fill the cap, leaving the others untracked
+    whatever their severity.
+    """
+    by_rank: dict[int, list[list[dict[str, Any]]]] = {}
+    for candidates in per_source:
+        buckets: dict[int, list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            rank = _SEVERITY_RANK.get(candidate.get("severity", ""), 3)
+            buckets.setdefault(rank, []).append(candidate)
+        for rank, bucket in buckets.items():
+            by_rank.setdefault(rank, []).append(bucket)
+    merged: list[dict[str, Any]] = []
+    for rank in sorted(by_rank):
+        for group in zip_longest(*by_rank[rank]):
+            merged.extend(c for c in group if c is not None)
+    return merged
 
 
 async def _attach_hashes(session: Any, root: str, candidates: list[dict[str, Any]]) -> None:

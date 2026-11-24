@@ -111,19 +111,22 @@ def _knowledge(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.action == "list":
-        root = knowledge._ROOT
-        repos = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
-        snaps = [snap for repo in repos for snap in knowledge.snapshots(repo)]
+        knowledge.migrate()
+        root = knowledge.projects_root()
+        projects = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+        snaps = [snap for project in projects for snap in knowledge.project_snapshots(project)]
         _emit(
             args.json,
             snaps,
             "\n".join(
-                f"{s['sha'][:12]}  {s['run']}  {s.get('ref')}  {s.get('status')}  {s.get('origin')}"
+                f"{s['project']}  {s['run']}  {s.get('branch')}  {s.get('status')}  "
+                + ", ".join(f"{r.get('name')}@{str(r.get('sha'))[:12]}" for r in s["refs"])
                 for s in snaps
             )
             or f"nothing stored under {root}",
         )
         return 0
+    knowledge.migrate()
     results = invariants.verify()
     broken = [(inv, found) for inv, found in results if found]
     lines = []

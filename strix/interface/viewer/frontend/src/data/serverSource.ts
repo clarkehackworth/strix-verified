@@ -126,15 +126,23 @@ export async function fetchTranscript(runName?: string | null): Promise<Transcri
   };
 }
 
+export interface KnowledgeRef {
+  name?: string | null;
+  sha?: string | null;
+  ref?: string | null;
+}
+
 export interface Knowledge {
+  project?: string | null;
   branch?: string | null;
   sha?: string | null;
+  refs?: KnowledgeRef[] | null;
   run?: string | null;
   updated?: string | null;
   docs: { name: string; markdown: string }[];
 }
 
-/** Branch documents (default), or with ``scope: "run"`` only what that run wrote. */
+/** Project branch documents (default), or with ``scope: "run"`` only what that run wrote. */
 export async function fetchKnowledge(runName?: string | null, scope?: "run"): Promise<Knowledge> {
   const q = runQuery(runName) + (scope ? `${runName ? "&" : "?"}scope=${scope}` : "");
   const obj = (await getJson("/api/knowledge" + q)) as Partial<Knowledge>;

@@ -96,7 +96,7 @@ def test_findings_are_consolidated_per_branch(repo: Path, tmp_path: Path) -> Non
         (run_dir / "vulnerabilities" / "v1.md").write_text(f"# from {name}\n")
         knowledge.consolidate(run_dir, {"source_refs": refs}, [dict(finding)])
 
-    branch = tmp_path / "findings" / refs[0]["repo_id"] / "branches" / "main"
+    branch = tmp_path / "findings" / "projects" / "app" / "branches" / "main"
     (entry,) = json.loads((branch / "vulnerabilities.json").read_text())
     assert (entry["first_seen_run"], entry["last_seen_run"], entry["runs"]) == (
         "r1",
@@ -114,7 +114,9 @@ def test_findings_are_consolidated_per_branch(repo: Path, tmp_path: Path) -> Non
     r3 = tmp_path / "strix_data/runs" / "r3"
     context = git_state.load_context(now, r3)
     assert "[high] SQL injection — /login" in context["instruction"]
-    assert context["workspace_files"][0].endswith("vulnerabilities.json:prior-findings/app.json")
+    assert context["workspace_files"][0].endswith(
+        "vulnerabilities.json:prior-findings/vulnerabilities.json"
+    )
     assert "SQL injection" not in git_state.load_context(now, r3, set())["instruction"]
 
     # The new branch got its own copy: what it fixes is not fixed on main.
@@ -350,15 +352,13 @@ def test_hooks_are_wired_into_the_cli(
     _git(repo, "checkout", "-q", "main")
 
     # The branch's documents: written on save, read by the next scan of any branch.
-    branch = tmp_path / "knowledge" / first["source_refs"][0]["repo_id"] / "branches" / "main"
+    branch = tmp_path / "knowledge" / "projects" / "app" / "branches" / "main"
     assert (branch / "architecture.md").read_text() == "how it works\n"
     plain = prepare("-t", str(repo), "--ref", "feat", "--fresh", "--instruction", "check auth")
     assert plain["knowledge"][0]["run"] == first["run_name"]
-    assert "Files changed since (1): a.py" in plain["instruction"]
+    assert "files changed since (1): a.py" in plain["instruction"]
     assert plain["instruction"].endswith("check auth")
-    assert (
-        plain["workspace_files"][0]["workspace_path"] == "/workspace/knowledge/app/architecture.md"
-    )
+    assert plain["workspace_files"][0]["workspace_path"] == "/workspace/knowledge/architecture.md"
     assert "baseline" not in plain
 
     # A re-scan with no flag continues the newest prior run, same as a bare --since.

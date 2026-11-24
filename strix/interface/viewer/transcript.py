@@ -59,25 +59,27 @@ def read_run_summary(run_dir: Path) -> dict[str, Any]:
 
 
 def read_knowledge(run_dir: Path) -> dict[str, Any]:
-    """The run's branch knowledge documents (``*.md``), newest-known per branch."""
-    refs = read_run_summary(run_dir).get("source_refs")
-    for ref in refs if isinstance(refs, list) else []:
-        ok = isinstance(ref, dict) and ref.get("repo_id")
-        known = knowledge.branch_knowledge(ref) if ok else None
-        if not known:
-            continue
-        docs = [
+    """The run's project branch documents (``*.md``), the generated report first."""
+    record = read_run_summary(run_dir)
+    refs = knowledge._refs(record)
+    project = record.get("project") if isinstance(record.get("project"), str) else None
+    known = knowledge.branch_knowledge(refs, project) if refs else None
+    if not known:
+        return {"docs": []}
+    paths = sorted(
+        Path(known["dir"]).glob("*.md"), key=lambda p: (p.name != knowledge.REPORT_NAME, p.name)
+    )
+    return {
+        "project": Path(known["dir"]).parent.parent.name,
+        "branch": known.get("branch"),
+        "refs": known.get("refs"),
+        "run": known.get("run"),
+        "updated": known.get("updated"),
+        "docs": [
             {"name": doc.name, "markdown": doc.read_text(encoding="utf-8", errors="replace")}
-            for doc in sorted(Path(known["dir"]).glob("*.md"))
-        ]
-        return {
-            "branch": known.get("branch"),
-            "sha": known.get("sha"),
-            "run": known.get("run"),
-            "updated": known.get("updated"),
-            "docs": docs,
-        }
-    return {"docs": []}
+            for doc in paths
+        ],
+    }
 
 
 def read_run_knowledge(run_dir: Path) -> dict[str, Any]:

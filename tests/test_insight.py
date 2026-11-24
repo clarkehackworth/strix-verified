@@ -168,10 +168,10 @@ def test_invariants_hold_for_a_real_snapshot_and_catch_corruption(tmp_path: Path
 
     assert [inv.id for inv, found in invariants.verify() if found] == []
 
-    snap = tmp_path / "knowledge" / ("b" * 16) / SHA / "r"
+    snap = tmp_path / "knowledge" / "projects" / "repo" / "runs" / "r"
     (snap / "vulnerabilities.json").write_text("{not json")
     meta = json.loads((snap / "meta.json").read_text())
-    (snap / "meta.json").write_text(json.dumps({**meta, "sha": "c" * 40}))
+    (snap / "meta.json").write_text(json.dumps({**meta, "project": "elsewhere"}))
 
     assert [inv.id for inv, found in invariants.verify() if found] == ["K001", "K002"]
 
@@ -214,7 +214,7 @@ def test_synthesize_grounds_each_document_in_the_run_records(
     ]
     assert "Existing version" not in seen[4][1]
     # Copied over the branch's latest documents, but not once a later run owns them.
-    branch = knowledge._ROOT / "r1" / "branches" / "feat%2Fx"
+    branch = knowledge._ROOT / "projects" / "repo" / "branches" / "feat%2Fx"
     assert (branch / "input-output.md").read_text() == written[4].read_text()
     (branch / "branch.json").write_text(json.dumps({"run": "later", "sha": SHA}))
     (branch / "input-output.md").write_text("newer\n")

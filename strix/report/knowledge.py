@@ -1,25 +1,32 @@
-"""What Strix knew about a repository at a commit, kept between runs.
+"""What Strix knew about a project at each run, kept between runs.
 
-Store: ``./strix_data/knowledge/<repo_id>/<sha>/<run_name>/`` holds a copy of what
-the run had learned (threat models, coverage ledger, notes, findings) plus a
-``meta.json``. ``repo_id`` is the repository's root commit, so every clone and
-checkout path of one repository shares a store and no cwd is involved.
+A *project* is the set of repositories scanned together (``apps`` + ``api``),
+or the name given with ``--project``. Everything a run learns is about the
+whole scan, not one repository, so it is stored once per project:
 
-A later run started with ``--since`` is seeded from a snapshot. Git is the
-content-addressed part: a carried entry is still trusted when none of the files
-it names changed between the snapshot's commit and the tree under test, and is
-reopened (``needs_follow_up``) when one did. Nothing here is ever pruned.
+- ``./strix_data/knowledge/projects/<project>/project.json``: its repositories.
+- ``.../runs/<run_name>/``: a copy of what the run had learned (threat models,
+  coverage ledger, notes, findings) plus ``meta.json`` with each repository's
+  commit. A later ``--since`` run is seeded from one. Git is the
+  content-addressed part: a carried entry is still trusted when none of the
+  files it names changed since the commit it was learned at, and is reopened
+  (``needs_follow_up``) when one did. Nothing here is ever pruned.
+- ``.../branches/<branch>/``: the latest documents for the branch
+  (``threat_model.md``, ``architecture.md``, ``pentest_report.md``, ...). Every
+  scan of the branch reads them first and writes its own over them as it saves.
 
-Next to the per-run snapshots, ``<repo_id>/branches/<branch>/`` holds the latest
-documents for a branch (``threat_model.md``, ``architecture.md``, ...): every
-scan of the branch reads them first and writes its own over them as it saves.
+Findings are consolidated per project branch too, in ``./strix_data/findings/
+projects/<project>/branches/<branch>/``: see :func:`consolidate`.
 
-Findings are consolidated the same way, in ``./strix_data/findings/<repo_id>/
-branches/<branch>/``: see :func:`consolidate`.
+``repo_id`` is a repository's root commit, so every clone and checkout path of
+one repository is the same repository and no cwd is involved. The branch is the
+branch name when every repository is on the same one, else each repository's
+``<name>@<branch>``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -30,7 +37,7 @@ from typing import Any
 from urllib.parse import quote
 
 from strix.core.paths import KNOWLEDGE_DIR_NAME, runtime_state_dir
-from strix.report import delta, funnel, history
+from strix.report import delta, funnel, history, project_report
 from strix.report.writer import atomic_write_text
 
 
@@ -39,6 +46,7 @@ logger = logging.getLogger(__name__)
 _ROOT = Path(KNOWLEDGE_DIR_NAME)  # relative to cwd, next to strix_data/runs
 _STATE_FILES = ("threat_models.json", "coverage.json", "notes.json")
 _RUN_FILES = ("vulnerabilities.json", "penetration_test_report.md")
+REPORT_NAME = "pentest_report.md"
 
 
 def _load(path: Path, default: Any) -> Any:
@@ -58,8 +66,146 @@ def _refs(record: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+# --- projects -------------------------------------------------------------
+
+
+def projects_root() -> Path:
+    return _ROOT / "projects"
+
+
+def findings_root() -> Path:
+    return history._STORE_DIR / "projects"
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-.") or "repo"
+
+
+def _repo_name(ref: dict[str, Any]) -> str:
+    return _slug(str(ref.get("workspace_subdir") or Path(str(ref.get("origin") or "")).name))
+
+
+def _repo_ids(refs: list[dict[str, Any]]) -> list[str]:
+    return sorted({str(ref["repo_id"]) for ref in refs})
+
+
+def _projects() -> list[dict[str, Any]]:
+    """Every project: its ``project.json`` plus ``name``."""
+    return [
+        {**_load(path, {}), "name": path.parent.name}
+        for path in sorted(projects_root().glob("*/project.json"))
+    ]
+
+
+def project_name(refs: list[dict[str, Any]], explicit: str | None = None) -> str:
+    """The project a run over ``refs`` belongs to.
+
+    ``--project NAME`` names it outright. Otherwise it is the project that holds
+    exactly these repositories, or a new one named after them (``api+apps``),
+    with a hash appended when that name is taken by another set.
+    """
+    if explicit and explicit.strip():
+        return _slug(explicit.strip())
+    ids = _repo_ids(refs)
+    for project in _projects():
+        if not project.get("named") and sorted(project.get("repo_ids") or []) == ids:
+            return str(project["name"])
+    base = "+".join(sorted({_repo_name(ref) for ref in refs})) or "project"
+    taken = _load(projects_root() / base / "project.json", {})
+    if taken and sorted(taken.get("repo_ids") or []) != ids:
+        return f"{base}-{hashlib.sha256('+'.join(ids).encode()).hexdigest()[:8]}"
+    return base
+
+
+def _ensure_project(name: str, refs: list[dict[str, Any]], *, named: bool) -> None:
+    path = projects_root() / name / "project.json"
+    meta = _load(path, {})
+    repos = {str(r.get("repo_id")): r for r in meta.get("repos") or [] if isinstance(r, dict)}
+    for ref in refs:
+        repos[str(ref["repo_id"])] = {
+            "repo_id": ref["repo_id"],
+            "name": _repo_name(ref),
+            "origin": ref.get("origin"),
+        }
+    updated = {
+        "name": name,
+        "named": bool(meta.get("named") or named),
+        "repo_ids": sorted(repos),
+        "repos": [repos[key] for key in sorted(repos)],
+        "created": meta.get("created") or datetime.now(UTC).isoformat(),
+    }
+    if updated != meta:
+        atomic_write_text(path, json.dumps(updated, indent=1))
+
+
+def branch_key(refs: list[dict[str, Any]]) -> str:
+    """The branch of a scan: one name when every repository is on it, else per repository."""
+    names = {str(ref.get("ref") or "detached") for ref in refs}
+    if len(names) == 1:
+        return names.pop()
+    return "+".join(sorted(f"{_repo_name(ref)}@{ref.get('ref') or 'detached'}" for ref in refs))
+
+
+def _where(refs: list[dict[str, Any]], project: str | None) -> tuple[str, str]:
+    """``(project dir name, quoted branch dir name)`` for a scan over ``refs``."""
+    return project_name(refs, project), quote(branch_key(refs), safe="")  # feat/x -> feat%2Fx
+
+
+def _record_project(record: dict[str, Any]) -> str | None:
+    project = record.get("project")
+    return project if isinstance(project, str) and project else None
+
+
+def branch_dir(refs: list[dict[str, Any]], project: str | None = None) -> Path:
+    name, branch = _where(refs, project)
+    return projects_root() / name / "branches" / branch
+
+
+def findings_dir(refs: list[dict[str, Any]], project: str | None = None) -> Path:
+    name, branch = _where(refs, project)
+    return findings_root() / name / "branches" / branch
+
+
+def _ref_meta(ref: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "repo_id": ref["repo_id"],
+        "name": _repo_name(ref),
+        "origin": ref.get("origin"),
+        "workspace_subdir": ref.get("workspace_subdir"),
+        "ref": ref.get("ref"),
+        "sha": ref["sha"],
+        "dirty": bool(ref.get("dirty")),
+    }
+
+
+def _fallback_dirs(own: Path, refs: list[dict[str, Any]], marker: str) -> list[Path]:
+    """Where a branch never scanned starts from, best first.
+
+    The project's other branches, then other projects sharing a repository
+    (most shared first). Within each, the most recently written.
+    ponytail: most recent, not nearest ancestor.
+    """
+    ids = set(_repo_ids(refs))
+    root = own.parent.parent.parent  # .../projects
+    found: list[tuple[int, float, Path]] = []
+    for path in root.glob(f"*/branches/*/{marker}"):
+        directory = path.parent
+        if directory == own:
+            continue
+        project = _load(projects_root() / directory.parent.parent.name / "project.json", {})
+        shared = len(ids & set(project.get("repo_ids") or []))
+        same = directory.parent.parent == own.parent.parent
+        if same or shared:
+            found.append((2**16 if same else shared, path.stat().st_mtime, directory))
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [directory for _, _, directory in found]
+
+
+# --- saving ---------------------------------------------------------------
+
+
 def snapshot(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any]]) -> None:
-    """Copy what this run knows into the store, under each commit it tested.
+    """Copy what this run knows into its project's store, once for all its repositories.
 
     Called on every save, so an interrupted run still leaves what it learned. A
     run that has learned nothing yet writes nothing, so it cannot become the
@@ -71,23 +217,24 @@ def snapshot(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any
     sources = [path for path in sources if path.is_file()]
     if not refs or not sources:
         return
-    for ref in refs:
-        dest = _ROOT / str(ref["repo_id"]) / str(ref["sha"]) / run_dir.name
-        dest.mkdir(parents=True, exist_ok=True)
-        for path in sources:
-            shutil.copyfile(path, dest / path.name)
-        meta = {
-            "run": run_dir.name,
-            "run_dir": str(run_dir.resolve()),
-            "sha": ref["sha"],
-            "ref": ref.get("ref"),
-            "origin": ref.get("origin"),
-            "dirty": bool(ref.get("dirty")),
-            "status": record.get("status"),
-            "start_time": record.get("start_time"),
-            "baseline": record.get("baseline"),
-        }
-        atomic_write_text(dest / "meta.json", json.dumps(meta, indent=1, default=str))
+    name = project_name(refs, _record_project(record))
+    _ensure_project(name, refs, named=bool(_record_project(record)))
+    dest = projects_root() / name / "runs" / run_dir.name
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in sources:
+        shutil.copyfile(path, dest / path.name)
+    meta = {
+        "run": run_dir.name,
+        "run_dir": str(run_dir.resolve()),
+        "project": name,
+        "branch": branch_key(refs),
+        "refs": [_ref_meta(ref) for ref in refs],
+        "status": record.get("status"),
+        "start_time": record.get("start_time"),
+        "end_time": record.get("end_time"),
+        "baseline": record.get("baseline"),
+    }
+    atomic_write_text(dest / "meta.json", json.dumps(meta, indent=1, default=str))
 
     if record.get("status") == "completed":
         _stamp_not_reproduced(record, findings)
@@ -96,13 +243,16 @@ def snapshot(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any
 def on_save(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any]]) -> None:
     """Hook for ``ReportState.save_run_data``: snapshot, and never fail the save.
 
-    Also keeps the run's ``funnel.json`` current and, once a ``--since`` run
-    completes, writes ``finding_delta.json`` (where each prior finding went).
+    Also keeps the run's ``funnel.json`` and the branch's ``pentest_report.md``
+    current and, once a ``--since`` run completes, writes ``finding_delta.json``
+    (where each prior finding went).
     """
     try:
+        migrate()
         snapshot(run_dir, record, findings)
         update_branch(run_dir, record)
         consolidate(run_dir, record, findings)
+        write_report(record)
         funnel.write(run_dir, findings)
         prior = baseline_snapshots(record)
         if prior and record.get("status") == "completed":
@@ -111,28 +261,36 @@ def on_save(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any]
         logger.exception("knowledge snapshot failed (non-fatal)")
 
 
-def _branch(ref: dict[str, Any]) -> Path:
-    name = quote(str(ref.get("ref") or "detached"), safe="")  # feat/x -> feat%2Fx
-    return Path(str(ref["repo_id"])) / "branches" / name
+def branch_findings(refs: list[dict[str, Any]], project: str | None = None) -> Path | None:
+    """The consolidated ``vulnerabilities.json`` for the project branch, if any.
 
-
-def branch_dir(ref: dict[str, Any]) -> Path:
-    return _ROOT / _branch(ref)
-
-
-def branch_findings(ref: dict[str, Any]) -> Path | None:
-    """The consolidated ``vulnerabilities.json`` for the branch of ``ref``, if any.
-
-    A branch never scanned starts from a copy of the repository's most recently
-    written one: its own, so that what it fixes is not marked fixed on the other.
+    A branch never scanned starts from a copy of the nearest known one: its own,
+    so that what it fixes is not marked fixed on the other. Copied from another
+    project, it keeps only findings in its own repositories, or in none (live).
     """
-    own = history._STORE_DIR / _branch(ref)
-    if not (own / "vulnerabilities.json").is_file():
-        others = list(own.parent.glob("*/vulnerabilities.json"))
-        if not others:
-            return None
-        newest = max(others, key=lambda path: path.stat().st_mtime)
-        shutil.copytree(newest.parent, own, dirs_exist_ok=True)
+    migrate()
+    own = findings_dir(refs, project)
+    if (own / "vulnerabilities.json").is_file():
+        return own / "vulnerabilities.json"
+    sources = _fallback_dirs(own, refs, "vulnerabilities.json")
+    if not sources:
+        return None
+    source, ids = sources[0], set(_repo_ids(refs))
+    kept = [
+        entry
+        for entry in _load(source / "vulnerabilities.json", [])
+        if isinstance(entry, dict)
+        and (source.parent.parent == own.parent.parent or entry.get("repo_id") in (None, *ids))
+    ]
+    own.mkdir(parents=True, exist_ok=True)
+    for entry in kept:
+        write_up = source / "vulnerabilities" / f"{entry.get('finding_fingerprint')}.md"
+        if write_up.is_file():
+            (own / "vulnerabilities").mkdir(exist_ok=True)
+            shutil.copyfile(write_up, own / "vulnerabilities" / write_up.name)
+    atomic_write_text(
+        own / "vulnerabilities.json", json.dumps(kept, ensure_ascii=False, indent=2, default=str)
+    )
     return own / "vulnerabilities.json"
 
 
@@ -159,19 +317,31 @@ def seed_retests(run_dir: Path, prior: list[dict[str, Any]]) -> None:
     atomic_write_text(path, json.dumps(coverage, ensure_ascii=False))
 
 
+def _seen_commits(entry: dict[str, Any]) -> list[str]:
+    """The commits a finding was last seen at: its own repository's, else every one scanned."""
+    own = entry.get("last_seen_commit")
+    if own:
+        return [str(own)]
+    commits = entry.get("last_seen_commits")
+    return [str(sha) for sha in (commits.values() if isinstance(commits, dict) else [])]
+
+
 def _mark_remediated(
-    merged: dict[str, Any], run_dir: Path, record: dict[str, Any], sha: str
+    merged: dict[str, Any], run_dir: Path, record: dict[str, Any], refs: list[dict[str, Any]]
 ) -> bool:
     """Mark findings this run showed to be fixed. True when anything changed.
 
     Both must hold: an agent re-tested it and closed its coverage entry
     ``ruled_out``, and a file the finding or that verdict names changed since
-    the commit the finding was last seen at. Not reproducing alone is not enough.
+    the commit the finding was last seen at (for a finding in no one
+    repository, since the commit of any repository scanned then). Not
+    reproducing alone is not enough.
     ponytail: "names" is a substring match on the path, like ``_touched``.
     """
     coverage = _load(runtime_state_dir(run_dir) / "coverage.json", {})
     changed_since = record.get("changed_since")
     changed_since = changed_since if isinstance(changed_since, dict) else {}
+    shas = {str(ref["repo_id"]): str(ref["sha"]) for ref in refs}
     dirty = False
     for verdict in coverage.values():
         entry = merged.get(str(verdict.get("prior_finding"))) if isinstance(verdict, dict) else None
@@ -181,12 +351,13 @@ def _mark_remediated(
             continue
         evidence = str(verdict.get("evidence") or "")
         named = json.dumps(entry.get("code_locations") or []) + " " + evidence
-        changed = changed_since.get(str(entry.get("last_seen_commit"))) or []
+        changed = {path for sha in _seen_commits(entry) for path in changed_since.get(sha) or []}
         files = sorted(path for path in changed if path in named)
         if files:
             entry["remediated"] = {
                 "run": run_dir.name,
-                "commit": sha,
+                "commit": shas.get(str(entry.get("repo_id"))),
+                "commits": shas,
                 "files": files,
                 "evidence": evidence,
             }
@@ -195,76 +366,89 @@ def _mark_remediated(
 
 
 def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any]]) -> None:
-    """Merge this run's findings into the consolidated set for its branch.
+    """Merge this run's findings into the consolidated set for its project branch.
 
-    The run keeps its own copy. ``<findings>/<repo_id>/branches/<branch>/`` holds
-    ``vulnerabilities.json``, one entry per fingerprint: the latest report of it,
-    stamped with the runs and commits that filed it, and its write-up as
-    ``vulnerabilities/<fingerprint>.md``. A finding a later run does not file
-    again stays, with its old ``last_seen_*``, and gains ``remediated`` once a
-    run shows it fixed (:func:`_mark_remediated`); filing it again clears that.
+    The run keeps its own copy. ``<findings>/projects/<project>/branches/<branch>/``
+    holds ``vulnerabilities.json``, one entry per fingerprint: the latest report
+    of it, stamped with the runs and commits that filed it, and its write-up as
+    ``vulnerabilities/<fingerprint>.md``. Every finding goes in, also one found
+    only through a live target or spanning repositories: ``repo_id`` and
+    ``last_seen_commit`` are set when it belongs to one repository, and
+    ``last_seen_commits`` holds every repository's commit. A finding a later
+    run does not file again stays, with its old ``last_seen_*``, and gains
+    ``remediated`` once a run shows it fixed (:func:`_mark_remediated`);
+    filing it again clears that.
     """
     refs = _refs(record)
+    if not refs:
+        return
     run = run_dir.name
-    for ref in refs:
-        dest = history._STORE_DIR / _branch(ref)
-        index = dest / "vulnerabilities.json"
-        merged = {
-            str(entry.get("finding_fingerprint")): entry
-            for entry in _load(index, [])
-            # Seen only by this run so far: rebuilt below, so a report it deleted goes.
-            if isinstance(entry, dict) and entry.get("runs") != [run]
+    dest = findings_dir(refs, _record_project(record))
+    index = dest / "vulnerabilities.json"
+    stored = [entry for entry in _load(index, []) if isinstance(entry, dict)]
+    merged = {
+        str(entry.get("finding_fingerprint")): entry
+        for entry in stored
+        # Seen only by this run so far: rebuilt below, so a report it deleted goes.
+        if entry.get("runs") != [run]
+    }
+    commits = {str(ref["repo_id"]): str(ref["sha"]) for ref in refs}
+    for finding in findings:
+        fp = str(finding.get("finding_fingerprint") or history.fingerprint(finding))
+        old = merged.get(fp, {})
+        owner = owner_ref(finding, refs)
+        sha = str(owner["sha"]) if owner else None
+        merged[fp] = {
+            **finding,
+            "finding_fingerprint": fp,
+            "repo_id": owner["repo_id"] if owner else None,
+            "first_seen_run": old.get("first_seen_run") or run,
+            "first_seen_commit": old.get("first_seen_commit") or sha,
+            "first_seen_commits": old.get("first_seen_commits") or commits,
+            "last_seen_run": run,
+            "last_seen_commit": sha,
+            "last_seen_commits": commits,
+            "runs": list(dict.fromkeys([*(old.get("runs") or []), run])),
         }
-        before = len(_load(index, []))
-        mine = [f for f in findings if commit_for(f, refs) == ref["sha"]]
-        for finding in mine:
-            fp = str(finding.get("finding_fingerprint") or history.fingerprint(finding))
-            old = merged.get(fp, {})
-            merged[fp] = {
-                **finding,
-                "finding_fingerprint": fp,
-                "first_seen_run": old.get("first_seen_run") or run,
-                "first_seen_commit": old.get("first_seen_commit") or ref["sha"],
-                "last_seen_run": run,
-                "last_seen_commit": ref["sha"],
-                "runs": list(dict.fromkeys([*(old.get("runs") or []), run])),
-            }
-            source = run_dir / "vulnerabilities" / f"{finding.get('id')}.md"
-            if source.is_file():
-                (dest / "vulnerabilities").mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, dest / "vulnerabilities" / f"{fp}.md")
-        fixed = _mark_remediated(merged, run_dir, record, str(ref["sha"]))
-        if mine or fixed or len(merged) != before:
-            atomic_write_text(
-                index, json.dumps(list(merged.values()), ensure_ascii=False, indent=2, default=str)
-            )
+        source = run_dir / "vulnerabilities" / f"{finding.get('id')}.md"
+        if source.is_file():
+            (dest / "vulnerabilities").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest / "vulnerabilities" / f"{fp}.md")
+    fixed = _mark_remediated(merged, run_dir, record, refs)
+    if findings or fixed or len(merged) != len(stored):
+        atomic_write_text(
+            index, json.dumps(list(merged.values()), ensure_ascii=False, indent=2, default=str)
+        )
 
 
-def branch_knowledge(ref: dict[str, Any]) -> dict[str, Any] | None:
-    """The latest documents for the branch of ``ref``: its ``branch.json`` plus ``dir``.
+def branch_knowledge(
+    refs: list[dict[str, Any]], project: str | None = None
+) -> dict[str, Any] | None:
+    """The latest documents for the project branch: its ``branch.json`` plus ``dir``.
 
-    A branch never scanned starts from the repository's most recently updated
-    branch, so a new feature branch inherits what is known about its parent.
-    ponytail: most recent, not nearest ancestor.
+    A branch never scanned starts from the nearest known one (see
+    :func:`_fallback_dirs`), so a new feature branch inherits what is known
+    about its parent, and a scan of one repository what a scan of the whole
+    project learned.
     """
-    own = branch_dir(ref)
-    dirs = [own] if (own / "branch.json").is_file() else [p.parent for p in own.parent.glob("*/*")]
-    metas = [{**_load(d / "branch.json", {}), "dir": str(d)} for d in dict.fromkeys(dirs)]
-    return max(
-        (meta for meta in metas if meta.get("sha")),
-        key=lambda meta: str(meta.get("updated") or ""),
-        default=None,
-    )
+    if not refs:
+        return None
+    migrate()
+    own = branch_dir(refs, project)
+    if (own / "branch.json").is_file():
+        return {**_load(own / "branch.json", {}), "dir": str(own)}
+    for directory in _fallback_dirs(own, refs, "branch.json"):
+        meta = _load(directory / "branch.json", {})
+        if meta.get("refs"):
+            return {**meta, "dir": str(directory)}
+    return None
 
 
 def branch_doc(record: dict[str, Any], name: str) -> str:
-    """The branch's current ``name`` document for a run's repository, or ''."""
-    for ref in _refs(record):
-        known = branch_knowledge(ref)
-        path = Path(known["dir"]) / name if known else None
-        if path and path.is_file():
-            return path.read_text(encoding="utf-8")
-    return ""
+    """The project branch's current ``name`` document for a run, or ''."""
+    known = branch_knowledge(_refs(record), _record_project(record))
+    path = Path(known["dir"]) / name if known else None
+    return path.read_text(encoding="utf-8") if path and path.is_file() else ""
 
 
 def run_docs(run_dir: Path) -> dict[str, str]:
@@ -278,31 +462,31 @@ def run_docs(run_dir: Path) -> dict[str, str]:
         if isinstance(note, dict) and note.get("category") == "wiki" and note.get("content"):
             slug = re.sub(r"[^a-z0-9]+", "-", str(note.get("title") or "").lower()).strip("-")
             docs[f"{slug or 'notes'}.md"] = str(note["content"]).rstrip() + "\n"
+    docs.pop(REPORT_NAME, None)  # generated, never a note's to replace
     return docs
 
 
 def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
-    """Write what this run documented over its branch's documents.
+    """Write what this run documented over its project branch's documents.
 
     The threat model, and each ``wiki`` note as ``<title>.md``. A document the
     run did not write is left as it was, so the directory is always the latest
     known for the branch.
-    ponytail: a run over several repositories writes the same documents to each.
     """
     docs = run_docs(run_dir)
-    if not docs:
+    refs = _refs(record)
+    if not docs or not refs:
         return
-    for ref in _refs(record):
-        dest = branch_dir(ref)
-        for name, text in docs.items():
-            atomic_write_text(dest / name, text)
-        _stamp_branch(dest, ref, run_dir.name)
+    dest = branch_dir(refs, _record_project(record))
+    for name, text in docs.items():
+        atomic_write_text(dest / name, text)
+    _stamp_branch(dest, refs, run_dir.name)
 
 
-def _stamp_branch(dest: Path, ref: dict[str, Any], run: str) -> None:
+def _stamp_branch(dest: Path, refs: list[dict[str, Any]], run: str) -> None:
     meta = {
-        "branch": ref.get("ref"),
-        "sha": ref["sha"],
+        "branch": branch_key(refs),
+        "refs": [_ref_meta(ref) for ref in refs],
         "run": run,
         "updated": datetime.now(UTC).isoformat(),
     }
@@ -312,19 +496,52 @@ def _stamp_branch(dest: Path, ref: dict[str, Any], run: str) -> None:
 def publish(run_dir: Path, paths: list[Path]) -> None:
     """Copy a run's synthesis documents over its branch's, keeping the branch the latest.
 
-    Skipped for a branch a different run has written since: documents synthesized
-    from an old run must not replace newer knowledge.
+    Skipped when a different run has written the branch since: documents
+    synthesized from an old run must not replace newer knowledge.
     """
-    for ref in _refs(_load(run_dir / "run.json", {})):
-        dest = branch_dir(ref)
-        meta = _load(dest / "branch.json", {})
-        if meta.get("run") not in (None, run_dir.name):
-            logger.warning("branch documents in %s are from a later run; not replaced", dest)
-            continue
-        dest.mkdir(parents=True, exist_ok=True)
-        for path in paths:
-            shutil.copyfile(path, dest / path.name)
-        _stamp_branch(dest, ref, run_dir.name)
+    record = _load(run_dir / "run.json", {})
+    refs = _refs(record)
+    if not refs:
+        return
+    dest = branch_dir(refs, _record_project(record))
+    meta = _load(dest / "branch.json", {})
+    if meta.get("run") not in (None, run_dir.name):
+        logger.warning("branch documents in %s are from a later run; not replaced", dest)
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        shutil.copyfile(path, dest / path.name)
+    _stamp_branch(dest, refs, run_dir.name)
+
+
+def write_report(record: dict[str, Any]) -> None:
+    """Regenerate the branch's ``pentest_report.md`` from everything known about it."""
+    refs = _refs(record)
+    if not refs:
+        return
+    project = project_name(refs, _record_project(record))
+    index = findings_dir(refs, _record_project(record)) / "vulnerabilities.json"
+    branch = branch_key(refs)
+    runs = [snap for snap in project_snapshots(project) if snap.get("branch") == branch]
+    text = project_report.render(
+        project=_load(projects_root() / project / "project.json", {"name": project}),
+        branch=branch,
+        findings=[f for f in _load(index, []) if isinstance(f, dict)],
+        runs=runs,
+    )
+    atomic_write_text(branch_dir(refs, _record_project(record)) / REPORT_NAME, text)
+
+
+def migrate() -> None:
+    """Move a store written in the per-repository layout into projects, once.
+
+    Every reader of the store calls this first (:func:`snapshots`,
+    :func:`branch_knowledge`, :func:`branch_findings`), so the first lookup
+    after an upgrade, such as ``--since``, already sees the moved runs.
+    """
+    from strix.report import knowledge_migrate  # noqa: PLC0415 - it imports this module
+
+    knowledge_migrate.migrate()
 
 
 def baseline_snapshots(record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -343,16 +560,16 @@ def baseline_snapshots(record: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def commit_for(report: dict[str, Any], refs: list[dict[str, Any]]) -> str | None:
-    """The commit of the repository a finding belongs to, among a run's ``source_refs``.
+def owner_ref(report: dict[str, Any], refs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The repository a finding belongs to, among a run's ``source_refs``, or None.
 
     With several repositories, the finding is matched to the one that holds its
     code locations, else the one its target names. No match, or more than one,
-    stamps nothing: a guessed commit would be worse than none.
+    is None: a guessed repository would be worse than none.
     """
     refs = [ref for ref in refs if isinstance(ref, dict) and ref.get("sha")]
     if len(refs) == 1:
-        return str(refs[0]["sha"])
+        return refs[0]
     locations = report.get("code_locations")
     files = [
         str(loc.get("file") or "")
@@ -372,7 +589,13 @@ def commit_for(report: dict[str, Any], refs: list[dict[str, Any]]) -> str | None
         )
 
     owners = [ref for ref in refs if owns(ref)]
-    return str(owners[0]["sha"]) if len(owners) == 1 else None
+    return owners[0] if len(owners) == 1 else None
+
+
+def commit_for(report: dict[str, Any], refs: list[dict[str, Any]]) -> str | None:
+    """The commit of the repository a finding belongs to (:func:`owner_ref`), or None."""
+    owner = owner_ref(report, refs)
+    return str(owner["sha"]) if owner else None
 
 
 def _stamp_not_reproduced(record: dict[str, Any], findings: list[dict[str, Any]]) -> None:
@@ -387,13 +610,30 @@ def _stamp_not_reproduced(record: dict[str, Any], findings: list[dict[str, Any]]
             history.mark_not_reproduced(fp, str(record.get("run_name") or ""), str(sha))
 
 
-def snapshots(repo_id: str) -> list[dict[str, Any]]:
-    """Every snapshot of a repository, newest run first. Each carries its ``dir``."""
+def project_snapshots(project: str) -> list[dict[str, Any]]:
+    """Every run stored for a project, newest first. Each carries its ``dir``."""
     found = []
-    for meta_path in (_ROOT / repo_id).glob("*/*/meta.json"):
+    for meta_path in (projects_root() / project / "runs").glob("*/meta.json"):
         meta = _load(meta_path, {})
-        if meta.get("sha") and meta.get("run"):
+        if meta.get("run") and meta.get("refs"):
             found.append({**meta, "dir": str(meta_path.parent)})
+    found.sort(key=lambda meta: str(meta.get("start_time") or ""), reverse=True)
+    return found
+
+
+def snapshots(repo_id: str) -> list[dict[str, Any]]:
+    """Every stored run that tested a repository, newest first, in any project.
+
+    Each carries its ``dir`` and that repository's ``sha``, ``ref``, ``origin``
+    and ``dirty``.
+    """
+    migrate()
+    found = []
+    for project in sorted(p.name for p in projects_root().glob("*") if p.is_dir()):
+        for snap in project_snapshots(project):
+            ref = next((r for r in snap["refs"] if r.get("repo_id") == repo_id), None)
+            if ref and ref.get("sha"):
+                found.append({**snap, **{k: ref.get(k) for k in ("sha", "ref", "origin", "dirty")}})
     found.sort(key=lambda meta: str(meta.get("start_time") or ""), reverse=True)
     return found
 
@@ -411,7 +651,7 @@ def _touched(text: str, changed: set[str]) -> str:
 
 
 def _distinct(snaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One snapshot per prior run: a run over several repositories is stored under each."""
+    """One snapshot per prior run: :func:`snapshots` lists a run once per repository."""
     return list({snap["run"]: snap for snap in reversed(snaps)}.values())[::-1]
 
 

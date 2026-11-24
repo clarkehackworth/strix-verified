@@ -120,6 +120,15 @@ strix (--target <target> | --target-list <path>) [options]
   notes and threat model up to date and saves them back under its commit.
 </ParamField>
 
+<ParamField path="--project" type="string">
+  Name of the project this scan belongs to. Knowledge documents, consolidated
+  findings and the combined `pentest_report.md` are kept per project and branch
+  under `strix_data/knowledge/projects/` and `strix_data/findings/projects/`.
+  By default the project is the set of repositories scanned together (for
+  example `api+apps`); name it to keep scans of different repository sets in one
+  project.
+</ParamField>
+
 <Note>
   `--ref`, `--since` and `--fresh` cannot be combined with `--resume`: a resumed
   run keeps the source it started with, and is told which files changed while

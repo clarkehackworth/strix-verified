@@ -4,7 +4,8 @@ Modelled on previous research: ``(repo, ref@sha)`` addressing:
 
 - a moving ref (a branch) is resolved to its commit once, and the commit is what
   ``run.json`` records (``source_refs``), so a run stays reproducible;
-- what a run learned is kept per repository and commit (:mod:`strix.report.knowledge`);
+- what a run learned is kept per project, with each repository's commit
+  (:mod:`strix.report.knowledge`);
 - ``--ref`` scans a named branch/tag/commit from its own checkout instead of
   whatever happens to be checked out;
 - ``--since`` starts a new run from a prior run's recorded commit: the diff since
@@ -50,6 +51,7 @@ from strix.report.writer import read_run_record, write_run_record
 
 if TYPE_CHECKING:
     import argparse
+    from collections.abc import Callable
 
 
 _MAX_LISTED = 100
@@ -305,10 +307,59 @@ def load_baseline(since: str, current: list[dict[str, Any]], run_dir: Path) -> d
     }
 
 
+def _changed_since_fn(current: list[dict[str, Any]]) -> Callable[[Any, str], list[str] | None]:
+    """``(repo_id, sha) -> files changed since`` in that repository, or None when unknown."""
+    by_repo = {str(ref["repo_id"]): ref for ref in current}
+
+    def changed(repo_id: Any, sha: str) -> list[str] | None:
+        ref = by_repo.get(str(repo_id))
+        if ref is None:
+            return None
+        try:
+            return sorted(changed_files(ref["source_path"], sha))
+        except ValueError:  # commit gone: nothing can be shown to have changed
+            return None
+
+    return changed
+
+
+def _branch_findings(
+    current: list[dict[str, Any]],
+    retest: set[str] | None,
+    project: str | None,
+    changed: Callable[[Any, str], list[str] | None],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
+    """The project branch's open findings to re-test, files changed since each, and mounts."""
+    index = knowledge.branch_findings(current, project)
+    if not index:
+        return [], {}, []
+    prior = [
+        f
+        for f in knowledge._load(index, [])
+        if isinstance(f, dict)
+        and not f.get("remediated")
+        and (retest is None or f.get("finding_fingerprint") in retest)
+    ]
+    changed_since: dict[str, list[str]] = {}
+    for finding in prior:
+        commits = finding.get("last_seen_commits")
+        pairs = list(commits.items()) if isinstance(commits, dict) else []
+        if finding.get("last_seen_commit"):
+            pairs = [(finding.get("repo_id"), str(finding["last_seen_commit"]))]
+        for repo_id, sha in pairs:
+            if sha and sha not in changed_since and (files := changed(repo_id, sha)) is not None:
+                changed_since[sha] = files
+    specs = [f"{index.resolve()}:prior-findings/vulnerabilities.json"] if retest is None else []
+    return prior, changed_since, specs
+
+
 def load_context(
-    current: list[dict[str, Any]], run_dir: Path, retest: set[str] | None = None
+    current: list[dict[str, Any]],
+    run_dir: Path,
+    retest: set[str] | None = None,
+    project: str | None = None,
 ) -> dict[str, Any] | None:
-    """The branch's knowledge documents and prior findings, for every scan of a git target.
+    """The project branch's knowledge documents and prior findings, for every scan of a git target.
 
     Mounts them under ``/workspace/knowledge/`` with the files changed since
     they were written, and asks the agent to keep them current: what it saves
@@ -322,50 +373,52 @@ def load_context(
     """
     if not current:
         return None
-    lines = ["Knowledge base for this target, kept per branch between runs:"]
+    knowledge.migrate()
+    name = knowledge.project_name(current, project)
+    lines = [
+        f"Knowledge base for this target (project '{name}', branch "
+        f"'{knowledge.branch_key(current)}'), kept between runs:"
+    ]
     specs: list[str] = []
     record = []
-    prior: list[dict[str, Any]] = []
-    changed_since: dict[str, list[str]] = {}
-    for ref in current:
-        index = knowledge.branch_findings(ref)
-        if index:
-            open_ = [
-                f
-                for f in knowledge._load(index, [])
-                if isinstance(f, dict)
-                and not f.get("remediated")
-                and (retest is None or f.get("finding_fingerprint") in retest)
-            ]
-            prior.extend(open_)
-            for sha in {str(f.get("last_seen_commit") or "") for f in open_} - {""}:
-                try:
-                    changed_since[sha] = sorted(changed_files(ref["source_path"], sha))
-                except ValueError:  # commit gone: nothing can be shown to have fixed it
-                    continue
-            if retest is None:
-                name = ref.get("workspace_subdir") or "repo"
-                specs.append(f"{index.resolve()}:prior-findings/{name}.json")
-        known = knowledge.branch_knowledge(ref)
-        if not known:
-            lines.append(f"- {ref['origin']} [{ref['ref']}]: nothing recorded yet.")
-            continue
-        sub = ref.get("workspace_subdir") or "repo"
-        docs = sorted(Path(known["dir"]).glob("*.md"))
-        specs.extend(f"{doc.resolve()}:knowledge/{sub}/{doc.name}" for doc in docs)
-        record.append({key: known.get(key) for key in ("branch", "run", "sha")})
-        lines.append(
-            f"- {ref['origin']} [{ref['ref']}]: /workspace/knowledge/{sub}/ "
-            f"({', '.join(doc.name for doc in docs)}), as of run '{known.get('run')}' on "
-            f"'{known.get('branch')}' @ {str(known['sha'])[:12]}."
+    changed = _changed_since_fn(current)
+    prior, changed_since, finding_specs = _branch_findings(current, retest, project, changed)
+    specs.extend(finding_specs)
+    known = knowledge.branch_knowledge(current, project)
+    if not known:
+        lines.append("- Nothing recorded yet.")
+    else:
+        docs = sorted(
+            doc for doc in Path(known["dir"]).glob("*.md") if doc.name != knowledge.REPORT_NAME
         )
-        try:
-            changed = sorted(changed_files(ref["source_path"], str(known["sha"])))
-        except ValueError:
-            lines.append("  That commit is gone, so what changed since is unknown.")
-            continue
-        shown = ", ".join(changed[:_MAX_LISTED]) + (" ..." if len(changed) > _MAX_LISTED else "")
-        lines.append(f"  Files changed since ({len(changed)}): {shown or 'none'}")
+        specs.extend(f"{doc.resolve()}:knowledge/{doc.name}" for doc in docs)
+        record.append({key: known.get(key) for key in ("branch", "run", "refs")})
+        source = Path(known["dir"]).parent.parent.name
+        lines.append(
+            f"- /workspace/knowledge/ ({', '.join(doc.name for doc in docs)}), as of run "
+            f"'{known.get('run')}' on '{known.get('branch')}'"
+            + (f" of project '{source}'" if source != name else "")
+            + "."
+        )
+        for ref in current:
+            then = next(
+                (r for r in known.get("refs") or [] if r.get("repo_id") == ref["repo_id"]), None
+            )
+            if then is None:
+                lines.append(f"  {ref['origin']}: not covered by these documents.")
+                continue
+            files = changed(ref["repo_id"], str(then["sha"]))
+            if files is None:
+                lines.append(
+                    f"  {ref['origin']} @ {str(then['sha'])[:12]}: that commit is gone, so what "
+                    "changed since is unknown."
+                )
+                continue
+            shown = ", ".join(files[:_MAX_LISTED]) + (" ..." if len(files) > _MAX_LISTED else "")
+            lines.append(
+                f"  {ref['origin']} @ {str(then['sha'])[:12]}: files changed since "
+                f"({len(files)}): {shown or 'none'}"
+            )
     if specs:
         lines.extend(
             [
@@ -574,6 +627,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--project",
+        type=str,
+        metavar="NAME",
+        help=(
+            "Name of the project this scan belongs to, for the knowledge base and the "
+            "combined pentest report. Default: the set of repositories scanned together "
+            "(e.g. 'api+apps'). Name it to keep scans of different repository sets in one "
+            "project."
+        ),
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help=(
@@ -627,6 +691,9 @@ def after_persist(args: argparse.Namespace) -> None:
     run_dir = run_dir_for(args.run_name)
     record = read_run_record(run_dir)
     record["source_refs"] = args.source_refs
+    project = getattr(args, "project", None)
+    if project:
+        record["project"] = project
     since = getattr(args, "since", None)
     # A re-scan continues the newest prior run by default (--fresh opts out).
     if (
@@ -637,7 +704,10 @@ def after_persist(args: argparse.Namespace) -> None:
         since = ""
     baseline = load_baseline(since, args.source_refs, run_dir) if since is not None else None
     context = load_context(
-        args.source_refs, run_dir, set(baseline["record"]["retest"]) if baseline else None
+        args.source_refs,
+        run_dir,
+        set(baseline["record"]["retest"]) if baseline else None,
+        project=project,
     )
     known = context["instruction"] if context else ""
     if baseline:

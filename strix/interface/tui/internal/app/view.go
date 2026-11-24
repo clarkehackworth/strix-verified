@@ -712,6 +712,9 @@ func (m Model) statsView() string {
 	var b strings.Builder
 	if model := m.snapshot.Model; model != "" {
 		b.WriteString(w.Render(model))
+		if summary := m.modelsSummary(); summary != "" {
+			b.WriteString("\n" + summary)
+		}
 	}
 	if m.snapshot.Subscription {
 		if b.Len() > 0 {

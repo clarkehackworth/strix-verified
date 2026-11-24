@@ -56,6 +56,28 @@ type Hello struct {
 	Capabilities []string `json:"capabilities"`
 }
 
+// ModelRole is one configured model role: Main, Light, Validator, Dedupe, a
+// per-agent-type override, or Fallback (model "none" when unset).
+type ModelRole struct {
+	Role  string `json:"role"`
+	Model string `json:"model"`
+	Note  string `json:"note"`
+}
+
+// ModelUsage is what the agents that ran on one model have used so far.
+type ModelUsage struct {
+	Model  string  `json:"model"`
+	Agents int     `json:"agents"`
+	Tokens int64   `json:"tokens"`
+	Cost   float64 `json:"cost"`
+}
+
+// Models is the run's model picture: the configured roles and live usage per model.
+type Models struct {
+	Roles []ModelRole  `json:"roles"`
+	Usage []ModelUsage `json:"usage"`
+}
+
 type Snapshot struct {
 	SetupMode           bool             `json:"setup_mode"`
 	ScanStarted         bool             `json:"scan_started"`
@@ -71,6 +93,7 @@ type Snapshot struct {
 	ScopeMode           string           `json:"scope_mode"`
 	DiffBase            string           `json:"diff_base"`
 	Model               string           `json:"model"`
+	Models              Models           `json:"models"`
 	CaidoURL            string           `json:"caido_url"`
 	Messages            []Message        `json:"messages"`
 	Agents              []Agent          `json:"-"`

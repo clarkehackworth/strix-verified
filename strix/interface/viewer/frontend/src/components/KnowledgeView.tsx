@@ -4,8 +4,9 @@ import { ContentSection } from "@/components/vulnerability/ContentSection";
 import { fetchKnowledge, type Knowledge } from "@/data/serverSource";
 
 /**
- * Knowledge documents (threat model, architecture, wiki notes). By default the
- * repository branch's latest; with ``scope="run"`` only what that run wrote.
+ * Knowledge documents (pentest report, threat model, architecture, wiki notes).
+ * By default the project branch's latest; with ``scope="run"`` only what that
+ * run wrote.
  */
 export default function KnowledgeView({ runName, scope }: { runName: string | null; scope?: "run" }) {
   const [data, setData] = useState<Knowledge | null>(null);
@@ -28,7 +29,7 @@ export default function KnowledgeView({ runName, scope }: { runName: string | nu
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
         {scope === "run"
           ? "This run wrote no threat model, wiki notes, or synthesis documents."
-          : "No knowledge documents for this run's repository yet. They are written for git targets as a scan saves its threat model and wiki notes, or by strix synthesize."}
+          : "No knowledge documents for this run's project yet. They are written for git targets as a scan saves its threat model and wiki notes, or by strix synthesize."}
       </div>
     );
   }
@@ -38,10 +39,21 @@ export default function KnowledgeView({ runName, scope }: { runName: string | nu
       <p className="text-xs text-[#666]">
         {scope !== "run" && (
           <>
+            {data.project && (
+              <>
+                Project <span className="text-[#aaa]">{data.project}</span> ·{" "}
+              </>
+            )}
             Branch <span className="text-[#aaa]">{data.branch ?? "detached"}</span>
           </>
         )}
         {data.sha && <> · {data.sha.slice(0, 10)}</>}
+        {data.refs?.map((r) => (
+          <span key={`${r.name}@${r.sha}`}>
+            {" "}
+            · {r.name}@{(r.sha ?? "").slice(0, 10)}
+          </span>
+        ))}
         {data.run && scope !== "run" && <> · from run {data.run}</>}
         {data.updated && <> · updated {new Date(data.updated).toLocaleString()}</>}
       </p>

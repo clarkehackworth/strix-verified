@@ -13,6 +13,11 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f1":
 		m.openModal(modalHelp)
 		return m, nil
+	case "f2":
+		if !m.snapshot.SetupMode {
+			m.openModal(modalModels)
+		}
+		return m, nil
 	case "ctrl+c", "ctrl+q":
 		// Nothing to lose on the start screen; quit without confirmation.
 		if m.snapshot.SetupMode {
@@ -295,6 +300,8 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case panelMcp:
 		m.focus = focusMcp
 		m.input.Blur()
+	case panelStats:
+		m.openModal(modalModels)
 	}
 	return m, nil
 }
@@ -467,6 +474,9 @@ func (m Model) updateModalMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	view := m.modalView()
 	switch m.modal {
+	case modalModels:
+		m.closeModal()
+		return m, nil
 	case modalQuit, modalStop:
 		if m.centeredLabelHit(view, "Yes", msg.X, msg.Y) {
 			m.modalChoice = 0
@@ -571,7 +581,7 @@ func clampCycle(value, length int) int {
 }
 
 func (m Model) updateModal(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.modal == modalHelp {
+	if m.modal == modalHelp || m.modal == modalModels {
 		if key.String() != "" {
 			m.closeModal()
 		}

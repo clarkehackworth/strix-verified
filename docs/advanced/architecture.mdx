@@ -43,6 +43,7 @@ else happens, so a run is reproducible:
 | `--since [RUN\|REF]` | Continue from a prior run of the same repository. Scope becomes the diff since that run's commit; its coverage, notes, threat model and findings are carried in. |
 | _(no flag, prior run exists)_ | Same as a bare `--since`: continue the newest prior run. |
 | `--fresh` | Scan everything. Prior knowledge is loaded as background only; nothing is narrowed or skipped. |
+| `--project NAME` | Keep knowledge and findings under this project name instead of the set of repositories scanned (`api+apps`). |
 
 Every run records each code target's commit in `run.json` under `source_refs`.
 A `--resume` cannot be combined with these flags (a resumed run keeps the source
@@ -276,9 +277,10 @@ system verified (PoC passed, validator confirmed, or both).
 
 ```mermaid
 flowchart LR
-    RUN["Finished run"] -->|snapshot| KS["strix_data/knowledge/&lt;repo_id&gt;/&lt;sha&gt;/&lt;run&gt;/"]
-    RUN -->|update| BR["knowledge/&lt;repo_id&gt;/branches/&lt;branch&gt;/<br/>threat_model.md, architecture.md, ..."]
-    RUN -->|consolidate| BF["strix_data/findings/&lt;repo_id&gt;/branches/&lt;branch&gt;/<br/>vulnerabilities.json"]
+    RUN["Finished run"] -->|snapshot| KS["strix_data/knowledge/projects/&lt;project&gt;/runs/&lt;run&gt;/"]
+    RUN -->|update| BR["knowledge/projects/&lt;project&gt;/branches/&lt;branch&gt;/<br/>pentest_report.md, threat_model.md, ..."]
+    RUN -->|consolidate| BF["strix_data/findings/projects/&lt;project&gt;/branches/&lt;branch&gt;/<br/>vulnerabilities.json"]
+    BF -->|render| BR
     RUN -->|fingerprint| H["strix_data/findings/history.json"]
     KS --> NEXT["Next run"]
     BR --> NEXT
@@ -286,12 +288,21 @@ flowchart LR
     H -->|dispositions| NEXT
 ```
 
-- **Knowledge store** (`strix/report/knowledge.py`). Keyed by `repo_id` (the
-  repository's root commit, so every clone shares it) and commit. A carried
+- **Knowledge store** (`strix/report/knowledge.py`). Keyed by project: the set
+  of repositories scanned together, each identified by `repo_id` (its root
+  commit, so every clone shares it), or the name given with `--project`. A
+  run's snapshot is stored once with every repository's commit. A carried
   entry stays trusted only if none of the files it names changed; otherwise it
   is reopened as `needs_follow_up`. Branch documents are read first by every
-  scan of a git target from `/workspace/knowledge/`.
-- **Consolidated branch findings.** Every scan gets the branch's findings as
+  scan of a git target from `/workspace/knowledge/`; a branch never scanned
+  starts from the project's newest branch, else the project sharing the most
+  repositories.
+- **Project report.** `pentest_report.md` in the branch folder combines every
+  run of the branch: open, refuted, remediated and dispositioned findings, the
+  latest coverage and the run history. It is rendered from stored data on
+  every save (`strix/report/project_report.py`), with no model call.
+- **Consolidated branch findings.** Every finding is kept, including one found
+  only through a live target or spanning repositories. Every scan gets the branch's findings as
   leads (full reports in `/workspace/prior-findings/`) and an open coverage
   entry per lead. A finding is marked `remediated` only when the agent closed
   that entry `ruled_out` **and** a file the finding names changed since it was

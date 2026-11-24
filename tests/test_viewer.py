@@ -752,13 +752,18 @@ def test_read_knowledge_returns_branch_docs(
     (run_dir / "run.json").write_text(json.dumps({"source_refs": [ref]}))
     assert read_knowledge(run_dir) == {"docs": []}
 
-    branch = tmp_path / "strix_data" / "knowledge" / "abc" / "branches" / "main"
+    branch = tmp_path / "strix_data" / "knowledge" / "projects" / "repo" / "branches" / "main"
     branch.mkdir(parents=True)
-    (branch / "branch.json").write_text(json.dumps({"branch": "main", "sha": "deadbeef"}))
+    (branch / "branch.json").write_text(json.dumps({"branch": "main", "refs": [ref]}))
     (branch / "threat_model.md").write_text("# TM\n")
+    (branch / "pentest_report.md").write_text("# Report\n")
     out = read_knowledge(run_dir)
-    assert out["branch"] == "main"
-    assert out["docs"] == [{"name": "threat_model.md", "markdown": "# TM\n"}]
+    assert (out["project"], out["branch"]) == ("repo", "main")
+    # The combined report comes first.
+    assert out["docs"] == [
+        {"name": "pentest_report.md", "markdown": "# Report\n"},
+        {"name": "threat_model.md", "markdown": "# TM\n"},
+    ]
 
 
 def test_read_run_knowledge_returns_run_docs(tmp_path: Path) -> None:
