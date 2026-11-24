@@ -965,7 +965,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 continue
             fallback = context.get(FALLBACK_RUN_CONFIG_KEY)
             if (
-                isinstance(exc, ProviderRefusalError)
+                (isinstance(exc, ProviderRefusalError) or codex.is_content_guardrail_error(exc))
                 and fallback is not None
                 and context.get(ACTIVE_RUN_CONFIG_KEY) is None
             ):

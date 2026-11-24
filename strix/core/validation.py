@@ -60,7 +60,9 @@ def make_validator_spawner(
     if not verification.validate_reports:
         return None
 
-    model = (verification.validator_model or "").strip() or main_model
+    model = (
+        verification.validator_model or settings.tiers.agent_models.get("validator") or ""
+    ).strip() or main_model
     # A different model is the strongest decorrelation available: its mistakes
     # are not the reporter's mistakes.
     validator_run_config = derive_run_config(run_config, settings, model)

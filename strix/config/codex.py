@@ -150,6 +150,11 @@ class CodexContentGuardrailError(Exception):
 _GUARDRAIL_MARKERS = (
     "flagged for possible cybersecurity risk",
     "trusted access for cyber",
+    # Other providers' content-policy rejections (LiteLLM, Azure, Bedrock).
+    "content_policy_violation",
+    "contentpolicyviolationerror",
+    "content management policy",
+    "guardrail_intervened",
 )
 
 

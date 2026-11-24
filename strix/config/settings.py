@@ -123,6 +123,10 @@ class TierSettings(BaseSettings):
     light_model: str | None = Field(default=None, alias="STRIX_LIGHT_MODEL")
     # Tried once when the provider refuses an agent's request on content policy.
     fallback_model: str | None = Field(default=None, alias="STRIX_FALLBACK_MODEL")
+    # JSON map of agent type -> model: a skill name ("xss"), a skill category
+    # ("vulnerabilities", "reconnaissance") or "validator". Skill names win
+    # over categories; uses the main model's credentials.
+    agent_models: dict[str, str] = Field(default_factory=dict, alias="STRIX_AGENT_MODELS")
 
 
 class DedupeSettings(BaseSettings):

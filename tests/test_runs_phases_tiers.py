@@ -7,9 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from strix.config import codex
 from strix.core import phases, tiers
 from strix.interface.main import findings_fail_build
 from strix.interface.run_tools import check_run, reprovable, trace_lines
@@ -88,12 +90,22 @@ def test_light_tier(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_available_skills",
         lambda: {"reconnaissance": [{"name": "subdomains"}], "vulnerabilities": [{"name": "sqli"}]},
     )
-    with_light = SimpleNamespace(tiers=SimpleNamespace(light_model="cheap"))
-    without = SimpleNamespace(tiers=SimpleNamespace(light_model=""))
-    assert tiers.tier_for(["reconnaissance/subdomains"], with_light) == "light"
-    assert tiers.tier_for(["subdomains", "sqli"], with_light) == "main"
-    assert tiers.tier_for([], with_light) == "main"
-    assert tiers.tier_for(["subdomains"], without) == "main"
+
+    def cfg(light: str = "", **agent_models: str) -> Any:
+        return SimpleNamespace(tiers=SimpleNamespace(light_model=light, agent_models=agent_models))
+
+    with_light = cfg("cheap")
+    assert tiers.model_for(["reconnaissance/subdomains"], with_light, "main") == "cheap"
+    assert tiers.model_for(["subdomains", "sqli"], with_light, "main") == "main"
+    assert tiers.model_for([], with_light, "main") == "main"
+    assert tiers.model_for(["subdomains"], cfg(), "main") == "main"
+    # Per-agent-type map: skill name beats category; mixed mappings fall through.
+    mapped = cfg("cheap", vulnerabilities="poc", sqli="sqlm", reconnaissance="rec")
+    assert tiers.model_for(["vulnerabilities/sqli"], mapped, "main") == "sqlm"
+    assert tiers.model_for(["xss"], cfg(vulnerabilities="poc"), "main") == "main"  # unknown skill
+    assert tiers.model_for(["subdomains"], mapped, "main") == "rec"
+    assert tiers.model_for(["subdomains", "sqli"], mapped, "main") == "main"
+    assert tiers.model_for(["subdomains"], cfg("cheap", sqli="x"), "main") == "cheap"
     assert tiers.model_of({tiers.MODEL_NAME_KEY: "x"}, "d") == "x"
     assert tiers.model_of({}, "d") == "d"
 
@@ -239,3 +251,13 @@ def test_sarif_carries_verification() -> None:
     assert v["disposition"] == "confirmed"
     assert v["poc_status"] == "verified"
     assert v["validator_verdict"] == "confirmed"
+
+
+def test_provider_content_policy_errors_are_guardrails() -> None:
+    assert codex.is_content_guardrail_error(
+        Exception("litellm.ContentPolicyViolationError: blocked")
+    )
+    assert codex.is_content_guardrail_error(
+        Exception("The response was filtered due to Azure OpenAI's content management policy")
+    )
+    assert not codex.is_content_guardrail_error(Exception("rate limit exceeded"))

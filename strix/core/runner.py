@@ -58,7 +58,7 @@ from strix.core.tiers import (
     FALLBACK_RUN_CONFIG_KEY,
     MODEL_NAME_KEY,
     derive_run_config,
-    tier_for,
+    model_for,
 )
 from strix.core.validation import make_validator_spawner, pending_validation_ids
 from strix.report.state import get_global_report_state
@@ -627,39 +627,46 @@ async def run_strix_scan(
             select_tools=select_tools,
         )
 
-        # Recon and tooling agents run on the light model when one is set.
-        light_model = (settings.tiers.light_model or "").strip()
-        light_run_config = derive_run_config(run_config, settings, light_model or resolved_model)
-        light_agent_builder = (
-            make_child_factory(
-                scan_mode=scan_mode,
-                is_whitebox=is_whitebox,
-                is_diff_scoped=is_diff_scoped,
-                interactive=interactive,
-                parallel_tool_calls=settings.llm.parallel_tool_calls,
-                chat_completions_tools=uses_chat_completions_tool_schema(light_model, settings),
-                strict_tool_schemas=supports_strict_tool_schemas(light_model),
-                system_prompt_context=scope_context,
-                supports_images=model_supports_images(light_model),
-                report_tool=report_tool,
-                coverage_tools=coverage_tools,
-            )
-            if light_model
-            else child_agent_builder
-        )
+        # Sub-agents run on the model their skills map to (STRIX_AGENT_MODELS,
+        # then STRIX_LIGHT_MODEL); tool schemas depend on the model, so each
+        # model gets its own builder and run config.
+        tier_builders: dict[str, tuple[Any, RunConfig]] = {
+            resolved_model: (child_agent_builder, run_config)
+        }
+
+        def _tier(model_name: str) -> tuple[Any, RunConfig]:
+            if model_name not in tier_builders:
+                tier_builders[model_name] = (
+                    make_child_factory(
+                        scan_mode=scan_mode,
+                        is_whitebox=is_whitebox,
+                        is_diff_scoped=is_diff_scoped,
+                        interactive=interactive,
+                        parallel_tool_calls=settings.llm.parallel_tool_calls,
+                        chat_completions_tools=uses_chat_completions_tool_schema(
+                            model_name, settings
+                        ),
+                        strict_tool_schemas=supports_strict_tool_schemas(model_name),
+                        system_prompt_context=scope_context,
+                        supports_images=model_supports_images(model_name),
+                        report_tool=report_tool,
+                        coverage_tools=coverage_tools,
+                        select_tools=select_tools,
+                    ),
+                    derive_run_config(run_config, settings, model_name),
+                )
+            return tier_builders[model_name]
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
-            light = tier_for(list(kwargs.get("skills") or []), settings) == "light"
-            kwargs["parent_ctx"] = {
-                **kwargs["parent_ctx"],
-                MODEL_NAME_KEY: light_model if light else resolved_model,
-            }
+            child_model = model_for(list(kwargs.get("skills") or []), settings, resolved_model)
+            factory, child_run_config = _tier(child_model)
+            kwargs["parent_ctx"] = {**kwargs["parent_ctx"], MODEL_NAME_KEY: child_model}
             return await start_child_agent(
                 coordinator=coordinator,
-                factory=light_agent_builder if light else child_agent_builder,
+                factory=factory,
                 agents_db_path=agents_db,
                 sessions_to_close=sessions_to_close,
-                run_config=light_run_config if light else run_config,
+                run_config=child_run_config,
                 max_turns=max_turns,
                 interactive=interactive,
                 event_sink=event_sink,

@@ -6,6 +6,8 @@
   strongest model, and it is most of the token volume.
 - A fallback model (``STRIX_FALLBACK_MODEL``) takes over an agent once when the
   provider refuses its request on content policy, instead of the agent failing.
+- Per-agent-type models (``STRIX_AGENT_MODELS``, JSON) override both for the
+  agents they name: a skill, a skill category, or ``validator``.
 
 Every spawn records the model it runs on in its context (``MODEL_NAME_KEY``),
 so usage is priced against the model that actually served it.
@@ -71,10 +73,31 @@ def is_light_task(skills: list[str]) -> bool:
     return all(skill.rsplit("/", 1)[-1] in light for skill in skills)
 
 
-def tier_for(skills: list[str], settings: Settings) -> str:
-    return (
-        "light" if (settings.tiers.light_model or "").strip() and is_light_task(skills) else "main"
-    )
+def _skill_categories() -> dict[str, str]:
+    return {
+        str(skill.get("name")): category
+        for category, skills in get_available_skills().items()
+        for skill in skills
+    }
+
+
+def model_for(skills: list[str], settings: Settings, main_model: str) -> str:
+    """The model a sub-agent with ``skills`` runs on.
+
+    ``STRIX_AGENT_MODELS`` applies when every skill maps (by name, else by
+    category) to the same model; then the light tier; then the main model.
+    """
+    overrides = settings.tiers.agent_models
+    if overrides and skills:
+        categories = _skill_categories()
+        picked = set()
+        for skill in skills:
+            category, _, name = skill.rpartition("/")
+            picked.add(overrides.get(name) or overrides.get(category or categories.get(name, "")))
+        if len(picked) == 1 and (model := (picked.pop() or "").strip()):
+            return model
+    light = (settings.tiers.light_model or "").strip()
+    return light if light and is_light_task(skills) else main_model
 
 
 def model_of(context: dict[str, Any], default: str) -> str:
