@@ -399,3 +399,28 @@ def test_cache_point_marker_is_removed_without_cache_points() -> None:
     prompt = "shared\n<cache_point>\ntargets"
 
     assert _split_cached_prefix(prompt, "go", settings) == ("shared\n\ntargets", "go")
+
+
+def test_root_prompt_is_orchestration_only() -> None:
+    root = render_system_prompt(include_scope=False, is_root=True, is_whitebox=True)
+    specialist = render_system_prompt(include_scope=False, is_whitebox=True)
+
+    # Hands-on methodology and tooling stay with the specialists.
+    for hands_on in ("<findings>", "<approach>", "write_stdin", "<agent_browser>", "<python>"):
+        assert hands_on not in root
+        assert hands_on in specialist or hands_on == "<agent_browser>"
+    # Root-only delegation rules stay with the root.
+    assert "<delegation>" in root
+    assert "<delegation>" not in specialist
+    assert 'skills=["fix_verification"]' in root
+    assert 'skills=["fix_verification"]' not in render_system_prompt(
+        include_scope=False, is_root=True
+    )
+
+
+def test_prompt_has_no_conflicting_validator_instructions() -> None:
+    for is_root in (False, True):
+        prompt = render_system_prompt(include_scope=False, is_root=is_root)
+        upper = prompt.upper().replace("VALIDATION OR REPORTING AGENTS", "")
+        assert "VALIDATION AGENT" not in upper
+        assert "2000+ steps" not in prompt

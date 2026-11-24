@@ -581,44 +581,21 @@ async def save_threat_model(ctx: RunContextWrapper, target: str, content: str) -
       class needs attacker control that does not exist in real usage,
       say so here.
 
-    **Write it to be read.** A person opens this document after the
-    scan to learn how the target was understood, and an agent reads it
-    before every decision, so both need to find one fact quickly. Use
-    plain, complete sentences and say each thing once.
+    **Write it to be read** by a person after the scan and by every
+    agent before each decision. One point per list item; a topic that
+    needs more gets a ``###`` sub-heading. Put anything enumerable
+    (hosts, endpoints, roles, entrypoints and sinks, files and their
+    controls) in a table with a column for why it matters, rather than
+    a sentence. Keep code formatting for literal identifiers. Mark each
+    fact you inferred rather than observed with ``(inferred)``. Keep the
+    four section headings exactly. Readable does not mean thinner: keep
+    every file, route, role and control that grounds a claim.
 
-    - One point per list item, in a sentence or two. When an item
-      needs more than that, give the topic a ``###`` sub-heading under
-      its section and break it into short items there.
-    - Put anything enumerable in a Markdown table instead of a
-      sentence: hosts, endpoints, roles and what each can reach,
-      entrypoints and their sinks, files and the control each one
-      holds. One row per thing, with a column for why it matters.
-      Never run a chain of identifiers through a sentence or a
-      bracket.
-    - Use code formatting only for literal identifiers the reader may
-      search for (a path, a route, a function, a claim name), and bold
-      only for the term an item defines. A line that is mostly code
-      spans and bold reads as noise.
-    - Mark every fact you inferred rather than observed with
-      ``(inferred)`` on that item or row, and nowhere else, so a reader
-      can tell at a glance and the final review can find what is still
-      unconfirmed.
-    - Keep the four section headings above exactly, so agents can find
-      them.
-
-    Readable does not mean thinner. Keep every file, route, role, and
-    control that grounds a claim; move it into a table or a diagram
-    rather than dropping it.
-
-    **Draw it where a picture is clearer than prose.** People read this
-    document too, and fenced ``mermaid`` blocks render as diagrams. Under
-    Trust Boundaries, include a ``flowchart`` of the actors and
-    components with one ``subgraph`` per trust zone and each edge
-    labelled with what crosses it (credential, token, untrusted
-    content). Where one attacker story carries the model, add a
-    ``sequenceDiagram`` of it. Draw only what the prose states — a
-    diagram is a view of the model, not a place for new claims — and
-    keep it small enough to read: a dozen nodes, short labels.
+    Under Trust Boundaries, include a fenced ``mermaid`` ``flowchart``
+    with one ``subgraph`` per trust zone and each edge labelled with what
+    crosses it; add a ``sequenceDiagram`` for the attacker story the
+    model hinges on, if there is one. Draw only what the prose states,
+    in about a dozen nodes.
 
     Args:
         target: What the model describes — a host or URL

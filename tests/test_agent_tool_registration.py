@@ -118,7 +118,7 @@ def test_coverage_tools_can_be_turned_off() -> None:
         assert not coverage & {t.name for t in off.tools}
         assert isinstance(on.instructions, str)
         assert isinstance(off.instructions, str)
-        assert "- COVERAGE" in on.instructions
+        assert "`update_coverage`" in on.instructions
         assert "## Recording Closure" in on.instructions
         assert not any(name in off.instructions for name in coverage)
         on_descriptions = "\n".join(_descriptions(on.tools))

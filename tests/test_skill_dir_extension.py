@@ -277,8 +277,43 @@ def test_resolve_skills_gates_source_aware_skills_on_whitebox() -> None:
     assert "analysis/source_aware_discovery" not in blackbox
 
     whitebox = _resolve_skills(requested=None, is_whitebox=True)
-    assert "analysis/fix_verification" in whitebox
     assert "analysis/source_aware_discovery" in whitebox
+    assert "custom/source_aware_sast" in whitebox
+
+
+def test_fix_verification_loads_only_when_a_patch_task_asks() -> None:
+    assert "analysis/fix_verification" not in _resolve_skills(requested=None, is_whitebox=True)
+    assert "analysis/fix_verification" in _resolve_skills(
+        requested=["analysis/fix_verification"], is_whitebox=True
+    )
+
+
+def test_root_gets_coordination_skills_but_no_tooling() -> None:
+    root = _resolve_skills(requested=None, is_root=True, is_whitebox=True)
+    assert "coordination/root_agent" in root
+    assert "coordination/source_aware_whitebox" in root
+    assert "analysis/counterevidence" in root
+    for hands_on in (
+        "tooling/agent_browser",
+        "tooling/python",
+        "analysis/severity_calibration",
+        "custom/source_aware_sast",
+        "analysis/source_aware_discovery",
+    ):
+        assert hands_on not in root
+
+    specialist = _resolve_skills(requested=None, is_whitebox=True)
+    assert "coordination/root_agent" not in specialist
+    assert "coordination/source_aware_whitebox" not in specialist
+
+
+def test_browser_skill_is_on_demand_for_code_only_scans() -> None:
+    code_only = {"authorized_targets": [{"type": "repository", "value": "https://g/r"}]}
+    live = {"authorized_targets": [{"type": "web_application", "value": "https://a.test"}]}
+
+    assert "<agent_browser>" not in render_system_prompt(system_prompt_context=code_only)
+    assert "`load_skill` agent_browser" in render_system_prompt(system_prompt_context=code_only)
+    assert "<agent_browser>" in render_system_prompt(system_prompt_context=live)
 
 
 def test_new_skill_files_load() -> None:

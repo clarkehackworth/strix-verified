@@ -13,10 +13,18 @@ _KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])
 @pytest.mark.parametrize("is_whitebox", [False, True])
-@pytest.mark.parametrize("is_root", [False, True])
-def test_prompt_follows_up_open_coverage(scan_mode: str, is_whitebox: bool, is_root: bool) -> None:
-    prompt = render_system_prompt(scan_mode=scan_mode, is_whitebox=is_whitebox, is_root=is_root)
+def test_prompt_follows_up_open_coverage(scan_mode: str, is_whitebox: bool) -> None:
+    prompt = render_system_prompt(scan_mode=scan_mode, is_whitebox=is_whitebox, is_root=True)
 
     assert prompt
     assert _FOLLOW_UP in prompt
     assert _KEEP_GENUINE_GAPS in prompt
+
+
+@pytest.mark.parametrize("is_whitebox", [False, True])
+def test_specialists_move_open_rows_instead_of_duplicating(is_whitebox: bool) -> None:
+    """Reconciling before finish is the root's job; a specialist records and moves rows."""
+    prompt = render_system_prompt(is_whitebox=is_whitebox, is_root=False)
+
+    assert _FOLLOW_UP not in prompt
+    assert "move it with `update_coverage`" in prompt

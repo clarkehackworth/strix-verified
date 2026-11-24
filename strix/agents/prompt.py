@@ -28,43 +28,49 @@ def _resolve_skills(
     is_whitebox: bool = False,
     is_root: bool = False,
     is_diff_scoped: bool = False,
+    has_live_target: bool = True,
 ) -> list[str]:
     """Build the deduped, ordered skills list for the prompt render.
 
-    Order:
+    Each agent gets only the knowledge its role uses; everything else stays
+    one ``load_skill`` away in the catalog.
 
     1. Whatever the caller asked for, in order.
     2. ``scan_modes/<mode>`` (always), plus ``scan_modes/diff`` when the
        run is scoped to a change set — diff scope overlays the depth
        mode rather than replacing it.
-    3. ``tooling/agent_browser`` (always — every agent has shell + the
-       agent-browser CLI).
-    4. ``tooling/python`` (always — Python runs through ``exec_command``;
-       sandbox scripts can import ``caido_api`` for Caido automation).
-    5. ``analysis/counterevidence`` and ``analysis/severity_calibration``
-       (always — closure discipline and severity rubric apply to every
-       agent that can open or close a candidate, or file a report).
-    6. ``coordination/root_agent`` for the root agent only — orchestration
-       guidance for delegating to specialist subagents.
-    7. Whitebox-specific skills if applicable, including
-       ``analysis/fix_verification`` (only whitebox agents can attach an
-       applyable ``fix_after``) and ``analysis/source_aware_discovery``.
+    3. ``analysis/counterevidence`` (always — closure discipline governs
+       both the agents that close candidates and the root that reconciles
+       them).
+    4. Root only: ``coordination/root_agent`` and, with source,
+       ``coordination/source_aware_whitebox``. The root never touches the
+       target, so it gets no tooling or report-writing skills.
+    5. Everyone else: ``tooling/python`` and
+       ``analysis/severity_calibration``; ``tooling/agent_browser`` when
+       the scan has a live target (code-only scans load it on demand);
+       with source, ``custom/source_aware_sast`` and
+       ``analysis/source_aware_discovery``.
+
+    ``analysis/fix_verification`` is never automatic: a patch task asks
+    for it in its ``skills``.
     """
     ordered: list[str] = list(requested or [])
     ordered.append(f"scan_modes/{scan_mode}")
     if is_diff_scoped:
         ordered.append("scan_modes/diff")
-    ordered.append("tooling/agent_browser")
-    ordered.append("tooling/python")
     ordered.append("analysis/counterevidence")
-    ordered.append("analysis/severity_calibration")
     if is_root:
         ordered.append("coordination/root_agent")
-    if is_whitebox:
-        ordered.append("coordination/source_aware_whitebox")
-        ordered.append("custom/source_aware_sast")
-        ordered.append("analysis/source_aware_discovery")
-        ordered.append("analysis/fix_verification")
+        if is_whitebox:
+            ordered.append("coordination/source_aware_whitebox")
+    else:
+        ordered.append("tooling/python")
+        if has_live_target:
+            ordered.append("tooling/agent_browser")
+        ordered.append("analysis/severity_calibration")
+        if is_whitebox:
+            ordered.append("custom/source_aware_sast")
+            ordered.append("analysis/source_aware_discovery")
 
     deduped: list[str] = []
     seen: set[str] = set()
@@ -73,6 +79,21 @@ def _resolve_skills(
             deduped.append(skill)
             seen.add(skill)
     return deduped
+
+
+def _has_live_target(system_prompt_context: dict[str, Any] | None) -> bool:
+    """Whether the scan has a target other than mounted source.
+
+    With no targets known (a bare render), assume one so the browser
+    guidance is kept rather than silently dropped.
+    """
+    # Lazy: strix.core.inputs imports strix.config.models, which imports this module.
+    from strix.core.inputs import WHITEBOX_TARGET_TYPES  # noqa: PLC0415
+
+    targets = (system_prompt_context or {}).get("authorized_targets") or []
+    if not targets:
+        return True
+    return any(t.get("type") not in WHITEBOX_TARGET_TYPES for t in targets)
 
 
 def render_system_prompt(
@@ -106,6 +127,7 @@ def render_system_prompt(
             ),
         )
 
+        has_live_target = _has_live_target(system_prompt_context)
         shared = {
             name.split("/")[-1]
             for name in _resolve_skills(
@@ -114,6 +136,7 @@ def render_system_prompt(
                 is_whitebox=is_whitebox,
                 is_root=is_root,
                 is_diff_scoped=is_diff_scoped,
+                has_live_target=has_live_target,
             )
         }
         skills_to_load = _resolve_skills(
@@ -122,6 +145,7 @@ def render_system_prompt(
             is_whitebox=is_whitebox,
             is_root=is_root,
             is_diff_scoped=is_diff_scoped,
+            has_live_target=has_live_target,
         )
         skill_content = load_skills(
             skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools
@@ -137,6 +161,7 @@ def render_system_prompt(
             interactive=interactive,
             parallel_tool_calls=parallel_tool_calls,
             is_root=is_root,
+            is_whitebox=is_whitebox,
             system_prompt_context=system_prompt_context or {},
             include_scope=include_scope,
             report_tool=report_tool,

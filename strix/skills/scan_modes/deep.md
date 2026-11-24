@@ -14,11 +14,7 @@ Thorough understanding before exploitation. Test every parameter, every endpoint
 ## Phase 1: Exhaustive Reconnaissance
 
 **Whitebox (source available)**
-- Map every file, module, and code path in the repository
-- Start with broad source-aware triage (`opengrep`, `ast-grep`, `gitleaks`, `trufflehog`, `trivy fs`) and use outputs to drive deep review
-- Execute at least one structural AST pass (`sg` and/or Tree-sitter) per repository and store artifacts for reuse
-- Keep AST artifacts bounded and query-driven (target relevant paths/sinks first; avoid whole-repo generic function dumps)
-- Use syntax-aware parsing (Tree-sitter tooling) to improve symbol, route, and sink extraction quality
+- Map every module and code path in the repository; build on the static baseline the runner already ran (source_aware_sast) and let it drive deep review
 - Trace all entry points from HTTP handlers to database queries
 - Document all authentication mechanisms and implementations
 - Map authorization checks and access control model
@@ -124,17 +120,9 @@ Individual bugs are starting points. Chain them for maximum impact:
 - Validate chains by executing the full sequence (proxy + browser for workflows, python for automation)
 - When a pivot is found, spawn focused agents to continue the chain in the next component
 
-## Phase 5: Persistent Testing
+## Phase 5: Revisit With What You Learned
 
-When initial attempts fail:
-
-- Research technology-specific bypasses
-- Try alternative exploitation techniques
-- Test edge cases and unusual functionality
-- Test with different client contexts
-- Revisit areas with new information from other findings
-- Consider timing-based and blind exploitation
-- Look for logic flaws that require deep application understanding
+When initial attempts fail, find out why before trying again: research technology-specific bypasses, try alternative client contexts and timing-based or blind techniques, and revisit earlier areas with what later findings revealed. Logic flaws usually need a deeper model of the application, not more payloads.
 
 ## Phase 6: Comprehensive Reporting
 
@@ -146,19 +134,8 @@ When initial attempts fail:
 
 ## Agent Strategy
 
-After reconnaissance, decompose the application hierarchically:
-
-1. **Component level** - Auth System, Payment Gateway, User Profile, Admin Panel
-2. **Feature level** - Login Form, Registration API, Password Reset
-3. **Vulnerability level** - SQLi Agent, XSS Agent, Auth Bypass Agent
-
-Spawn specialized agents at each level. Scale horizontally to maximum parallelization:
-- Do NOT overload a single agent with multiple vulnerability types
-- Each agent focuses on one specific area or vulnerability type
-- Creates a massive parallel swarm covering every angle
+After reconnaissance, decompose hierarchically — component (Auth System, Payment Gateway, Admin Panel), then feature (Login Form, Password Reset), then risk class — and give each specialist one surface × class assignment. Deep mode means more of these assignments, each pursued further; it does not mean overlapping agents.
 
 ## Mindset
 
-Relentless. Creative. Patient. Thorough. Persistent.
-
-This is about finding what others miss. Test every parameter, every endpoint, every edge case. If one approach fails, try ten more. Understand how components interact to find systemic issues.
+Finding what others miss: understand how components interact, test the parameters and edge cases others skip, and follow every lead to a confirmed finding, a named control, or a recorded proof gap.

@@ -1170,61 +1170,32 @@ async def create_vulnerability_report(
     poc_rerunnable: bool = True,
     poc_rerun_reason: str | None = None,
 ) -> str:
-    """File a vulnerability report — one report per fully-verified finding.
+    """File a vulnerability report — one report per proven finding.
 
-    **When to file**: you have a concrete vulnerability with a working
-    proof-of-concept and you're 100% sure it's a real issue.
+    **File** a concrete vulnerability you have proven: a working PoC, or a
+    complete source→sink trace you could not execute (at reduced
+    ``confidence``). **Don't file** general observations, unconfirmed
+    suspicions, several issues in one report, something already filed
+    (revise it with ``update_vulnerability_report``), or a known-CVE
+    dependency version matched from a lockfile/manifest (use
+    ``create_dependency_report``).
 
-    **When NOT to file**:
+    A reachable endpoint, unusual response, weak configuration or recon
+    artifact is not by itself a vulnerability: the PoC must demonstrate an
+    unauthorized security consequence. Score only the final impact the PoC
+    supports, and make the impact narrative, PoC and every non-None CVSS
+    impact metric describe that same consequence. When evidence is
+    incomplete, lower the metric or keep validating — never pick the
+    higher value "to be safe."
 
-    - General security observations without a specific vulnerability.
-    - Suspicions you haven't confirmed with a PoC.
-    - Tracking multiple vulnerabilities at once — one report per vuln.
-    - Re-reporting something you (or another agent) already filed.
-    - Known-CVE dependency / supply-chain findings that can't be
-      dynamically PoC'd — a vulnerable dependency version pinned in a
-      lockfile/manifest that matches a published advisory. File those
-      with ``create_dependency_report`` instead, never with this tool.
+    Automatic **deduplication** rejects a report with the same root cause
+    on the same asset as an existing one. On a ``duplicate_of`` response
+    do not retry; revise that finding instead if you learned more.
 
-    **Reporting and severity gate**:
-
-    - A reachable endpoint, unusual response, weak configuration, or
-      reconnaissance artifact is not by itself a vulnerability. File a
-      report only when the PoC demonstrates an unauthorized security
-      consequence or a realistic, fully validated path to one.
-    - Score only the reasonable final impact supported by the PoC. Do
-      not score speculative pivots or consequences that require another
-      unverified vulnerability.
-    - Network reachability and missing authentication affect
-      exploitability; neither creates Confidentiality, Integrity, or
-      Availability impact by itself.
-    - Public metadata, internal-looking names or addresses, software
-      versions, intended client-side code, and source maps without
-      secrets or restricted source normally have ``C:N``.
-    - Configuration and transport observations require a realistic
-      attacker-controlled exploit and direct security impact. Client
-      errors, compatibility issues, fingerprinting, and attack-surface
-      discovery alone should not be filed as vulnerabilities.
-    - Before filing, verify that the impact narrative, PoC, and every
-      non-None CVSS impact metric describe the same demonstrated
-      consequence. When evidence is incomplete, lower the metric or
-      continue validation; never choose a higher value "to be safe."
-
-    Automatic LLM-based **deduplication** rejects reports that describe
-    the same root cause on the same asset as an existing report. If you
-    get a ``duplicate_of`` response, do NOT retry — move on to other
-    areas. When you have learned something a filed finding does not yet
-    carry, revise that finding with ``update_vulnerability_report``
-    instead of filing this report again.
-
-    **Counterevidence pass (required before filing)**: actively build the
-    strongest case that this finding is NOT exploitable, or less severe
-    than you think — then record the result in ``counterevidence``, set
-    ``confidence`` honestly, and state what would move the severity in
-    ``severity_change_conditions``. These three fields are mandatory and
-    validated. A finding you could not execute is at best
-    ``confidence: medium``, with the gap named in
-    ``confidence_rationale``.
+    **Counterevidence pass (required)**: build the strongest case that
+    the finding is not exploitable or less severe, then fill
+    ``counterevidence``, an honest ``confidence``, and
+    ``severity_change_conditions``. All three are validated.
 
     **The system re-runs your PoC.** ``poc_script_code`` is executed in
     the sandbox (python, bash, or node; fence it with the language) and
@@ -1290,76 +1261,37 @@ async def create_vulnerability_report(
       (6) impact (``impact``), (7) evidence (``evidence``), and
       (8) remediation (``remediation_steps``).
 
-    **White-box requirement**: when source is available, you MUST
-    populate ``code_locations``. See the ``code_locations`` arg below
-    for the full rules around ``fix_before`` / ``fix_after``,
-    multi-part fixes, and informational-vs-actionable entries.
+    **White-box**: when source is available, populate ``code_locations``
+    (rules under that argument).
 
-    **CVSS breakdown** is an object with all 8 metrics (each a single
-    uppercase letter):
+    **CVSS breakdown** is an object with all 8 metrics, each one uppercase
+    letter: ``attack_vector`` N/A/L/P, ``attack_complexity`` L/H,
+    ``privileges_required`` N/L/H, ``user_interaction`` N/R, ``scope`` U/C,
+    ``confidentiality`` / ``integrity`` / ``availability`` N/L/H. Example:
+    ``{"attack_vector": "N", "attack_complexity": "L", "privileges_required":
+    "N", "user_interaction": "N", "scope": "U", "confidentiality": "H",
+    "integrity": "H", "availability": "H"}``.
 
-    - ``attack_vector``: ``N`` (Network), ``A`` (Adjacent), ``L``
-      (Local), ``P`` (Physical)
-    - ``attack_complexity``: ``L`` / ``H``
-    - ``privileges_required``: ``N`` / ``L`` / ``H``
-    - ``user_interaction``: ``N`` / ``R``
-    - ``scope``: ``U`` (Unchanged) / ``C`` (Changed)
-    - ``confidentiality`` / ``integrity`` / ``availability``: ``N`` /
-      ``L`` / ``H``
+    Derive it from the demonstrated attack, not the category or a scanner
+    severity:
 
-    Derive the vector from the demonstrated attack, not the finding
-    category or a scanner/template severity:
-
-    - ``C:L`` requires actual access to some restricted information.
-      Reconnaissance value alone is ``C:N``. ``C:H`` requires total
-      disclosure or limited disclosure with a direct serious impact,
-      such as a usable administrator credential or private key.
-    - ``I:L`` requires demonstrated unauthorized, limited modification;
-      ``I:H`` requires total or directly serious modification. Otherwise
-      use ``I:N``.
-    - ``A:L`` requires demonstrated performance degradation or service
-      interruption; ``A:H`` requires complete or directly serious
-      denial of the affected service. Otherwise use ``A:N``.
-    - Use ``S:C`` only when exploitation demonstrably crosses into a
-      component governed by a different security authority. A separate
-      backend, downstream effect, or third-party name is insufficient.
-
-    Example::
-
-        {
-            "attack_vector": "N",
-            "attack_complexity": "L",
-            "privileges_required": "N",
-            "user_interaction": "N",
-            "scope": "U",
-            "confidentiality": "H",
-            "integrity": "H",
-            "availability": "H"
-        }
-
-    **CVSS calibration** — score the weakness you actually proved, not a
-    hypothetical worst case. Most over-rating comes from these mistakes:
-
-    - **Don't presuppose a separate compromise.** If exploitation
-      requires the attacker to already hold a victim secret (a stolen
-      session cookie/token, a leaked one-time link, intercepted traffic),
-      that acquisition is not free. Do not score it as
-      ``privileges_required:N`` with ``attack_complexity:L`` as if
-      directly reachable, and do not rate a replay-of-captured-secret
-      issue High/Critical unless the *same* finding demonstrates a
-      concrete way to obtain that secret. Issues like a session that
-      survives logout or a replayable link are session-management /
-      defense-in-depth weaknesses — usually Low/Medium on their own.
-    - **Reserve ``H`` impact for demonstrated broad impact.** ``C:H`` /
-      ``I:H`` require proof of wide or systemic read/write. A single
-      user's data, a read-only information leak, or merely confirming
-      that an account / domain / software version *exists* (enumeration)
-      is ``C:L`` (often ``I:N``) — not ``C:H``.
-    - **Model required position and interaction honestly.** An
-      adversary-in-the-middle prerequisite (e.g. cleartext transmission)
-      or a required victim action is not guaranteed — reflect it in
-      ``attack_complexity`` / ``user_interaction`` instead of assuming the
-      ideal condition always holds.
+    - ``C:L`` needs actual access to restricted information; recon value,
+      public metadata, versions, internal-looking names and source maps
+      without secrets are ``C:N``. ``C:H`` needs broad disclosure or a
+      directly serious one (a usable admin credential, a private key) — one
+      user's data or an enumeration oracle is ``C:L``.
+    - ``I:L`` / ``I:H`` and ``A:L`` / ``A:H`` likewise need demonstrated
+      modification or degradation, limited or broad; otherwise ``N``.
+      Reachability and missing authentication affect exploitability, not
+      C/I/A.
+    - ``S:C`` only when exploitation demonstrably crosses into a component
+      under a different security authority.
+    - Don't presuppose a separate compromise: if the attack needs a victim
+      secret (stolen session, leaked one-time link, intercepted traffic),
+      don't score it ``PR:N``/``AC:L`` or High unless this finding shows
+      how to get that secret.
+    - Model required position and victim interaction in
+      ``attack_complexity`` / ``user_interaction``.
 
     **CVE / CWE rules**: pass the bare ID only (``CVE-2024-1234``,
     ``CWE-89``) — no name, no parenthetical. Be 100% certain; if
@@ -1369,24 +1301,13 @@ async def create_vulnerability_report(
     broad/parent CWEs like CWE-74, CWE-20, CWE-200, CWE-284, or
     CWE-693.
 
-    Common CWE references (use the ID only — names are listed here
-    just for your lookup):
-
-    - **Injection**: CWE-79 XSS, CWE-89 SQLi, CWE-78 OS Command
-      Injection, CWE-94 Code Injection, CWE-77 Command Injection.
-    - **Auth / Access**: CWE-287 Improper Authentication, CWE-862
-      Missing Authorization, CWE-863 Incorrect Authorization, CWE-306
-      Missing Auth for Critical Function, CWE-639 Authz Bypass via
-      User-Controlled Key.
-    - **Web**: CWE-352 CSRF, CWE-918 SSRF, CWE-601 Open Redirect,
-      CWE-434 Unrestricted File Upload.
-    - **Memory**: CWE-787 OOB Write, CWE-125 OOB Read, CWE-416 UAF,
-      CWE-120 Classic Buffer Overflow.
-    - **Data**: CWE-502 Deserialization of Untrusted Data, CWE-22
-      Path Traversal, CWE-611 XXE.
-    - **Crypto / Config**: CWE-798 Hard-coded Credentials, CWE-327
-      Broken / Risky Crypto, CWE-311 Missing Encryption, CWE-916 Weak
-      Password Hashing.
+    Common IDs: CWE-79 XSS, CWE-89 SQLi, CWE-78 OS command, CWE-94 code
+    injection, CWE-287 authentication, CWE-862/863 missing/incorrect
+    authorization, CWE-306 missing auth for critical function, CWE-639
+    user-controlled key, CWE-352 CSRF, CWE-918 SSRF, CWE-601 open
+    redirect, CWE-434 upload, CWE-502 deserialization, CWE-22 path
+    traversal, CWE-611 XXE, CWE-798 hard-coded credentials, CWE-327 broken
+    crypto, CWE-916 weak password hashing.
 
     Example (abbreviated — mirror this structure)::
 
@@ -1508,6 +1429,22 @@ async def create_vulnerability_report(
         cve: ``CVE-YYYY-NNNNN`` if certain, else omit.
         cwe: ``CWE-NNN`` (most specific child) if certain, else omit.
         code_locations: White-box findings — list of location objects.
+            Per location: ``file`` (REQUIRED; relative to the repo
+            root — no leading ``/``, ``./``, ``..`` or ``/workspace/``),
+            ``start_line`` / ``end_line`` (REQUIRED; 1-based, read from the
+            file, never guessed, covering the whole block), and optional
+            ``snippet`` (verbatim source) and ``label`` (its role). A
+            location without ``fix_before`` / ``fix_after`` is
+            informational context (the taint source, the sink).
+
+            ``fix_before`` / ``fix_after`` turn a location into a one-click
+            PR suggestion that replaces exactly ``start_line``-``end_line``
+            with ``fix_after``: ``fix_before`` must match those lines
+            character for character, and each non-contiguous part of a fix
+            (an import, a config change) is its own location. File the
+            finding without them; a patch is a separate task that follows
+            the fix_verification skill and attaches an approved diff with
+            ``update_vulnerability_report``.
         http_exchange_ids: Proxy request IDs that prove this finding.
             Copy these IDs from ``list_requests`` or ``view_request``.
             For a finding validated over HTTP, capture and inspect the
@@ -1521,101 +1458,11 @@ async def create_vulnerability_report(
             ``update_vulnerability_report`` once the proxy responds.
             Keep IDs out of ``evidence`` and all other report text.
 
-            **How ``fix_before`` / ``fix_after`` work**: they're used as
-            literal GitHub/GitLab PR suggestion blocks. When a reviewer
-            accepts the suggestion, the platform replaces the **exact
-            lines from ``start_line`` to ``end_line``** with
-            ``fix_after``. Therefore:
-
-            1. ``fix_before`` must be a **VERBATIM** copy of the source
-               at those lines — same whitespace, indentation, line
-               breaks. If it doesn't match character-for-character, the
-               suggestion will corrupt the code when accepted.
-            2. ``fix_after`` is the COMPLETE replacement for that
-               entire block (may be more or fewer lines).
-            3. ``start_line`` / ``end_line`` must precisely cover the
-               lines in ``fix_before`` — no more, no less.
-
-            **Multi-part fixes**: many fixes touch multiple
-            non-contiguous parts of a file (e.g. add an import at the
-            top AND change code lower down). Since each
-            ``fix_before`` / ``fix_after`` pair covers ONE contiguous
-            block, create **separate location entries** for each
-            non-contiguous part. Use ``label`` to describe each part's
-            role (``"Add escape helper import"``, ``"Sanitize input
-            before SQL"``). Order primary fix first, supporting
-            changes (imports, config) after.
-
-            **Informational vs actionable**:
-            - With ``fix_before`` / ``fix_after``: actionable fix
-              (renders as a PR suggestion block).
-            - Without them: informational context (e.g. showing the
-              source of tainted data, or a sink that doesn't need
-              direct editing).
-
-            **Per-location fields**:
-            - ``file`` (REQUIRED): path **relative** to repo root. No
-              leading slash, no ``..``, no ``/workspace/`` prefix.
-              Right: ``"src/db/queries.ts"``. Wrong:
-              ``"/workspace/repo/src/db/queries.ts"``, ``"./src/x.py"``,
-              ``"../../etc/passwd"``.
-            - ``start_line`` (REQUIRED): 1-based; positive integer.
-              Verify against the actual file — do NOT guess.
-            - ``end_line`` (REQUIRED): 1-based; ``>= start_line``.
-              Only equal to ``start_line`` when the block truly is one
-              line.
-            - ``snippet`` (optional): verbatim source at this range.
-            - ``label`` (optional): short role description; especially
-              important for multi-part fixes.
-            - ``fix_before`` (optional): verbatim copy of the
-              vulnerable code, lines ``start_line``-``end_line``.
-            - ``fix_after`` (optional): complete replacement for that
-              block; syntactically valid.
-
-            **Common mistakes to avoid**:
-            - Guessing line numbers instead of reading the file.
-            - Paraphrasing / reformatting code in ``fix_before``.
-            - Setting ``start_line == end_line`` when the vulnerable
-              code spans multiple lines.
-            - Bundling an import addition and a far-away code change
-              into one location — split them.
-            - Padding ``fix_before`` with surrounding context lines
-              that aren't part of the fix.
-            - Duplicating the same change across multiple locations.
         fix_verification: REQUIRED whenever any ``code_locations`` entry
-            carries a ``fix_after``. A reviewer can apply that
-            suggestion with one click, so an unverified fix ships
-            straight into the codebase. Before writing this field, work
-            the gates **in order** and never trade an earlier one for a
-            later one:
-
-            1. **Security closure** — re-trace the source → sink path
-               through the *patched* code and state why it is now
-               blocked. Re-run the PoC against the fix if you can.
-            2. **Bypass review** — re-read the diff *without* leaning on
-               the rationale that produced it. Name the sibling call
-               sites, equivalent sinks, and alternate malicious input
-               classes you checked, and try at least one.
-            3. **Preserved behavior** — name the legitimate inputs,
-               public APIs, and error semantics that must keep working,
-               and confirm the patch leaves them intact. A fix that
-               breaks the feature is not a fix.
-            4. **Repository checks** — run the narrowest relevant
-               syntax / type / lint / test check that covers the
-               changed lines.
-
-            Then write what you did: the commands you ran and their
-            results, and every gate you could only reason about rather
-            than execute, marked explicitly as a gap. Do not claim a
-            gate passed because it looks right. If a gate fails, revise
-            the patch or drop ``fix_after`` and leave the location
-            informational — never compensate for a failed security
-            closure with a smaller diff or extra prose.
-
-            Also use this field to record the narrowest-complete-change
-            judgement: prefer the smallest repository-native fix that
-            fully enforces the invariant, using existing helpers, with
-            no unrelated refactors folded in.
+            carries a ``fix_after``: what you ran and found for each gate
+            of the fix_verification skill (security closure, bypass
+            review, preserved behaviour, repository checks), with every
+            gate you could only reason about marked as a gap.
         fix_pr_body: Optional. When source is available and you have a
             concrete fix, a markdown PR-description body proposing the
             fix (summary + rationale). Prose/markdown only — the code

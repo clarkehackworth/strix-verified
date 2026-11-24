@@ -1,6 +1,6 @@
 {
-  "fingerprint": "2801627f042649be",
-  "chars": 858904,
-  "benchmark": "add denial_of_service core class + skill; GraphQL checklist: field suggestions, GraphiQL exposure, error verbosity, complexity->DoS (closes DVGA gap-fill run docker-lan-5013_248a: 6 findings run1 missed)",
+  "fingerprint": "ea60805fb0fe3170",
+  "chars": 823611,
+  "benchmark": "prompt slimming changes",
   "growth_reason": null
 }

@@ -15,10 +15,7 @@ Optimize for fast feedback on critical security issues. Skip exhaustive enumerat
 
 **Whitebox (source available)**
 - Focus on recent changes: git diffs, new commits, modified files—these are most likely to contain fresh bugs
-- Run a fast static triage on changed files first (`opengrep`, then targeted `sg` queries)
-- Run at least one lightweight AST pass (`sg` or Tree-sitter) so structural mapping is not skipped
-- Keep AST commands tightly scoped to changed or high-risk paths; avoid broad repository-wide pattern dumps
-- Run quick secret and dependency checks (`gitleaks`, `trufflehog`, `trivy fs`) scoped to changed areas when possible
+- Start from the static candidates the runner already produced (`list_static_candidates`), prioritizing those in changed files, plus one lightweight `sg` pass scoped to changed or high-risk paths
 - Identify security-sensitive patterns in changed code: auth checks, input handling, database queries, file operations
 - Trace user input through modified code paths
 - Check if security controls were modified or bypassed

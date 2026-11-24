@@ -188,7 +188,7 @@ async def send_message_to_agent(
     - Telling a child to wrap up or change course.
 
     **Don't** use for routine "hello/status" pings, for context the
-    target already has (children inherit parent history), or when
+    target already has (you put it in its task), or when
     parent/child completion via ``agent_finish`` already covers the
     flow. In interactive runs a message wakes the target regardless of
     status, so a follow-up can restart a completed/stopped/failed agent.
@@ -509,7 +509,7 @@ async def create_agent(  # noqa: PLR0911
     ctx: RunContextWrapper,
     name: str,
     task: str,
-    inherit_context: bool = True,
+    inherit_context: bool = False,
     skills: list[str] | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
@@ -532,14 +532,12 @@ async def create_agent(  # noqa: PLR0911
     - One skill = most focused (e.g., XSS-only). Five skills = upper
       bound.
     - Match the ``name`` to the focus (``XSS Specialist``,
-      ``SQLi Validator``, ``Auth Specialist``).
+      ``SQLi Specialist``, ``Auth Specialist``).
 
-    **When to spawn vs do it yourself:**
-
-    - Spawn when the subtask is large, parallelizable, or needs
-      different specialization than what you're already doing.
-    - Don't spawn for trivial one-shot probes — just run the tool
-      yourself.
+    **When to spawn:** the subtask is large, parallelizable, or needs
+    different specialization than what you're already doing. A
+    specialist shouldn't spawn for a one-shot probe it can run itself;
+    the root agent delegates all work that touches the target.
 
     Args:
         name: Human-readable child name (used in graph views and
@@ -550,9 +548,11 @@ async def create_agent(  # noqa: PLR0911
             state it should build on rather than rediscover — what
             recon already mapped, which surfaces are already covered.
             A child that is not told what is already known repeats it.
-        inherit_context: Default ``True``. The child receives the
-            parent's input history as background; only set ``False``
-            when starting a clean-slate task.
+        inherit_context: Default ``False``: the child starts from
+            ``task`` alone, so write it to stand on its own. Set ``True``
+            only when the child must continue your own line of work and
+            needs your conversation so far; it copies your whole history
+            into the child's context.
         skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
             Max 5; prefer 1-3.
     """
