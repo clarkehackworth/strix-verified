@@ -60,6 +60,8 @@ _OVERFLOW_MARKERS = (
     "too many tokens",
     "token limit exceeded",
     "request entity too large",
+    "contextwindowexceeded",  # LiteLLM proxy relays this as a raw openai.BadRequestError
+    "exceeds the available context size",  # llama.cpp
 )
 
 
@@ -85,7 +87,8 @@ def is_context_overflow(exc: BaseException) -> bool:
     context_window_exceeded, bad_request = _overflow_error_types()
     if isinstance(exc, context_window_exceeded):
         return True
-    if isinstance(exc, bad_request):
+    # openai.BadRequestError (proxy-relayed) isn't litellm's type; match by status.
+    if isinstance(exc, bad_request) or getattr(exc, "status_code", None) == 400:
         msg = str(exc).lower()
         if any(x in msg for x in _OVERFLOW_EXCLUSIONS):
             return False
