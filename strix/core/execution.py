@@ -632,7 +632,10 @@ async def respawn_subagents(
                     f"[Resume] STRIX_MAX_ACTIVE_AGENTS={cap}: these workers are PARKED and not "
                     "running; they do nothing until you message them with "
                     "send_message_to_agent: " + ", ".join(cap_parked) + ". Wake at most "
-                    f"{cap} at a time, and do not wait_for_agents on a parked worker."
+                    f"{cap} at a time, and do not wait_for_agents on a parked worker. "
+                    "After waking one, call wait_for_agents and do nothing else until it reports "
+                    "or you are told it went silent; do not poll view_agent_graph or "
+                    "list_coverage meanwhile."
                 ),
             },
             interrupt=False,

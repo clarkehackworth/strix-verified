@@ -263,16 +263,19 @@ async def send_message_to_agent(
             ensure_ascii=False,
             default=str,
         )
-    return json.dumps(
-        {
-            "success": True,
-            "message_id": msg_id,
-            "target_agent_id": target_agent_id,
-            "delivery_status": "delivered",
-        },
-        ensure_ascii=False,
-        default=str,
-    )
+    result: dict[str, Any] = {
+        "success": True,
+        "message_id": msg_id,
+        "target_agent_id": target_agent_id,
+        "delivery_status": "delivered",
+    }
+    cap = load_settings().verification.max_active_agents
+    if cap and await coordinator.active_worker_count() >= cap:
+        result["note"] = (
+            f"{cap} worker(s) now running (STRIX_MAX_ACTIVE_AGENTS). Call wait_for_agents "
+            "now; you will be messaged when it finishes or goes silent. Do not poll."
+        )
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 def _session_items_payload(items: list[Any]) -> list[dict[str, Any]]:
