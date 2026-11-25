@@ -265,13 +265,17 @@ def test_summary_output_tokens_capped_at_model_limit(monkeypatch: pytest.MonkeyP
     context = ContextSettings()
     monkeypatch.setattr(compaction, "load_settings", lambda: SimpleNamespace(context=context))
 
-    monkeypatch.setattr(compaction, "output_limit", lambda _m: 1_000)
+    monkeypatch.setattr(compaction, "_model_info", lambda _m: {"max_output_tokens": 1_000})
     context.summary_max_tokens = 4_096
     # Configured allowance above the model cap is clamped down to the cap.
     assert compaction._summary_output_tokens("m") == 1_000
     # Below the cap, the configured value is used unchanged.
     context.summary_max_tokens = 500
     assert compaction._summary_output_tokens("m") == 500
+    # An unmapped model (no known limit) gets the configured value, not a default cap.
+    monkeypatch.setattr(compaction, "_model_info", lambda _m: {"max_output_tokens": 0})
+    context.summary_max_tokens = 16_384
+    assert compaction._summary_output_tokens("m") == 16_384
 
 
 @pytest.mark.asyncio

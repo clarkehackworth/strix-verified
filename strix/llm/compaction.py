@@ -21,7 +21,7 @@ from strix.config import load_settings
 from strix.config.models import StrixProvider
 from strix.core.inputs import make_model_settings
 from strix.core.sessions import replace_session_items, session_write_lock
-from strix.llm.context_budget import context_window, count_tokens, output_limit
+from strix.llm.context_budget import _model_info, context_window, count_tokens, output_limit
 
 
 if TYPE_CHECKING:
@@ -250,8 +250,13 @@ def _fit_to_tokens(model: str, text: str, max_tokens: int) -> str:
 
 
 def _summary_output_tokens(model: str) -> int:
-    """Summary output allowance, capped at the model's own output limit."""
-    return min(load_settings().context.summary_max_tokens, output_limit(model))
+    """Summary output allowance, capped at the model's own output limit.
+
+    An unmapped model (a LiteLLM alias) has no known limit; output_limit's 8192
+    default would starve a reasoning model, so trust the configured value there.
+    """
+    configured = load_settings().context.summary_max_tokens
+    return min(configured, _model_info(model)["max_output_tokens"] or configured)
 
 
 def _summary_input_budget(model: str, previous: str | None) -> int:
