@@ -220,6 +220,10 @@ class ContextSettings(BaseSettings):
     fallback_context_tokens: int = Field(
         default=200_000, gt=0, alias="STRIX_CONTEXT_FALLBACK_TOKENS"
     )
+    # Drop earlier reasoning items from the history sent each turn. Roughly half of
+    # a long agent session is replayed thinking; local reasoning models (Qwen) ignore
+    # it anyway, but OpenAI reasoning models require it paired with its tool call.
+    drop_reasoning_history: bool = Field(default=False, alias="STRIX_DROP_REASONING_HISTORY")
     summary_max_tokens: int = Field(default=4_096, gt=0, alias="STRIX_CONTEXT_SUMMARY_TOKENS")
     tool_output_max_tokens: int = Field(default=8_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_TOKENS")
     tool_output_max_lines: int = Field(default=2_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_LINES")

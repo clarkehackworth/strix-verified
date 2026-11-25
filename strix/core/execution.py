@@ -149,16 +149,20 @@ _TEXT_ONLY_IMAGE_TEXT = "[error: this model cannot view images; use `snapshot -i
 
 
 def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConfig:
-    if context.get("supports_images", True):
+    scrub_images = not context.get("supports_images", True)
+    drop_reasoning = load_settings().context.drop_reasoning_history
+    if not (scrub_images or drop_reasoning):
         return run_config
     # Chain any filter already set; it sees the scrubbed input.
     inner = run_config.call_model_input_filter
 
     async def _scrub(data: CallModelData[Any]) -> ModelInputData:
-        model_data = replace(
-            data.model_data,
-            input=scrub_images_from_items(data.model_data.input, text=_TEXT_ONLY_IMAGE_TEXT),
-        )
+        items = data.model_data.input
+        if scrub_images:
+            items = scrub_images_from_items(items, text=_TEXT_ONLY_IMAGE_TEXT)
+        if drop_reasoning:
+            items = [i for i in items if not (isinstance(i, dict) and i.get("type") == "reasoning")]
+        model_data = replace(data.model_data, input=items)
         if inner is None:
             return model_data
         result = inner(replace(data, model_data=model_data))
