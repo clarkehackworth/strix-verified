@@ -312,7 +312,7 @@ async def run_agent_loop(
         request_log.reset_call_context(token)
 
 
-async def _run_agent_loop(
+async def _run_agent_loop(  # noqa: PLR0912
     *,
     agent: Any,
     initial_input: Any,
@@ -338,6 +338,11 @@ async def _run_agent_loop(
     first_cycle_input = await _seed_and_prepare_first_input(
         session, initial_input, start_parked=start_parked
     )
+
+    if not (start_parked and interactive):
+        # Messages queued before the first turn (e.g. the resume notices) would
+        # otherwise sit in the mailbox until the agent next calls a wait tool.
+        await coordinator.consume_pending(agent_id)
 
     budget_stopped = coordinator.budget_stopped
     reserve_stopped = coordinator.reserve_stopped
