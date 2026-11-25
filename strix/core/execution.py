@@ -23,7 +23,7 @@ from openai import (
     APITimeoutError,
 )
 
-from strix.config import codex
+from strix.config import codex, load_settings
 from strix.core.agents import TERMINAL_STATUSES
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
@@ -544,10 +544,19 @@ async def respawn_subagents(
     for aid in stale_validators:
         await coordinator.set_status(aid, "stopped")
 
+    # Honour STRIX_MAX_ACTIVE_AGENTS on resume: workers past the cap start parked
+    # (interactive only; a headless agent can't be parked) until messaged.
+    cap = load_settings().verification.max_active_agents
+    started = 0
     for child_id, name, parent_id, md in candidates:
         try:
             restored_status = str(md.get("_restored_status") or "running")
             start_parked = interactive and restored_status != "running"
+            if md.get("role", "worker") == "worker":
+                if cap and interactive and started >= cap:
+                    start_parked = True
+                else:
+                    started += 1
 
             if start_parked:
                 logger.warning(
