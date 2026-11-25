@@ -588,12 +588,14 @@ class AgentCoordinator:
         return self.metadata.get(agent_id, {}).get("role") == "validator"
 
     async def active_worker_count(self) -> int:
-        """Running sub-agents that count toward the agent cap (validators do not)."""
+        """Running sub-agents that count toward the agent cap (validators do not).
+
+        Waiting/parked agents hold no model slot, so they don't count."""
         async with self._lock:
             return sum(
                 1
                 for aid, status in self.statuses.items()
-                if status in ACTIVE_STATUSES
+                if status == "running"
                 and self.parent_of.get(aid) is not None
                 and self.metadata.get(aid, {}).get("role", "worker") == "worker"
             )
