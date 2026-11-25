@@ -548,6 +548,7 @@ async def respawn_subagents(
     # (interactive only; a headless agent can't be parked) until messaged.
     cap = load_settings().verification.max_active_agents
     started = 0
+    cap_parked: list[str] = []
     for child_id, name, parent_id, md in candidates:
         try:
             restored_status = str(md.get("_restored_status") or "running")
@@ -557,6 +558,7 @@ async def respawn_subagents(
                     start_parked = True
                     # Show it as waiting, not as the status it died with.
                     await coordinator.set_status(child_id, "waiting")
+                    cap_parked.append(f"{name} ({child_id})")
                 else:
                     started += 1
 
@@ -608,6 +610,24 @@ async def respawn_subagents(
             logger.exception("respawn %s failed; marking crashed", child_id)
             with contextlib.suppress(Exception):
                 await coordinator.set_status(child_id, "crashed")
+
+    if cap_parked:
+        # Otherwise the root waits on workers that nothing will ever start.
+        await coordinator.send(
+            root_id,
+            {
+                "from": "system",
+                "type": "parked_workers",
+                "priority": "high",
+                "content": (
+                    f"[Resume] STRIX_MAX_ACTIVE_AGENTS={cap}: these workers are PARKED and not "
+                    "running; they do nothing until you message them with "
+                    "send_message_to_agent: " + ", ".join(cap_parked) + ". Wake at most "
+                    f"{cap} at a time, and do not wait_for_agents on a parked worker."
+                ),
+            },
+            interrupt=False,
+        )
 
 
 _INTERACTIVE_TOOL_RECOVERY_LIMIT = 3
