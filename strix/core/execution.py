@@ -555,6 +555,8 @@ async def respawn_subagents(
             if md.get("role", "worker") == "worker":
                 if cap and interactive and started >= cap:
                     start_parked = True
+                    # Show it as waiting, not as the status it died with.
+                    await coordinator.set_status(child_id, "waiting")
                 else:
                     started += 1
 
