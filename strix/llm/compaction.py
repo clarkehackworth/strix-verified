@@ -315,7 +315,8 @@ async def _summarize(model: str, prompt: str, max_tokens: int) -> str | None:
         request_timeout=llm.timeout,
         prompt_cache=False,
         extra_headers=llm.extra_headers,
-        extra_body=llm.extra_body,
+        extra_body={**(llm.extra_body or {}), **(load_settings().context.summary_extra_body or {})}
+        or None,
         has_tools=False,
     ).resolve(ModelSettings(max_tokens=max_tokens))
     try:

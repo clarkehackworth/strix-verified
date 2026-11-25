@@ -235,7 +235,8 @@ async def test_summarize_routes_through_provider_with_settings(
                 timeout=1,
                 extra_headers={"X-Feature-Key": "svc"},
                 extra_body={"service_tier": "flex"},
-            )
+            ),
+            context=SimpleNamespace(summary_extra_body={"chat_template_kwargs": {"x": 1}}),
         ),
     )
     captured: dict[str, Any] = {}
@@ -245,7 +246,7 @@ async def test_summarize_routes_through_provider_with_settings(
     assert captured["model"] == "litellm/openai/some-model"
     settings = captured["model_settings"]
     assert settings.extra_headers == {"X-Feature-Key": "svc"}
-    assert settings.extra_body == {"service_tier": "flex"}
+    assert settings.extra_body == {"service_tier": "flex", "chat_template_kwargs": {"x": 1}}
     assert settings.max_tokens == 64
 
 
