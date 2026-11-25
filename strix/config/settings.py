@@ -183,6 +183,9 @@ class VerificationSettings(BaseSettings):
     # Hard cap on concurrently running worker sub-agents (validators excluded:
     # they are bounded by the number of reports). 0 disables the cap.
     max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")
+    # Tell a parent once when a running worker has made no LLM/tool progress for this
+    # long, so it can sit in wait_for_agents instead of polling. 0 disables.
+    worker_silent_seconds: int = Field(default=600, ge=0, alias="STRIX_WORKER_SILENT_SECONDS")
     # Refuse proxy replays and reports aimed at hosts outside the authorized
     # targets. Applies to headless runs only: interactively the user can widen
     # scope in conversation, which no allowlist computed at start can follow.
@@ -224,6 +227,12 @@ class ContextSettings(BaseSettings):
     # a long agent session is replayed thinking; local reasoning models (Qwen) ignore
     # it anyway, but OpenAI reasoning models require it paired with its tool call.
     drop_reasoning_history: bool = Field(default=False, alias="STRIX_DROP_REASONING_HISTORY")
+    # Extra request body for the compaction summary call only, e.g.
+    # {"chat_template_kwargs": {"enable_thinking": false}} so a local reasoning
+    # model spends its tokens on the summary, not on thinking.
+    summary_extra_body: dict[str, Any] | None = Field(
+        default=None, alias="STRIX_CONTEXT_SUMMARY_EXTRA_BODY"
+    )
     summary_max_tokens: int = Field(default=4_096, gt=0, alias="STRIX_CONTEXT_SUMMARY_TOKENS")
     tool_output_max_tokens: int = Field(default=8_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_TOKENS")
     tool_output_max_lines: int = Field(default=2_000, gt=0, alias="STRIX_TOOL_OUTPUT_MAX_LINES")

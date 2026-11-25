@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -68,6 +69,8 @@ class AgentCoordinator:
         self.wait_kinds: dict[str, WaitKind] = {}
         self.runtimes: dict[str, AgentRuntime] = {}
         self._parent_notified: set[str] = set()
+        self.last_activity: dict[str, float] = {}
+        self._silent_notified: set[str] = set()
         self._lock = asyncio.Lock()
         self._snapshot_path: Path | None = None
         self.is_shutting_down = False
@@ -317,7 +320,43 @@ class AgentCoordinator:
         await self._maybe_snapshot()
         return True
 
+    def touch(self, agent_id: str) -> None:
+        """Record LLM/tool progress; re-arms the silent-worker notice."""
+        self.last_activity[agent_id] = time.monotonic()
+        self._silent_notified.discard(agent_id)
+
+    async def notify_silent_workers(self, threshold: float) -> list[str]:
+        """Message each parent once about running workers silent for ``threshold`` seconds."""
+        now = time.monotonic()
+        async with self._lock:
+            due = [
+                (aid, self.parent_of[aid], self.names.get(aid, aid), now - t)
+                for aid, t in self.last_activity.items()
+                if self.statuses.get(aid) == "running"
+                and self.parent_of.get(aid)
+                and aid not in self._silent_notified
+                and now - t >= threshold
+            ]
+            self._silent_notified.update(aid for aid, *_ in due)
+        for aid, parent, name, silent in due:
+            await self.send(
+                parent,
+                {
+                    "from": "system",
+                    "type": "worker_silent",
+                    "priority": "high",
+                    "content": (
+                        f"[Worker silent] {name} ({aid}) is running but has made no LLM or "
+                        f"tool progress for {int(silent // 60)} min. It may be queued behind "
+                        "the model or stuck; check it once, then wait_for_agents."
+                    ),
+                },
+                interrupt=False,
+            )
+        return [aid for aid, *_ in due]
+
     def _set_running_locked(self, agent_id: str) -> None:
+        self.touch(agent_id)
         self.statuses[agent_id] = "running"
         self.errors.pop(agent_id, None)
         self.wait_kinds.pop(agent_id, None)

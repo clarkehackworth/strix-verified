@@ -223,6 +223,14 @@ def _compose_root_instructions_override(
     )
 
 
+async def _watch_silent_workers(coordinator: Any, threshold: int) -> None:
+    """Poll once a minute; the coordinator tells each parent once per silence."""
+    while True:
+        await asyncio.sleep(min(60, threshold))
+        with contextlib.suppress(Exception):
+            await coordinator.notify_silent_workers(threshold)
+
+
 async def run_strix_scan(
     *,
     scan_config: dict[str, Any],
@@ -435,6 +443,7 @@ async def run_strix_scan(
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
+    watchdog: asyncio.Task[None] | None = None
 
     try:
         targets = scan_config.get("targets") or []
@@ -778,6 +787,9 @@ async def run_strix_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
+        silent_s = settings.verification.worker_silent_seconds
+        if interactive and silent_s:
+            watchdog = asyncio.create_task(_watch_silent_workers(coordinator, silent_s))
         result = await run_agent_loop(
             agent=root_agent,
             initial_input=initial_input,
@@ -841,6 +853,8 @@ async def run_strix_scan(
                 await coordinator.set_status(root_id, "failed")
         raise
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
         configure_spill_writer(None)
         configure_audit_log(None)
         # Settle descendants before closing sessions: on a clean finish a child

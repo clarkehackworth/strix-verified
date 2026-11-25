@@ -404,6 +404,14 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         if self._record_tool_timings and isinstance(call_id, str):
             self._tool_starts[call_id] = (datetime.now(UTC), time.monotonic())
 
+    @staticmethod
+    def _touch(context: RunContextWrapper[dict[str, Any]]) -> None:
+        ctx = context.context if isinstance(context.context, dict) else {}
+        coordinator = coordinator_from_context(ctx)
+        agent_id = ctx.get("agent_id")
+        if coordinator is not None and isinstance(agent_id, str):
+            coordinator.touch(agent_id)
+
     async def on_tool_end(
         self,
         context: RunContextWrapper[dict[str, Any]],
@@ -411,6 +419,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         tool: Tool,
         result: object,  # noqa: ARG002
     ) -> None:
+        self._touch(context)
         call_id = getattr(context, "tool_call_id", None)
         start = self._tool_starts.pop(call_id, None) if isinstance(call_id, str) else None
         if start is None:
@@ -431,6 +440,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent: Agent[dict[str, Any]],
         response: ModelResponse,
     ) -> None:
+        self._touch(context)
         report_state = get_global_report_state()
         if report_state is None:
             return
