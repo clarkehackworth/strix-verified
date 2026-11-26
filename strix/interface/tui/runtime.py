@@ -283,15 +283,21 @@ class GoTuiRuntime:
 
     async def _sync_agent_state(self) -> bool:
         parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
+        blocked = self.coordinator.llm_blocked_snapshot()
         changed = False
         for agent_id, status in statuses.items():
             error = errors.get(agent_id)
+            # A throttled agent keeps 'running' internally but is really queued on
+            # the LLM slot, so show it as waiting rather than implying it is working.
+            display_status = (
+                "waiting" if status == "running" and agent_id in blocked else str(status)
+            )
             changed = (
                 self.live_view.upsert_agent(
                     agent_id,
                     name=names.get(agent_id, agent_id),
                     parent_id=parent_of.get(agent_id),
-                    status=str(status),
+                    status=display_status,
                     error_message=error,
                 )
                 or changed

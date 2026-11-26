@@ -55,6 +55,32 @@ class AgentRuntime:
     user_wake_required: bool = False
 
 
+class _LlmSlot:
+    """Hold a global LLM slot, flagging the agent as blocked while it waits for one.
+
+    The flag is display-only: a throttled agent keeps its ``running`` status for the
+    cap and stall logic, but the TUI shows it as waiting while it is queued behind
+    whoever holds the slot."""
+
+    __slots__ = ("_agent_id", "_coord", "_sem")
+
+    def __init__(self, coord: AgentCoordinator, agent_id: str, sem: asyncio.Semaphore) -> None:
+        self._coord = coord
+        self._agent_id = agent_id
+        self._sem = sem
+
+    async def __aenter__(self) -> None:
+        if self._sem.locked():
+            self._coord._llm_blocked.add(self._agent_id)
+        try:
+            await self._sem.acquire()
+        finally:
+            self._coord._llm_blocked.discard(self._agent_id)
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._sem.release()
+
+
 class AgentCoordinator:
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
@@ -85,6 +111,7 @@ class AgentCoordinator:
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
         self._llm_semaphore: asyncio.Semaphore | None = None
+        self._llm_blocked: set[str] = set()
 
     def set_llm_concurrency(self, limit: int) -> None:
         """Install the global LLM-turn throttle (0 = unlimited). Call on the run loop."""
@@ -99,7 +126,11 @@ class AgentCoordinator:
         sem = self._llm_semaphore
         if sem is None or self.parent_of.get(agent_id) is None:
             return contextlib.nullcontext()
-        return sem
+        return _LlmSlot(self, agent_id, sem)
+
+    def llm_blocked_snapshot(self) -> set[str]:
+        """Agents currently queued on the LLM slot — display-only (see ``_LlmSlot``)."""
+        return set(self._llm_blocked)
 
     def set_snapshot_path(self, path: Path) -> None:
         self._snapshot_path = path
@@ -377,6 +408,7 @@ class AgentCoordinator:
         self.statuses[agent_id] = "running"
         self.errors.pop(agent_id, None)
         self.wait_kinds.pop(agent_id, None)
+        self._llm_blocked.discard(agent_id)
         self.runtimes.setdefault(agent_id, AgentRuntime()).user_wake_required = False
         self._parent_notified.discard(agent_id)
 

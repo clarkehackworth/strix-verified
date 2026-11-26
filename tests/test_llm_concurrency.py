@@ -27,9 +27,12 @@ async def test_llm_slot_caps_non_root_and_exempts_root() -> None:
         task = asyncio.create_task(v1_turn())
         await asyncio.sleep(0.02)
         assert not got_v1.is_set()  # validator queues behind the worker
+        # While queued it is flagged blocked (TUI renders this as waiting).
+        assert coordinator.llm_blocked_snapshot() == {"v1"}
 
     await asyncio.wait_for(task, timeout=1)
     assert got_v1.is_set()
+    assert coordinator.llm_blocked_snapshot() == set()  # cleared once it ran
 
 
 async def test_disabled_throttle_never_blocks() -> None:
