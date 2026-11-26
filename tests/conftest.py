@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from strix.config import loader
 from strix.config.settings import TierSettings, VerificationSettings
 
 
@@ -36,6 +37,21 @@ def _isolate_mcp_config(
     monkeypatch.setenv("STRIX_MCP_CONFIG", str(missing))
     monkeypatch.delenv("STRIX_MCP_ONLY", raising=False)
     monkeypatch.delenv("STRIX_MCP_EXCLUDE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cli_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Keep the developer's ``~/.strix/cli-config.json`` out of ``load_settings``.
+
+    Settings saved there (e.g. ``STRIX_DROP_REASONING_HISTORY``) otherwise switch
+    on code paths a test never asked for. Tests of the loader set their own path.
+    """
+    missing = tmp_path_factory.mktemp("cli-config-isolation") / "cli-config.json"
+    monkeypatch.setattr(loader, "_DEFAULT_PATH", missing)
+    monkeypatch.setattr(loader, "_override", None)
+    monkeypatch.setattr(loader, "_cached", None)
 
 
 @pytest.fixture(autouse=True)
