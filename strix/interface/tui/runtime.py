@@ -310,6 +310,13 @@ class GoTuiRuntime:
             else:
                 self._error_noted_agents.discard(agent_id)
 
+        requests = (
+            self.report_state.run_record.get("llm_requests")
+            if self.report_state is not None
+            else None
+        )
+        changed = self.live_view.apply_context_usage(requests) or changed
+
         # The user's opening message waits for the root agent to exist, which is
         # the first thing this sync learns about.
         changed = self.live_view.flush_user_instruction() or changed

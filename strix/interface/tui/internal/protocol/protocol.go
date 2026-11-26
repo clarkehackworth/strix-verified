@@ -30,6 +30,9 @@ type Agent struct {
 	ParentID     *string `json:"parent_id"`
 	Status       string  `json:"status"`
 	ErrorMessage string  `json:"error_message"`
+	// Latest prompt size and the model's input window; 0 until the first call.
+	ContextTokens int64 `json:"context_tokens"`
+	ContextWindow int64 `json:"context_window"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects

@@ -18,6 +18,30 @@ const STATUS_DOT: Record<string, string> = {
 /** Consider the user "at the bottom" within this many px. */
 const NEAR_BOTTOM_PX = 80;
 
+const formatTokens = (n: number) =>
+  n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : `${n}`;
+
+/** How full the agent's context window is, from its latest model call. */
+function ContextMeter({ agent }: { agent: TranscriptAgent }) {
+  const used = agent.context_tokens ?? 0;
+  const window = agent.context_window ?? 0;
+  if (used <= 0 || window <= 0) return null;
+  const pct = Math.min(100, Math.round((used / window) * 100));
+  const bar = pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-[#888]";
+  return (
+    <div className="flex items-center gap-3 border-b border-[#222] px-5 py-2 text-[11px] tabular-nums text-[#888]">
+      <span>Context</span>
+      <meter className="sr-only" min={0} max={window} value={used} aria-label="Context window used" />
+      <div className="h-1.5 w-40 overflow-hidden rounded-full bg-[#222]" aria-hidden="true">
+        <div className={`h-full ${bar}`} style={{ width: `${pct}%` }} />
+      </div>
+      <span>
+        {pct}% · {formatTokens(used)} / {formatTokens(window)}
+      </span>
+    </div>
+  );
+}
+
 /**
  * Agents tab: a file-explorer style tree of the agent hierarchy on the left,
  * and the selected agent's details + transcript in a pane on the right.
@@ -65,8 +89,10 @@ export default function AgentExplorer({
     if (el && nearBottom.current) el.scrollTo({ top: el.scrollHeight });
   }, [events]);
   useEffect(() => {
-    nearBottom.current = false;
-    scrollRef.current?.scrollTo({ top: 0 });
+    // Open on the latest activity and keep following it.
+    nearBottom.current = true;
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight });
   }, [selectedId]);
 
   const renderNode = (node: AgentNode, depth: number): React.ReactNode => {
@@ -132,6 +158,7 @@ export default function AgentExplorer({
       <div className="flex min-h-0 flex-col">
         {selected ? (
           <>
+            <ContextMeter agent={selected} />
             <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto p-5">
               {selectedNode?.task && (
                 <p className="mb-4 whitespace-pre-wrap rounded-lg border border-[#1a1a1a] bg-black/40 p-3 text-xs text-[#999]">

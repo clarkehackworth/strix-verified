@@ -246,6 +246,8 @@ class TuiController:
                         "parent_id",
                         "status",
                         "error_message",
+                        "context_tokens",
+                        "context_window",
                         "created_at",
                         "updated_at",
                     )

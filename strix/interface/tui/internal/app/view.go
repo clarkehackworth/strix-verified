@@ -915,10 +915,36 @@ func (m Model) statusView(width int) string {
 			left = statusMessage(msg, red, " · Send message to resume", width)
 		}
 	}
+	if len(m.snapshot.Agents) > 0 && !m.snapshot.SetupMode {
+		if meter := contextMeter(m.snapshot.Agents[m.selectedAgent]); meter != "" {
+			right = strings.TrimSpace(meter + "  " + right)
+		}
+	}
 	if m.errorText != "" {
 		left = statusMessage(m.errorText, red, "", width-lipgloss.Width(right))
 	}
 	return composeStatusRow(left, right, width)
+}
+
+// contextMeter shows how full the agent's context window is, e.g.
+// "ctx ■■■□□□□□□□ 31% 62.0K/200.0K"; empty before the agent's first model call.
+func contextMeter(agent protocol.Agent) string {
+	if agent.ContextTokens <= 0 || agent.ContextWindow <= 0 {
+		return ""
+	}
+	pct := min(100, int(agent.ContextTokens*100/agent.ContextWindow))
+	color := dim
+	switch {
+	case pct >= 90:
+		color = red
+	case pct >= 70:
+		color = amber
+	}
+	filled := pct / 10
+	bar := strings.Repeat("■", filled) + strings.Repeat("□", 10-filled)
+	return lipgloss.NewStyle().Foreground(dim).Render("ctx ") +
+		lipgloss.NewStyle().Foreground(color).Render(fmt.Sprintf("%s %d%%", bar, pct)) +
+		lipgloss.NewStyle().Foreground(dim).Render(" "+formatCount(agent.ContextTokens)+"/"+formatCount(agent.ContextWindow))
 }
 
 // composeStatusRow lays the status text and the corner hint on one row exactly

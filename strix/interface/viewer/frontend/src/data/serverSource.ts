@@ -22,6 +22,9 @@ export interface TranscriptAgent {
   status: string;
   created_at: string;
   updated_at: string;
+  /** Latest prompt size and the model's input window; absent before the first call. */
+  context_tokens?: number;
+  context_window?: number;
 }
 
 /** Chat/tool event data as emitted by GET /api/transcript. */
