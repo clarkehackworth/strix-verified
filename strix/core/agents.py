@@ -583,6 +583,39 @@ class AgentCoordinator:
             stream.cancel(mode="after_turn")
         await self._maybe_snapshot()
 
+    async def recent_assistant_text(self, agent_id: str, *, max_chars: int = 4000) -> str:
+        """The agent's latest assistant prose, newest last, capped at ``max_chars``.
+
+        Salvage for an agent that is about to be stopped or has parked: a worker
+        that stalls often already wrote its evidence as plain text, and that text
+        lives only in its session."""
+        async with self._lock:
+            runtime = self.runtimes.get(agent_id)
+            session = runtime.session if runtime else None
+        if session is None:
+            return ""
+        try:
+            items = await session.get_items(limit=40)
+        except Exception:  # noqa: BLE001 - salvage is best effort
+            logger.debug("could not read session of %s for salvage", agent_id, exc_info=True)
+            return ""
+        texts: list[str] = []
+        for item in items:
+            data = cast("dict[str, Any]", item) if isinstance(item, dict) else {}
+            if data.get("role") != "assistant":
+                continue
+            content = data.get("content")
+            if isinstance(content, str):
+                text = content
+            else:
+                text = "".join(
+                    part.get("text", "") for part in content or () if isinstance(part, dict)
+                )
+            if text.strip():
+                texts.append(text.strip())
+        # ponytail: keeps the newest prose only; tool outputs are not salvaged.
+        return "\n\n".join(texts)[-max_chars:]
+
     async def cancel_descendants(self, agent_id: str) -> None:
         tasks = []
         async with self._lock:

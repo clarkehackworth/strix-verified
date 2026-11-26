@@ -15,7 +15,7 @@ from agents import RunContextWrapper, function_tool
 from strix.config import load_settings
 from strix.core import phases
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
-from strix.core.execution import notify_parent_on_terminal
+from strix.core.execution import notify_parent_on_terminal, salvage_suffix
 from strix.core.hooks import LLM_TURN_KEY
 from strix.report.state import get_global_report_state
 from strix.skills import validate_requested_skills
@@ -862,6 +862,11 @@ async def stop_agent(
             default=str,
         )
 
+    # An active agent has not finished, so anything it proved may exist only as prose.
+    salvaged = await salvage_suffix(
+        coordinator, target_agent_id, track=inner.get("coverage_tools", True)
+    )
+
     if cascade:
         stopped = await coordinator.cancel_descendants_graceful(target_agent_id)
     else:
@@ -886,7 +891,7 @@ async def stop_agent(
             "target_agent_id": target_agent_id,
             "cascade": cascade,
             "reason": reason,
-            "note": "Cancellation is graceful — current turn completes first.",
+            "note": "Cancellation is graceful — current turn completes first." + salvaged,
         },
         ensure_ascii=False,
         default=str,

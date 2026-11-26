@@ -211,6 +211,71 @@ def _validate(
     return normalized, errors
 
 
+SALVAGE_RISK_AREA = "unfiled evidence from a stopped agent"
+_SALVAGE_EVIDENCE_CHARS = 2000
+_WORD = re.compile(r"[a-z0-9]{3,}")
+# Words too generic to tie a closure to a stopped agent's task.
+_GENERIC_WORDS = frozenset(
+    {"the", "and", "for", "with", "check", "test", "testing", "bypass", "review", "agent",
+     "api", "endpoint", "endpoints", "issue", "issues", "vuln", "vulnerability", "security"}
+)  # fmt: skip
+
+
+def record_salvage(agent_id: str, agent_name: str, text: str) -> str | None:
+    """Open a ``needs_follow_up`` row holding a stopped or stalled agent's last prose.
+
+    It stays open until someone resolves it with ``update_coverage``, and while it
+    is open, related surfaces cannot be cleared (see ``_salvage_block_locked``)."""
+    result = _record_impl(
+        surface=f"{agent_name} (agent {agent_id})",
+        risk_area=SALVAGE_RISK_AREA,
+        outcome="needs_follow_up",
+        evidence=text[-_SALVAGE_EVIDENCE_CHARS:],
+        agent_id=agent_id,
+        agent_name=agent_name,
+    )
+    entry_id = result.get("entry_id") or result.get("existing_entry_id")
+    if result.get("success") and entry_id:
+        with _coverage_lock:
+            _coverage_storage[entry_id]["salvage_of"] = agent_name
+            _persist_locked()
+    return entry_id
+
+
+def _salvage_block_locked(
+    normalized: str, text: str, *, own_id: str | None = None
+) -> dict[str, Any] | None:
+    """Refuse to clear a surface while a related stopped agent's evidence is unresolved.
+
+    Related means the stopped agent's name shares a non-generic word with the
+    surface, risk area or the caller's name."""
+    # ponytail: word overlap on names; misses a replacement named with no shared
+    # word. Link replacements to predecessors in the agent graph if that bites.
+    if normalized not in _CLEARING_OUTCOMES:
+        return None
+    words = set(_WORD.findall(text.lower())) - _GENERIC_WORDS
+    for entry_id, entry in _coverage_storage.items():
+        name = entry.get("salvage_of")
+        if not name or entry_id == own_id or entry.get("outcome") != "needs_follow_up":
+            continue
+        if not words & set(_WORD.findall(str(name).lower())):
+            continue
+        preview = str(entry.get("evidence", ""))[-_EVIDENCE_PREVIEW_CHARS:]
+        return {
+            "success": False,
+            "error": (
+                f"Coverage entry {entry_id} holds unfiled evidence from stopped agent "
+                f"'{name}', on what looks like this surface: ...{preview}\n"
+                f"You cannot mark this '{normalized}' while that is unresolved. Read it with "
+                "list_coverage, re-run the exact tests it describes, then resolve "
+                f"{entry_id} with update_coverage: 'reported' once you file the finding, "
+                "or 'ruled_out' naming why its evidence does not hold."
+            ),
+            "blocking_entry_id": entry_id,
+        }
+    return None
+
+
 def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
     """Find an existing row for this exact surface and risk area.
 
@@ -264,6 +329,9 @@ def _record_impl(
         entry["agent_name"] = agent_name
 
     with _coverage_lock:
+        blocked = _salvage_block_locked(normalized, f"{surface} {risk_area} {agent_name or ''}")
+        if blocked is not None:
+            return blocked
         duplicate = _duplicate_of_locked(surface, risk_area)
         if duplicate is not None:
             existing_id, existing = duplicate
@@ -332,6 +400,11 @@ def _update_impl(
         )
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
+        blocked = _salvage_block_locked(
+            normalized, f"{surface} {risk_area} {agent_name or ''}", own_id=key
+        )
+        if blocked is not None:
+            return blocked
 
         previous_outcome = str(existing.get("outcome", ""))
         superseded: dict[str, Any] = {

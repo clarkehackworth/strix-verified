@@ -409,7 +409,9 @@ async def _run_agent_loop(  # noqa: PLR0912
                     idle_resumes,
                 )
                 await coordinator.park_waiting(agent_id, wait_kind="stalled")
-                await _notify_parent_on_stall(coordinator, agent_id)
+                await _notify_parent_on_stall(
+                    coordinator, agent_id, track=context.get("coverage_tools", True)
+                )
                 continue
             logger.info("agent %s reached its waiting timeout; auto-resuming", agent_id)
             await coordinator.send(
@@ -752,7 +754,13 @@ async def _run_until_lifecycle(
             silent_yield=silent_yield,
         )
         if recoveries >= recovery_limit:
-            return await _exhausted_recovery(coordinator, agent_id, result, interactive=interactive)
+            return await _exhausted_recovery(
+                coordinator,
+                agent_id,
+                result,
+                interactive=interactive,
+                track=context.get("coverage_tools", True),
+            )
 
         classifier_stop = _reports_classifier_stop(result)
         if classifier_stop:
@@ -774,6 +782,7 @@ async def _exhausted_recovery(
     result: RunResultBase | None,
     *,
     interactive: bool,
+    track: bool = True,
 ) -> RunResultBase | None:
     """Settle an agent that never recovered into a tool call.
 
@@ -796,7 +805,7 @@ async def _exhausted_recovery(
     # A parked child owes its parent a completion report it can no longer send. The
     # parent is an agent, not a watching human, so nothing else tells it to stop
     # waiting and it burns its full timeout on a message that is never coming.
-    await _notify_parent_on_stall(coordinator, agent_id)
+    await _notify_parent_on_stall(coordinator, agent_id, track=track)
     return result
 
 
@@ -1185,6 +1194,12 @@ async def _append_tool_required_message(
             "Otherwise use the appropriate execution or planning tool. "
             f"This is recovery attempt {attempt}/{limit}."
         )
+    if context.get("parent_id") is not None and not silent_yield:
+        message += (
+            " If you have already proven a vulnerability, file it with your vulnerability "
+            "report tool now, before anything else; evidence left in plain text is lost when "
+            "you are stopped."
+        )
     item = {"role": "user", "content": message}
     if session is None:
         return [item]
@@ -1223,10 +1238,41 @@ _STALL_NOTICE = (
     "it and account for its unfinished subtask."
 )
 
+_SALVAGE_NOTICE = (
+    "\n\nIts latest output, which may hold evidence it never filed. Do not discard it: "
+    "if it shows a proven issue, tell the agent to file it, or hand this text to any "
+    "replacement and have it re-run these exact tests:\n---\n{text}\n---"
+)
+
+
+async def salvage_suffix(
+    coordinator: AgentCoordinator, agent_id: str, *, track: bool = True
+) -> str:
+    """Salvage an unfinished agent's prose: a notice for its parent, plus an open
+    coverage row that blocks clearing related surfaces until it is resolved."""
+    from strix.tools.coverage.tools import record_salvage
+
+    text = await coordinator.recent_assistant_text(agent_id)
+    if not text:
+        return ""
+    async with coordinator._lock:
+        name = coordinator.names.get(agent_id, agent_id)
+    # Without the coverage tools nobody could resolve the row, so only notify.
+    entry_id = await asyncio.to_thread(record_salvage, agent_id, name, text) if track else None
+    tracked = (
+        f"\nIt is kept as coverage entry {entry_id} (needs_follow_up); related surfaces "
+        "cannot be cleared until it is resolved with update_coverage."
+        if entry_id
+        else ""
+    )
+    return _SALVAGE_NOTICE.format(text=text) + tracked
+
 
 async def _notify_parent_on_stall(
     coordinator: AgentCoordinator,
     agent_id: str,
+    *,
+    track: bool = True,
 ) -> None:
     """Tell the parent that a child parked mid-task, so it stops waiting blindly."""
     async with coordinator._lock:
@@ -1240,7 +1286,8 @@ async def _notify_parent_on_stall(
             "from": agent_id,
             "type": "stalled",
             "priority": "high",
-            "content": _STALL_NOTICE.format(name=name, agent_id=agent_id),
+            "content": _STALL_NOTICE.format(name=name, agent_id=agent_id)
+            + await salvage_suffix(coordinator, agent_id, track=track),
         },
         interrupt=False,
     )
