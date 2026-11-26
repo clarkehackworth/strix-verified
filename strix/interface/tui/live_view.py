@@ -28,7 +28,7 @@ class TuiLiveView:
         self._user_instruction: str | None = None
         self._user_instruction_at: str | None = None
         self._user_instruction_shown = False
-        self._run_requests: Any = None
+        self._agent_context: Any = None
 
     def _mcp_tool_fields(self, tool_name: str, args: dict[str, Any]) -> dict[str, str]:
         """Event fields naming the MCP server a tool call went out to, if any.
@@ -118,31 +118,30 @@ class TuiLiveView:
                 status=str(status),
                 error_message=errors.get(agent_id) if isinstance(errors, dict) else None,
             )
-        self.apply_context_usage(self._run_requests)
+        self.apply_context_usage(self._agent_context)
         # Ahead of the replayed history, so it opens the transcript.
         self.flush_user_instruction()
         self._hydrate_sdk_session_history(run_dir, statuses.keys())
 
-    def apply_context_usage(self, requests: Any) -> bool:
+    def apply_context_usage(self, contexts: Any) -> bool:
         """Set each agent's latest prompt size and its model's context window.
 
-        ``requests`` is run.json's ``llm_requests`` (completion order), so the
-        last successful call per agent is the size of its current context.
+        ``contexts`` is run.json's ``agent_context``:
+        agent id -> {tokens, model, compactions}.
         """
-        latest: dict[str, tuple[int, str]] = {}
-        # ponytail: rescans the whole list each sync; keep a cursor if runs reach 100k+ calls.
-        for request in requests if isinstance(requests, list) else ():
-            if not isinstance(request, dict) or request.get("outcome") != "success":
-                continue
-            agent_id, tokens = request.get("agent_id"), request.get("input_tokens")
-            if isinstance(agent_id, str) and isinstance(tokens, int) and tokens > 0:
-                latest[agent_id] = (tokens, str(request.get("model") or ""))
         changed = False
-        for agent_id, (tokens, model) in latest.items():
+        for agent_id, entry in (contexts if isinstance(contexts, dict) else {}).items():
             agent = self.agents.get(agent_id)
-            if agent is None:
+            if agent is None or not isinstance(entry, dict):
                 continue
-            window = context_window(model)
+            tokens = entry.get("tokens")
+            compactions = entry.get("compactions")
+            if isinstance(compactions, int) and agent.get("compactions") != compactions:
+                agent["compactions"] = compactions
+                changed = True
+            if not isinstance(tokens, int) or tokens <= 0:
+                continue
+            window = context_window(str(entry.get("model") or ""))
             if (agent.get("context_tokens"), agent.get("context_window")) != (tokens, window):
                 agent["context_tokens"] = tokens
                 agent["context_window"] = window
@@ -157,7 +156,7 @@ class TuiLiveView:
             return
         if not isinstance(record, dict):
             return
-        self._run_requests = record.get("llm_requests")
+        self._agent_context = record.get("agent_context")
         instruction = record.get("user_instruction")
         if not isinstance(instruction, str):
             return

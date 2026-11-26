@@ -33,6 +33,8 @@ type Agent struct {
 	// Latest prompt size and the model's input window; 0 until the first call.
 	ContextTokens int64 `json:"context_tokens"`
 	ContextWindow int64 `json:"context_window"`
+	// How many times the agent's history has been compacted.
+	Compactions int `json:"compactions"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects

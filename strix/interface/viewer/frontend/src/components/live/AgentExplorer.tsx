@@ -25,19 +25,30 @@ const formatTokens = (n: number) =>
 function ContextMeter({ agent }: { agent: TranscriptAgent }) {
   const used = agent.context_tokens ?? 0;
   const window = agent.context_window ?? 0;
-  if (used <= 0 || window <= 0) return null;
-  const pct = Math.min(100, Math.round((used / window) * 100));
+  const compactions = agent.compactions ?? 0;
+  const hasMeter = used > 0 && window > 0;
+  if (!hasMeter && compactions <= 0) return null;
+  const pct = hasMeter ? Math.min(100, Math.round((used / window) * 100)) : 0;
   const bar = pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-[#888]";
   return (
     <div className="flex items-center gap-3 border-b border-[#222] px-5 py-2 text-[11px] tabular-nums text-[#888]">
-      <span>Context</span>
-      <meter className="sr-only" min={0} max={window} value={used} aria-label="Context window used" />
-      <div className="h-1.5 w-40 overflow-hidden rounded-full bg-[#222]" aria-hidden="true">
-        <div className={`h-full ${bar}`} style={{ width: `${pct}%` }} />
-      </div>
-      <span>
-        {pct}% · {formatTokens(used)} / {formatTokens(window)}
-      </span>
+      {hasMeter && (
+        <>
+          <span>Context</span>
+          <meter className="sr-only" min={0} max={window} value={used} aria-label="Context window used" />
+          <div className="h-1.5 w-40 overflow-hidden rounded-full bg-[#222]" aria-hidden="true">
+            <div className={`h-full ${bar}`} style={{ width: `${pct}%` }} />
+          </div>
+          <span>
+            {pct}% · {formatTokens(used)} / {formatTokens(window)}
+          </span>
+        </>
+      )}
+      {compactions > 0 && (
+        <span className="ml-auto">
+          {compactions} {compactions === 1 ? "compaction" : "compactions"}
+        </span>
+      )}
     </div>
   );
 }

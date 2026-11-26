@@ -25,6 +25,8 @@ export interface TranscriptAgent {
   /** Latest prompt size and the model's input window; absent before the first call. */
   context_tokens?: number;
   context_window?: number;
+  /** How many times the agent's history has been compacted. */
+  compactions?: number;
 }
 
 /** Chat/tool event data as emitted by GET /api/transcript. */

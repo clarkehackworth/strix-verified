@@ -46,6 +46,7 @@ from strix.core.sessions import (
 from strix.core.tiers import ACTIVE_RUN_CONFIG_KEY, FALLBACK_RUN_CONFIG_KEY, MODEL_NAME_KEY
 from strix.llm import audit_log, request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
+from strix.report.state import record_compaction
 from strix.skills import skill_turn_limit
 
 
@@ -136,13 +137,16 @@ async def _compact_session(
     model = _run_config_model(run_config)
     if session is None or model is None:
         return False
-    return await maybe_compact(
+    compacted = await maybe_compact(
         session,
         model=model,
         instructions=_agent_instructions(agent),
         tools_text=_agent_tools_text(agent),
         force=force,
     )
+    if compacted:
+        record_compaction(request_log.current_call_context().agent_id)
+    return compacted
 
 
 _TEXT_ONLY_IMAGE_TEXT = "[error: this model cannot view images; use `snapshot -i` instead]"

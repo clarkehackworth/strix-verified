@@ -248,6 +248,7 @@ class TuiController:
                         "error_message",
                         "context_tokens",
                         "context_window",
+                        "compactions",
                         "created_at",
                         "updated_at",
                     )

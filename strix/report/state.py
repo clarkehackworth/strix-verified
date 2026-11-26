@@ -1141,6 +1141,27 @@ def record_llm_request(event: "LlmRequestEvent") -> None:
     )
 
 
+def record_agent_context(event: "LlmRequestEvent") -> None:
+    """Request-log sink: each agent's latest prompt size, kept in run.json's ``agent_context``."""
+    report_state = get_global_report_state()
+    if report_state is None or event.outcome != "success" or not event.agent_id:
+        return
+    if not event.input_tokens:
+        return
+    entry = report_state.run_record.setdefault("agent_context", {}).setdefault(event.agent_id, {})
+    entry["tokens"] = event.input_tokens
+    entry["model"] = event.model
+
+
+def record_compaction(agent_id: str | None) -> None:
+    """Count one context compaction for ``agent_id`` in run.json's ``agent_context``."""
+    report_state = get_global_report_state()
+    if report_state is None or not agent_id:
+        return
+    entry = report_state.run_record.setdefault("agent_context", {}).setdefault(agent_id, {})
+    entry["compactions"] = int(entry.get("compactions") or 0) + 1
+
+
 def record_tool_call(
     *, started_at: datetime, agent_id: str | None, tool: str, duration_ms: int
 ) -> None:
