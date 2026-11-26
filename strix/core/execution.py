@@ -24,7 +24,7 @@ from openai import (
 )
 
 from strix.config import codex, load_settings
-from strix.core.agents import TERMINAL_STATUSES
+from strix.core.agents import ACTIVE_STATUSES, TERMINAL_STATUSES
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
@@ -509,7 +509,7 @@ async def spawn_child_agent(
     }
 
 
-async def respawn_subagents(
+async def respawn_subagents(  # noqa: PLR0912
     *,
     coordinator: AgentCoordinator,
     factory: Any,
@@ -556,20 +556,27 @@ async def respawn_subagents(
         await coordinator.set_status(aid, "stopped")
 
     # Honour STRIX_MAX_ACTIVE_AGENTS on resume: workers past the cap start parked
-    # (interactive only; a headless agent can't be parked) until messaged.
+    # (interactive only; a headless agent can't be parked) until messaged. A parked
+    # worker holds no slot, so it must NOT be counted against the cap, and the root
+    # must be told it needs waking — otherwise the root waits forever on a child that
+    # nothing will ever start (it reads a parked worker as still occupying the slot).
     cap = load_settings().verification.max_active_agents
     started = 0
     cap_parked: list[str] = []
     for child_id, name, parent_id, md in candidates:
         try:
             restored_status = str(md.get("_restored_status") or "running")
+            # Auto-resume a worker interrupted mid-turn; park one that had yielded.
             start_parked = interactive and restored_status != "running"
             if md.get("role", "worker") == "worker":
-                if cap and interactive and started >= cap:
-                    start_parked = True
-                    # Show it as waiting, not as the status it died with.
+                if cap and interactive and not start_parked and started >= cap:
+                    start_parked = True  # cap full — park this one too
+                if start_parked:
+                    # Show it as waiting now, and nudge the root to wake it only if it
+                    # still had work (not a completed/terminal one).
                     await coordinator.set_status(child_id, "waiting")
-                    cap_parked.append(f"{name} ({child_id})")
+                    if restored_status in ACTIVE_STATUSES:
+                        cap_parked.append(f"{name} ({child_id})")
                 else:
                     started += 1
 
