@@ -183,6 +183,11 @@ class VerificationSettings(BaseSettings):
     # Hard cap on concurrently running worker sub-agents (validators excluded:
     # they are bounded by the number of reports). 0 disables the cap.
     max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")
+    # Global cap on agents (workers + validators; the root is exempt) calling the
+    # LLM at once — a throttle for a shared or slow model backend. Unlike
+    # max_active_agents this gates the actual model turn, so it serializes
+    # validators behind workers. 0 disables it (unlimited).
+    llm_max_concurrency: int = Field(default=0, ge=0, alias="STRIX_LLM_MAX_CONCURRENCY")
     # Tell a parent once when a running worker has made no LLM/tool progress for this
     # long, so it can sit in wait_for_agents instead of polling. 0 disables.
     worker_silent_seconds: int = Field(default=600, ge=0, alias="STRIX_WORKER_SILENT_SECONDS")

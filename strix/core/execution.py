@@ -917,47 +917,51 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
                     pre_run_items = list(await session.get_items())
-            stream = Runner.run_streamed(
-                agent,
-                input=input_data,
-                run_config=_with_image_scrub(run_config, context),
-                context=context,
-                max_turns=max_turns,
-                session=session,
-                hooks=hooks,
-            )
-            await coordinator.attach_stream(agent_id, stream)
-            try:
+            # Hold a global LLM slot for the whole model turn, acquired BEFORE
+            # run_streamed since it starts the model call in the background. The
+            # root is exempt; workers and validators share the pool.
+            async with coordinator.llm_slot(agent_id):
+                stream = Runner.run_streamed(
+                    agent,
+                    input=input_data,
+                    run_config=_with_image_scrub(run_config, context),
+                    context=context,
+                    max_turns=max_turns,
+                    session=session,
+                    hooks=hooks,
+                )
+                await coordinator.attach_stream(agent_id, stream)
                 try:
-                    async for event in stream.stream_events():
-                        if event_sink is not None:
-                            try:
-                                event_sink(agent_id, event)
-                            except Exception:
-                                logger.exception("stream event sink failed for %s", agent_id)
-                    if stream.run_loop_exception is not None:
-                        raise stream.run_loop_exception
-                    if refusal := _structured_provider_refusal(stream):
-                        raise ProviderRefusalError(refusal)
-                except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
-                    raise
-                except RuntimeError as stream_exc:
-                    if "after shutdown" not in str(stream_exc):
+                    try:
+                        async for event in stream.stream_events():
+                            if event_sink is not None:
+                                try:
+                                    event_sink(agent_id, event)
+                                except Exception:
+                                    logger.exception("stream event sink failed for %s", agent_id)
+                        if stream.run_loop_exception is not None:
+                            raise stream.run_loop_exception
+                        if refusal := _structured_provider_refusal(stream):
+                            raise ProviderRefusalError(refusal)
+                    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
                         raise
-                    logger.warning(
-                        "Ignoring LiteLLM end-of-stream shutdown race for %s",
-                        agent_id,
-                    )
-                except _teardown_sandbox_errors():
-                    if not coordinator.is_shutting_down:
-                        raise
-                    logger.warning(
-                        "Ignoring sandbox container error during teardown for %s",
-                        agent_id,
-                        exc_info=True,
-                    )
-            finally:
-                await coordinator.detach_stream(agent_id, stream)
+                    except RuntimeError as stream_exc:
+                        if "after shutdown" not in str(stream_exc):
+                            raise
+                        logger.warning(
+                            "Ignoring LiteLLM end-of-stream shutdown race for %s",
+                            agent_id,
+                        )
+                    except _teardown_sandbox_errors():
+                        if not coordinator.is_shutting_down:
+                            raise
+                        logger.warning(
+                            "Ignoring sandbox container error during teardown for %s",
+                            agent_id,
+                            exc_info=True,
+                        )
+                finally:
+                    await coordinator.detach_stream(agent_id, stream)
         except BudgetPausedError as exc:
             logger.info("agent %s paused at the scan budget limit: %s", agent_id, exc)
             if coordinator.budget_policy == "pause" or exc.operator_pause:

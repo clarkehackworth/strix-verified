@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import tempfile
@@ -83,6 +84,22 @@ class AgentCoordinator:
         self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
+        self._llm_semaphore: asyncio.Semaphore | None = None
+
+    def set_llm_concurrency(self, limit: int) -> None:
+        """Install the global LLM-turn throttle (0 = unlimited). Call on the run loop."""
+        self._llm_semaphore = asyncio.Semaphore(limit) if limit > 0 else None
+
+    def llm_slot(self, agent_id: str) -> contextlib.AbstractAsyncContextManager[Any]:
+        """A slot the agent must hold while its model turn runs; the root is exempt.
+
+        ``async with coordinator.llm_slot(agent_id):`` blocks when the pool is full,
+        so workers and validators share one cap and validators queue behind workers.
+        A no-op when the throttle is off or for the root (``parent_of`` is ``None``)."""
+        sem = self._llm_semaphore
+        if sem is None or self.parent_of.get(agent_id) is None:
+            return contextlib.nullcontext()
+        return sem
 
     def set_snapshot_path(self, path: Path) -> None:
         self._snapshot_path = path
