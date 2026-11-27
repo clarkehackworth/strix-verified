@@ -127,7 +127,7 @@ class TuiLiveView:
         """Set each agent's latest prompt size and its model's context window.
 
         ``contexts`` is run.json's ``agent_context``:
-        agent id -> {tokens, model, compactions}.
+        agent id -> {tokens, model, compactions, compacting}.
         """
         changed = False
         for agent_id, entry in (contexts if isinstance(contexts, dict) else {}).items():
@@ -135,6 +135,10 @@ class TuiLiveView:
             if agent is None or not isinstance(entry, dict):
                 continue
             tokens = entry.get("tokens")
+            compacting = entry.get("compacting") is True
+            if bool(agent.get("compacting")) != compacting:
+                agent["compacting"] = compacting
+                changed = True
             compactions = entry.get("compactions")
             if isinstance(compactions, int) and agent.get("compactions") != compactions:
                 agent["compactions"] = compactions

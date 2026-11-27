@@ -89,6 +89,54 @@ Configure Strix using environment variables or a config file.
   Send a per-agent `session_id` on OpenRouter requests, so each agent's calls stay on one upstream provider and its prompt cache carries over between turns. When unset, OpenRouter routes every request freely.
 </ParamField>
 
+### Context window
+
+When an agent's history nears its model's input window, older turns are summarised into a checkpoint and the most recent turns are kept verbatim. Large tool outputs are capped before they enter the history.
+
+<ParamField path="STRIX_CONTEXT_AUTO_COMPACT" default="true" type="boolean">
+  Compact an agent's history automatically when it nears the context window. When off, compaction still runs after the provider rejects a request for context overflow.
+</ParamField>
+
+<ParamField path="STRIX_CONTEXT_BUFFER_TOKENS" default="20000" type="integer">
+  Room kept free below the context window, for the next reply. The larger of this and the model's output limit is reserved; compaction starts once the prompt exceeds the window minus that reserve.
+</ParamField>
+
+<ParamField path="STRIX_CONTEXT_KEEP_TOKENS" default="8000" type="integer">
+  Roughly how many tokens of the most recent history are kept verbatim when compacting; everything older is summarised.
+</ParamField>
+
+<ParamField path="STRIX_CONTEXT_FALLBACK_TOKENS" default="200000" type="integer">
+  Context window assumed for a model LiteLLM has no size for (gateway aliases, self-hosted ids). Set it to your model's real window.
+</ParamField>
+
+<ParamField path="STRIX_CONTEXT_SUMMARY_TOKENS" default="4096" type="integer">
+  Output token allowance for the compaction summary, capped at the model's output limit when LiteLLM knows it.
+</ParamField>
+
+<ParamField path="STRIX_TOOL_OUTPUT_MAX_TOKENS" default="8000" type="integer">
+  Ceiling on the `max_output_tokens` a shell command may request; a smaller explicit value is respected.
+</ParamField>
+
+<ParamField path="STRIX_TOOL_OUTPUT_MAX_LINES" default="2000" type="integer">
+  Line cap on a single tool result. Longer output keeps its head and tail in history; the full text is saved in the sandbox and the agent is given its path.
+</ParamField>
+
+<ParamField path="STRIX_TOOL_OUTPUT_MAX_BYTES" default="51200" type="integer">
+  Byte cap on a single tool result, handled the same way as the line cap (minimum 1024).
+</ParamField>
+
+<ParamField path="STRIX_MAX_CONTEXT_IMAGES" default="3" type="integer">
+  How many screenshot or image tool outputs stay live in each agent's context; older ones are dropped. `0` keeps none.
+</ParamField>
+
+<ParamField path="STRIX_DROP_REASONING_HISTORY" default="false" type="boolean">
+  Stop replaying earlier reasoning items in the history sent each turn. Long agent sessions are often half replayed thinking; local reasoning models (e.g. Qwen) ignore it, but OpenAI reasoning models require it paired with its tool call, so leave this off for them.
+</ParamField>
+
+<ParamField path="STRIX_CONTEXT_SUMMARY_EXTRA_BODY" type="json">
+  Extra request body for the context-compaction summary call only, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}` so a local reasoning model spends its tokens on the summary rather than on thinking.
+</ParamField>
+
 <ParamField path="STRIX_CACHE_BLOCK_TOKENS" default="128" type="integer">
   Token block size that providers cache prompts in. A turn counts as a cache miss in the run report only when the cached tokens fall at least this many tokens short of the previous prompt and the prompt did not shrink. Lower it for providers with smaller blocks (DeepSeek and GLM use 64; vLLM defaults to 16).
 </ParamField>
@@ -172,8 +220,23 @@ in `run.json` (`verification_summary`).
 </ParamField>
 
 <ParamField path="STRIX_MAX_ACTIVE_AGENTS" type="integer" default="16">
-  Hard cap on concurrently running sub-agents (validators excluded). `0`
+  Hard cap on concurrently running sub-agents (validators excluded). Only
+  running workers count: a parked worker, including one restored on resume,
+  does not hold a slot. `0`
   disables the cap.
+</ParamField>
+
+<ParamField path="STRIX_LLM_MAX_CONCURRENCY" type="integer" default="0">
+  Global cap on agents calling the model at once, for a shared or slow model
+  backend. Unlike `STRIX_MAX_ACTIVE_AGENTS` it gates each model turn, and
+  workers and validators share one pool (the root is exempt). Agents queued
+  for a slot show as `waiting` in the TUI. `0` disables it.
+</ParamField>
+
+<ParamField path="STRIX_WORKER_SILENT_SECONDS" type="integer" default="600">
+  Notify a parent once when a running worker has made no model or tool progress
+  for this many seconds, so it can wait or message the child instead of
+  polling. `0` disables it.
 </ParamField>
 
 <ParamField path="STRIX_SCOPE_ENFORCE" type="boolean" default="true">

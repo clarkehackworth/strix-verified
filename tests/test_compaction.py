@@ -186,8 +186,11 @@ async def test_maybe_compact_noop_when_within_budget(monkeypatch: pytest.MonkeyP
     session = FakeSession(_turns(10))
     before = await session.get_items()
 
-    assert await compaction.maybe_compact(session, model="m") is False
+    started: list[bool] = []
+    on_start = lambda: started.append(True)  # noqa: E731
+    assert await compaction.maybe_compact(session, model="m", on_start=on_start) is False
     assert await session.get_items() == before
+    assert started == []
 
 
 @pytest.mark.asyncio
@@ -195,8 +198,11 @@ async def test_maybe_compact_rewrites_and_keeps_pairs(monkeypatch: pytest.Monkey
     _patch_budget(monkeypatch, keep_tokens=30, window=4_000)
     _patch_summary(monkeypatch, "SUMMARY BODY")
     session = FakeSession(_turns(12))
+    started: list[bool] = []
+    on_start = lambda: started.append(True)  # noqa: E731
 
-    assert await compaction.maybe_compact(session, model="m", force=True) is True
+    assert await compaction.maybe_compact(session, model="m", force=True, on_start=on_start)
+    assert started == [True]
 
     items = await session.get_items()
     assert items[0]["role"] == "user"

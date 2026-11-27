@@ -35,6 +35,8 @@ type Agent struct {
 	ContextWindow int64 `json:"context_window"`
 	// How many times the agent's history has been compacted.
 	Compactions int `json:"compactions"`
+	// True while the agent's history is being summarised.
+	Compacting bool `json:"compacting"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects

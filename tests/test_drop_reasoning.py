@@ -16,7 +16,9 @@ def test_reasoning_items_dropped_only_when_enabled(monkeypatch):
         if cfg.call_model_input_filter is None:
             return items
         data = CallModelData(
-            model_data=ModelInputData(input=list(items), instructions=None), agent=None, context=None
+            model_data=ModelInputData(input=list(items), instructions=None),
+            agent=None,
+            context=None,
         )
         return asyncio.run(cfg.call_model_input_filter(data)).input
 

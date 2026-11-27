@@ -25,6 +25,8 @@ from strix.llm.context_budget import _model_info, context_window, count_tokens, 
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from agents.items import ModelResponse
     from agents.memory import Session
 
@@ -353,11 +355,13 @@ async def maybe_compact(
     instructions: str = "",
     tools_text: str = "",
     force: bool = False,
+    on_start: Callable[[], None] | None = None,
 ) -> bool:
     """Compact ``session`` if it is near the model's context window.
 
     Returns ``True`` when the session was rewritten. ``force`` skips the size
-    check (used after a provider context-overflow error).
+    check (used after a provider context-overflow error). ``on_start`` runs once
+    a summary is actually about to be written, not on every size check.
     """
     context = load_settings().context
     if not context.auto_compact and not force:
@@ -387,6 +391,8 @@ async def maybe_compact(
             )
         return False
 
+    if on_start is not None:
+        on_start()
     serialized_head = _fit_to_tokens(model, _serialize_items(head), input_budget)
     summary = await _summarize(
         model,

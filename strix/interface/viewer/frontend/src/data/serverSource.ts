@@ -27,6 +27,11 @@ export interface TranscriptAgent {
   context_window?: number;
   /** How many times the agent's history has been compacted. */
   compactions?: number;
+  /** True while the agent's history is being summarised. */
+  compacting?: boolean;
+  /** The agent's cumulative input and output tokens, from run.json's llm_usage. */
+  input_tokens?: number;
+  output_tokens?: number;
 }
 
 /** Chat/tool event data as emitted by GET /api/transcript. */

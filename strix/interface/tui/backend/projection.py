@@ -147,7 +147,9 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
         for message in state["messages"][-5:]
     ]
     state["usage"] = {
-        key: state["usage"][key] for key in ("total_tokens", "cost") if key in state["usage"]
+        key: state["usage"][key]
+        for key in ("total_tokens", "input_tokens", "output_tokens", "cached_tokens", "cost")
+        if key in state["usage"]
     }
     state["error"] = terminal_projection(state["error"], max_string=512)
     state["caido_url"] = terminal_projection(state["caido_url"], max_string=256)

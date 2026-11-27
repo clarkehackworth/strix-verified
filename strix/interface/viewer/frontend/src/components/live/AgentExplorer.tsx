@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, ChevronDown, ChevronRight } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { AgentTranscript, buildGraphAgents } from "./AgentTranscript";
 import { ScanPromptComposer } from "./ScanPromptComposer";
 import type { TranscriptAgent, TranscriptEvent } from "@/data/serverSource";
@@ -26,8 +26,18 @@ function ContextMeter({ agent }: { agent: TranscriptAgent }) {
   const used = agent.context_tokens ?? 0;
   const window = agent.context_window ?? 0;
   const compactions = agent.compactions ?? 0;
+  const input = agent.input_tokens ?? 0;
+  const output = agent.output_tokens ?? 0;
   const hasMeter = used > 0 && window > 0;
-  if (!hasMeter && compactions <= 0) return null;
+  if (agent.compacting) {
+    return (
+      <div className="flex items-center gap-2 border-b border-[#222] px-5 py-2 text-[11px] text-amber-500" role="status">
+        <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+        Compacting context…
+      </div>
+    );
+  }
+  if (!hasMeter && compactions <= 0 && input <= 0 && output <= 0) return null;
   const pct = hasMeter ? Math.min(100, Math.round((used / window) * 100)) : 0;
   const bar = pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-[#888]";
   return (
@@ -44,8 +54,13 @@ function ContextMeter({ agent }: { agent: TranscriptAgent }) {
           </span>
         </>
       )}
+      {(input > 0 || output > 0) && (
+        <span className="ml-auto" title="Tokens this agent has sent and received">
+          {formatTokens(input)} in · {formatTokens(output)} out
+        </span>
+      )}
       {compactions > 0 && (
-        <span className="ml-auto">
+        <span className={input > 0 || output > 0 ? "" : "ml-auto"}>
           {compactions} {compactions === 1 ? "compaction" : "compactions"}
         </span>
       )}
@@ -138,6 +153,9 @@ export default function AgentExplorer({
           >
             <span className={`h-2 w-2 flex-shrink-0 rounded-full ${STATUS_DOT[node.status] ?? "bg-[#888]"}`} />
             <span className="truncate">{node.name}</span>
+            {agents.find((a) => a.id === node.id)?.compacting && (
+              <RefreshCw className="h-3 w-3 flex-shrink-0 animate-spin text-amber-500" aria-label="Compacting" />
+            )}
             <span className="ml-auto flex-shrink-0 pl-2 text-[11px] tabular-nums text-[#555]">
               {node.toolCount}
             </span>

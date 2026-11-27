@@ -45,6 +45,14 @@ def build_run_state(run_dir: Path) -> dict[str, Any]:
     """
     view = TuiLiveView()
     view.hydrate_from_run_dir(run_dir)
+    usage = _load_json(run_record_path(run_dir), default={})
+    llm_usage = usage.get("llm_usage") if isinstance(usage, dict) else None
+    per_agent = llm_usage.get("agents") if isinstance(llm_usage, dict) else None
+    for entry in per_agent if isinstance(per_agent, list) else []:
+        agent = view.agents.get(str(entry.get("agent_id"))) if isinstance(entry, dict) else None
+        if agent is not None:
+            agent["input_tokens"] = entry.get("input_tokens")
+            agent["output_tokens"] = entry.get("output_tokens")
     return {"agents": list(view.agents.values()), "events": view.events}
 
 

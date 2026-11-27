@@ -1239,6 +1239,26 @@ func TestStatsViewShowsSubscription(t *testing.T) {
 	}
 }
 
+func TestStatsViewSplitsInputAndOutputTokens(t *testing.T) {
+	model := New(nil)
+	model.snapshot.Usage = map[string]any{
+		"total_tokens":  float64(1_245_000),
+		"input_tokens":  float64(1_200_000),
+		"cached_tokens": float64(800_000),
+		"output_tokens": float64(45_000),
+	}
+	stats := ansi.Strip(model.statsView())
+	for _, want := range []string{"1.2M in", "800.0K cached", "45.0K out"} {
+		if !strings.Contains(stats, want) {
+			t.Fatalf("stats missing %q: %q", want, stats)
+		}
+	}
+	model.snapshot.Usage = map[string]any{"total_tokens": float64(1200)}
+	if stats := ansi.Strip(model.statsView()); !strings.Contains(stats, "1.2K tokens") {
+		t.Fatalf("stats should fall back to the total: %q", stats)
+	}
+}
+
 func TestVulnerabilityMarkdownReport(t *testing.T) {
 	report := vulnerabilityMarkdownReport(map[string]any{
 		"title":             "SQLi in login",

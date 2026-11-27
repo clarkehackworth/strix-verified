@@ -727,9 +727,9 @@ func (m Model) statsView() string {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		b.WriteString(w.Render(fmt.Sprintf("%s tokens", formatCount(total))))
+		b.WriteString(w.Render(usageLine(m.snapshot.Usage)))
 		if cost := floatValue(m.snapshot.Usage["cost"]); !m.snapshot.Subscription && cost > 0 {
-			b.WriteString(w.Render(fmt.Sprintf(" · $%.2f", cost)))
+			b.WriteString("\n" + w.Render(fmt.Sprintf("$%.2f", cost)))
 		}
 	}
 	if caido := m.snapshot.CaidoURL; caido != "" {
@@ -743,6 +743,21 @@ func (m Model) statsView() string {
 	}
 	b.WriteString(w.Render("v" + appVersion))
 	return b.String()
+}
+
+// usageLine splits the run's tokens into input (with its cached share) and
+// output on separate lines: "1.2M in", "800.0K cached", "45.0K out"; it falls back to the
+// plain total when the backend sent no split.
+func usageLine(usage map[string]any) string {
+	in, out := numberValue(usage["input_tokens"]), numberValue(usage["output_tokens"])
+	if in <= 0 && out <= 0 {
+		return fmt.Sprintf("%s tokens", formatCount(numberValue(usage["total_tokens"])))
+	}
+	lines := []string{formatCount(in) + " in"}
+	if cached := numberValue(usage["cached_tokens"]); cached > 0 {
+		lines = append(lines, formatCount(cached)+" cached")
+	}
+	return strings.Join(append(lines, formatCount(out)+" out"), "\n")
 }
 
 // mcpConnectionsView renders the sidebar MCP roster: one row per connection with
@@ -930,6 +945,10 @@ func (m Model) statusView(width int) string {
 // was compacted, e.g. "ctx ■■■□□□□□□□ 31% 62.0K/200.0K · 2 compactions";
 // empty before the agent's first model call.
 func contextMeter(agent protocol.Agent) string {
+	if agent.Compacting {
+		// The old size is about to be replaced; say what is happening instead.
+		return lipgloss.NewStyle().Foreground(amber).Render("⟳ compacting context…")
+	}
 	compactions := ""
 	if agent.Compactions > 0 {
 		noun := "compactions"

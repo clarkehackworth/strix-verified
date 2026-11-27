@@ -183,6 +183,13 @@ class TuiController:
         usage: dict[str, Any] = {}
         if self.report_state is not None:
             usage = dict(self.report_state.get_total_llm_usage())
+            # Flatten the SDK's per-request details list for the sidebar's in/out split.
+            details = usage.get("input_tokens_details")
+            usage["cached_tokens"] = sum(
+                int(d.get("cached_tokens") or 0)
+                for d in (details if isinstance(details, list) else [details])
+                if isinstance(d, dict)
+            )
         models: dict[str, Any] = {"roles": [], "usage": []}
         with contextlib.suppress(Exception):
             models = models_snapshot(settings, usage)
@@ -249,6 +256,7 @@ class TuiController:
                         "context_tokens",
                         "context_window",
                         "compactions",
+                        "compacting",
                         "created_at",
                         "updated_at",
                     )

@@ -249,7 +249,7 @@ def test_defensive_state_projection_preserves_usage_summary() -> None:
     snapshot = bounded_state_projection(state)
 
     assert snapshot["projection_truncated"] is True
-    assert snapshot["usage"] == {"total_tokens": 720_400, "cost": 20.0}
+    assert snapshot["usage"] == {"total_tokens": 720_400, "cached_tokens": 0, "cost": 20.0}
     assert snapshot["working_dir"] == state["working_dir"]
     assert snapshot["pending_mount"] == "current-project"
 

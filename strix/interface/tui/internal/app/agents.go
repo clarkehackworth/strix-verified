@@ -176,7 +176,11 @@ func (m Model) agentsView(width, height int) string {
 				disclosure = "▶ "
 			}
 		}
-		label := disclosure + icon + " " + agent.Name + vulnSuffix
+		compacting := ""
+		if agent.Compacting {
+			compacting = " ⟳ compacting"
+		}
+		label := disclosure + icon + " " + agent.Name + vulnSuffix + compacting
 		// The guides are dim and stay outside the cursor; the cursor is a filled
 		// block behind the label alone.
 		labelStyle := lipgloss.NewStyle().Foreground(treeLabel)

@@ -33,3 +33,20 @@ def test_agent_context_keeps_latest_successful_prompt_and_feeds_the_view(monkeyp
     assert view.agents["a"]["context_window"] > 5000
     assert view.agents["a"]["compactions"] == 2
     assert view.apply_context_usage(report.run_record["agent_context"]) is False
+
+
+def test_compacting_flag_is_set_and_cleared(monkeypatch) -> None:
+    report = SimpleNamespace(run_record={})
+    monkeypatch.setattr(state, "get_global_report_state", lambda: report)
+    view = TuiLiveView()
+    view.upsert_agent("a", name="root")
+
+    state.set_compacting("a", active=True)
+    assert view.apply_context_usage(report.run_record["agent_context"]) is True
+    assert view.agents["a"]["compacting"] is True
+
+    state.set_compacting("a", active=False)
+    state.set_compacting("never-seen", active=False)
+    assert view.apply_context_usage(report.run_record["agent_context"]) is True
+    assert view.agents["a"]["compacting"] is False
+    assert "never-seen" not in report.run_record["agent_context"]

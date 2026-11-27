@@ -46,7 +46,7 @@ from strix.core.sessions import (
 from strix.core.tiers import ACTIVE_RUN_CONFIG_KEY, FALLBACK_RUN_CONFIG_KEY, MODEL_NAME_KEY
 from strix.llm import audit_log, request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
-from strix.report.state import record_compaction
+from strix.report.state import record_compaction, set_compacting
 from strix.skills import skill_turn_limit
 
 
@@ -137,15 +137,20 @@ async def _compact_session(
     model = _run_config_model(run_config)
     if session is None or model is None:
         return False
-    compacted = await maybe_compact(
-        session,
-        model=model,
-        instructions=_agent_instructions(agent),
-        tools_text=_agent_tools_text(agent),
-        force=force,
-    )
+    agent_id = request_log.current_call_context().agent_id
+    try:
+        compacted = await maybe_compact(
+            session,
+            model=model,
+            instructions=_agent_instructions(agent),
+            tools_text=_agent_tools_text(agent),
+            force=force,
+            on_start=lambda: set_compacting(agent_id, active=True),
+        )
+    finally:
+        set_compacting(agent_id, active=False)
     if compacted:
-        record_compaction(request_log.current_call_context().agent_id)
+        record_compaction(agent_id)
     return compacted
 
 
@@ -428,6 +433,7 @@ async def _run_agent_loop(  # noqa: PLR0912
                 interrupt=False,
             )
 
+        was_completed = await _agent_status(coordinator, agent_id) == "completed"
         await coordinator.consume_pending(agent_id)
         with contextlib.suppress(BudgetPausedError):
             result = await _run_until_lifecycle(
@@ -443,6 +449,10 @@ async def _run_agent_loop(  # noqa: PLR0912
                 event_sink=event_sink,
                 hooks=hooks,
             )
+        # A finished agent woken by a late message answers it, then yields; it is
+        # still finished, so don't leave it showing as waiting (paused).
+        if was_completed and await _agent_status(coordinator, agent_id) == "waiting":
+            await coordinator.set_status(agent_id, "completed")
 
 
 async def spawn_child_agent(

@@ -1183,6 +1183,18 @@ def record_compaction(agent_id: str | None) -> None:
     entry["compactions"] = int(entry.get("compactions") or 0) + 1
 
 
+def set_compacting(agent_id: str | None, *, active: bool) -> None:
+    """Flag ``agent_id`` as mid-compaction in run.json's ``agent_context``."""
+    report_state = get_global_report_state()
+    if report_state is None or not agent_id:
+        return
+    contexts = report_state.run_record.setdefault("agent_context", {})
+    if active:
+        contexts.setdefault(agent_id, {})["compacting"] = True
+    elif agent_id in contexts:
+        contexts[agent_id].pop("compacting", None)
+
+
 def record_tool_call(
     *, started_at: datetime, agent_id: str | None, tool: str, duration_ms: int
 ) -> None:
