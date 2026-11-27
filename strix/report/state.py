@@ -886,10 +886,12 @@ class ReportState:
         try:
             from strix.report.coverage import build_coverage_document, read_agent_graph
             from strix.tools.coverage.tools import get_coverage_entries
+            from strix.tools.endpoints.tools import get_endpoints
 
             return build_coverage_document(
                 run_record=self.run_record,
                 entries=get_coverage_entries(),
+                endpoints=get_endpoints(),
                 agent_graph=read_agent_graph(runtime_state_dir(self.get_run_dir())),
                 vulnerability_reports=self.vulnerability_reports,
                 exit_reason=self.scan_ended_exit_reason,
@@ -991,6 +993,25 @@ class ReportState:
                 )
         except Exception:
             logger.exception("secondary artifact write failed (non-fatal)")
+        try:
+            from strix.report import endpoints as inventory
+            from strix.tools.coverage.tools import get_coverage_entries
+            from strix.tools.endpoints.tools import get_endpoints
+
+            found = get_endpoints()
+            if found:
+                entries = get_coverage_entries()
+                self.run_record["endpoints"] = inventory.summary(found, entries)
+                atomic_write_text(
+                    run_dir / inventory.ENDPOINTS_JSON,
+                    json.dumps(found, ensure_ascii=False, indent=1, default=str),
+                )
+                atomic_write_text(
+                    run_dir / inventory.ENDPOINTS_DOC,
+                    inventory.render_markdown(found, entries, f"run '{run_dir.name}'"),
+                )
+        except Exception:
+            logger.exception("endpoint inventory write failed (non-fatal)")
 
     def _sarif_repository_context(self) -> dict[str, Any] | None:
         """Repo/commit/branch context for SARIF provenance (repo scans only).

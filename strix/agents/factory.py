@@ -30,6 +30,7 @@ from strix.tools.agents_graph.tools import (
 )
 from strix.tools.coverage.inventory import inventory_graphql_operations
 from strix.tools.coverage.tools import list_coverage, record_coverage, update_coverage
+from strix.tools.endpoints.tools import list_endpoints, record_endpoints, remove_endpoints
 from strix.tools.finish.tool import finish_scan
 from strix.tools.load_skill.tool import load_skill
 from strix.tools.mcp import (
@@ -635,6 +636,9 @@ _COVERAGE_TOOLS: tuple[Tool, ...] = (
     update_coverage,
     list_coverage,
     inventory_graphql_operations,
+    record_endpoints,
+    list_endpoints,
+    remove_endpoints,
 )
 _FINISH_SCAN_COVERAGE_STEP = re.compile(
     r"\n5\. \*\*Coverage reconciliation\.\*\*.*?(?=\n\n)", re.DOTALL
@@ -664,6 +668,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     update_coverage,
     list_coverage,
     inventory_graphql_operations,
+    record_endpoints,
+    list_endpoints,
+    remove_endpoints,
     get_threat_model,
     save_threat_model,
     amend_threat_model,

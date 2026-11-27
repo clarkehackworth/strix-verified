@@ -107,6 +107,31 @@ def _open_static_candidates_refusal(coordinator: Any) -> dict[str, Any] | None:
     }
 
 
+async def _coverage_refusal(inner: dict[str, Any]) -> str | None:
+    """Refuse to finish a scan that runs without phases while coverage is incomplete.
+
+    Phases check this when testing closes. An interactive scan has no phases,
+    so nothing has checked it yet, and it must not finish over untested risk
+    classes or endpoints either.
+    """
+    facts, _cost = await gather_facts(inner)
+    unmet = [*phases.inventory_failures(facts), *phases.coverage_failures(facts)]
+    if not unmet:
+        return None
+    return json.dumps(
+        {
+            "success": False,
+            "scan_completed": False,
+            "error": (
+                "The scan cannot finish: coverage is incomplete. Resolve each item below, "
+                "then call finish_scan again."
+            ),
+            "unmet": unmet,
+        },
+        ensure_ascii=False,
+    )
+
+
 def _record_scope_audit(out_of_scope: list[str]) -> None:
     from strix.report.state import get_global_report_state
 
@@ -177,6 +202,21 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             f"{', '.join(gap['risk_area'] for gap in dispatch_gaps)}. They will publish as "
             "unexamined. Dispatch a hunter for each, or record it not_applicable with a reason."
         )
+
+    from strix.report import endpoints as inventory
+    from strix.tools.endpoints.tools import get_endpoints
+
+    found = get_endpoints()
+    if found:
+        counts = inventory.summary(found, entries)
+        summary["endpoint_inventory"] = counts
+        if counts["untested"] or counts["access_control_unchecked"] or counts["input_unchecked"]:
+            summary["endpoint_warning"] = (
+                f"{counts['untested']} of {counts['total']} inventoried endpoint(s) have no "
+                f"coverage entry, {counts['access_control_unchecked']} were never checked for "
+                f"access control, and {counts['input_unchecked']} state-changing one(s) had "
+                "their input unchecked. They will publish as untested."
+            )
 
     gaps = skill_coverage_gaps(entries, agents)
     if gaps:
@@ -261,8 +301,12 @@ async def finish_scan(
        from this tool reports coverage counts and any unresolved rows.
     6. **System checks.** In headless scans this call is refused while a
        phase check fails: static candidates still open, agents still
-       running, or validators that have not recorded their verdicts. The
-       refusal lists what is unmet; resolve it and call again.
+       running, or validators that have not recorded their verdicts. In
+       every standard or deep scan, interactive ones included, it is also
+       refused while a core risk class has no disposition or an endpoint
+       in the inventory has no coverage entry (``list_endpoints(show=
+       "untested")``). The refusal lists what is unmet; resolve it and
+       call again.
 
     **Final step before this call (mandatory): review the threat
     model.** Call ``get_threat_model`` for every target of the scan and
@@ -422,6 +466,8 @@ async def finish_scan(
                 },
                 ensure_ascii=False,
             )
+    elif parent_id is None and (refusal := await _coverage_refusal(inner)) is not None:
+        return refusal
 
     out_of_scope: list[str] | None = None
     if parent_id is None:

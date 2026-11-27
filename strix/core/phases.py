@@ -134,6 +134,116 @@ def blocks_new_workers() -> str | None:
     return None
 
 
+_MAX_LISTED = 40
+
+
+def _listed(items: list[str]) -> str:
+    shown = ", ".join(items[:_MAX_LISTED])
+    return shown + (f" ... (+{len(items) - _MAX_LISTED} more)" if len(items) > _MAX_LISTED else "")
+
+
+def inventory_failures(facts: dict[str, Any]) -> list[str]:
+    """What is missing from the endpoint inventory recon has to produce. Pure."""
+    if not facts.get("endpoints_required") or facts.get("budget_ended"):
+        return []
+    if facts.get("inventory_waived"):
+        return []
+    failures: list[str] = []
+    if not facts.get("endpoint_count"):
+        failures.append(
+            "the endpoint inventory is empty: record every endpoint the target exposes with "
+            "record_endpoints (method, path, auth, inputs, outputs), from source, the sitemap, "
+            "proxy history and API descriptions. Testing is measured against it. If the target "
+            "truly has no network, command or message interface, record_coverage(surface="
+            "'endpoint inventory', outcome='not_applicable') with the reason"
+        )
+    unverified = int(facts.get("unverified_endpoints") or 0)
+    if unverified:
+        failures.append(
+            f"{unverified} endpoint(s) in the inventory are unverified seeds (static analysis or "
+            "an earlier run): list_endpoints(show='unverified'), then record_endpoints each "
+            "real one with its auth, inputs and outputs, and remove_endpoints the mistaken ones"
+        )
+    return failures
+
+
+def coverage_failures(facts: dict[str, Any]) -> list[str]:
+    """Risk classes and endpoints the ledger does not account for. Pure.
+
+    Checked when testing closes, and again by ``finish_scan`` in a scan that
+    runs without phases, so an interactive scan cannot finish over them either.
+    """
+    if facts.get("budget_ended"):
+        return []
+    failures: list[str] = []
+    unattempted = facts.get("unattempted_core_classes") or []
+    if unattempted:
+        failures.append(
+            f"{len(unattempted)} core web risk class(es) were never attempted: "
+            f"{', '.join(unattempted)}. Testing is still open, so dispatch a hunter for "
+            "each (create_agent with the class's skill) — or, if one truly cannot apply to "
+            "this target, record it with record_coverage(outcome='not_applicable') and a "
+            "reason, naming the class in risk_area. A breadth scan must disposition every "
+            "core class, not skip whole OWASP categories silently."
+        )
+    unrecorded = facts.get("unrecorded_risk_classes") or []
+    if unrecorded:
+        failures.append(
+            f"{len(unrecorded)} risk class(es) were assigned to an agent that recorded nothing "
+            f"about them: {', '.join(unrecorded)}. An entry counts when the agent holding the "
+            "skill records it with the class named in risk_area. Have that agent record what "
+            "it tested, dispatch another, or record the class not_applicable with a reason."
+        )
+    untested = facts.get("untested_endpoints") or []
+    if untested:
+        failures.append(
+            f"{len(untested)} endpoint(s) in the inventory were never tested (no coverage "
+            f"entry names them): {_listed(untested)}. Assign them (list_endpoints(show="
+            "'untested')). An entry counts for an endpoint when its surface or operations "
+            "names the method and path. One that cannot be tested gets a needs_follow_up "
+            "entry saying why; one that is not an endpoint of the target is removed with "
+            "remove_endpoints."
+        )
+    unchecked = facts.get("access_unchecked_endpoints") or []
+    if unchecked:
+        failures.append(
+            f"{len(unchecked)} endpoint(s) were tested but never for authentication or "
+            f"authorization: {_listed(unchecked)}. For each, call it as anonymous, as an "
+            "ordinary user and as another user's object owner, on that exact method, and "
+            "record the result with an access-control risk_area (list_endpoints(show="
+            "'no_access_control')). A public endpoint is recorded as checked and public."
+        )
+    input_unchecked = facts.get("input_unchecked_endpoints") or []
+    if input_unchecked:
+        failures.append(
+            f"{len(input_unchecked)} state-changing endpoint(s) had their access control "
+            f"checked but never their input: {_listed(input_unchecked)}. A write is where "
+            "injection, mass assignment, missing validation and business-logic abuse live, and "
+            "an authz check does not find them. Exercise each one's body and parameters "
+            "(malformed, boundary, negative, injection, extra fields) and record it with a "
+            "payload-class risk_area."
+        )
+    rechecks = facts.get("negative_rechecks") or []
+    if rechecks:
+        failures.append(
+            f"{len(rechecks)} cleared result(s) have not been independently re-tested: "
+            f"{_listed(rechecks)}. A validator re-checks every filed finding, but nothing "
+            "re-checks a 'no issue found', where a wrong clean verdict is final. Have a "
+            "different agent than recorded each one re-test it, then move the row with "
+            "update_coverage (it holds) or file the finding (it does not)."
+        )
+    seeds = facts.get("unresolved_class_seeds") or []
+    if seeds:
+        failures.append(
+            f"{len(seeds)} seeded review target(s) are still open: {_listed(seeds)}. The system "
+            "opened one coverage row per dependency manifest and per weak-crypto sink found in "
+            "source, so these classes are accounted for per artifact, not cleared by one row. "
+            "Review each and move it with update_coverage (reported / ruled_out / "
+            "not_applicable with the reason)."
+        )
+    return failures
+
+
 def gate_failures(phase: str, facts: dict[str, Any]) -> list[str]:
     """What still stands between ``phase`` and the next one. Pure."""
     budget_ended = bool(facts.get("budget_ended"))
@@ -144,6 +254,7 @@ def gate_failures(phase: str, facts: dict[str, Any]) -> list[str]:
                 "recon recorded nothing: save what was mapped (create_note or record_coverage) "
                 "so later agents build on it instead of rediscovering it"
             )
+        failures.extend(inventory_failures(facts))
     elif phase == "threat_model":
         if not facts.get("threat_models"):
             failures.append("no threat model is saved for any target (save_threat_model)")
@@ -157,15 +268,9 @@ def gate_failures(phase: str, facts: dict[str, Any]) -> list[str]:
                 f"{facts['open_static']} static candidate(s) are still open "
                 "(close_static_candidates)"
             )
-        unattempted = facts.get("unattempted_core_classes") or []
-        if unattempted and not budget_ended:
-            failures.append(
-                f"{len(unattempted)} core web risk class(es) were never attempted: "
-                f"{', '.join(unattempted)}. Testing is still open, so dispatch a hunter for "
-                "each — or, if one truly cannot apply to this target, record it with "
-                "record_coverage(outcome='not_applicable') and a reason. A breadth scan must "
-                "disposition every core class, not skip whole OWASP categories silently."
-            )
+        # Recon may have been skipped, and endpoints keep turning up during testing.
+        failures.extend(inventory_failures(facts))
+        failures.extend(coverage_failures(facts))
     elif phase == "validation" and not budget_ended:
         waiting = int(facts.get("pending_validations") or 0)
         if waiting or facts.get("active_validators"):

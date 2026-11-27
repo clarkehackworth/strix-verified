@@ -205,6 +205,18 @@ class VerificationSettings(BaseSettings):
     call_graph: bool = Field(default=True, alias="STRIX_CALL_GRAPH")
     # Track the scan as explicit phases with completion checks and budget shares.
     phases: bool = Field(default=True, alias="STRIX_PHASES")
+    # Standard and deep scans: refuse to close testing, or to finish, while a core
+    # risk class or an inventoried endpoint has no disposition in the coverage
+    # ledger. Applies to interactive scans too. Off: the gaps are only reported.
+    coverage_gate: bool = Field(default=True, alias="STRIX_COVERAGE_GATE")
+    # How many cleared write-endpoint negatives a standard/deep scan must have a
+    # second agent re-test before testing closes. 0 disables negative spot-checks.
+    negative_recheck_sample: int = Field(default=5, ge=0, alias="STRIX_NEGATIVE_RECHECK_SAMPLE")
+    # Fraction of all cleared endpoint negatives to re-test, when larger than the
+    # flat sample above. Capped at 25 re-tests so a big surface cannot explode cost.
+    negative_recheck_fraction: float = Field(
+        default=0.2, ge=0.0, le=1.0, alias="STRIX_NEGATIVE_RECHECK_FRACTION"
+    )
     # Verbatim, redacted LLM request/response log (opt-in).
     audit_log: bool = Field(default=False, alias="STRIX_AUDIT_LOG")
 

@@ -254,6 +254,9 @@ ignore = [
 "strix/interface/run_tools.py" = ["T201", "PLC0415", "PERF401", "TC003"]
 # Copied into the sandbox and run with its python3: a plain stdlib script.
 "strix/tools/static_candidates/callgraph_sandbox.py" = ["PTH", "T201", "UP031"]
+"strix/tools/endpoints/routes_sandbox.py" = ["PTH", "T201", "UP031", "E501", "PLR0912", "PERF401"]
+"strix/tools/endpoints/tools.py" = ["PLC0415"]
+"strix/tools/endpoints/prepass.py" = ["PLC0415"]
 "strix/tools/phases/tools.py" = ["PLC0415"]
 "strix/core/source_analysis.py" = ["PLC0415"]
 "strix/tools/static_candidates/prepass.py" = ["PLC0415"]
@@ -261,6 +264,7 @@ ignore = [
 "strix/interface/disposition_cli.py" = ["T201", "PLR0911"]
 "tests/test_runs_phases_tiers.py" = ["ARG001"]
 "tests/test_finding_history.py" = ["PLC0415", "TC003"]
+"tests/test_endpoint_inventory.py" = ["PLC0415", "SLF001"]
 "tests/test_scope_static_audit.py" = ["PLC0415"]
 "tests/test_validation_and_roles.py" = ["PLC0415"]
 "tests/test_tool_call_limits.py" = ["N802", "SLF001"]
@@ -305,7 +309,7 @@ ignore = [
 "strix/tools/todo/tools.py" = ["TC002"]
 "strix/tools/thinking/tool.py" = ["TC002"]
 "strix/tools/web_search/tool.py" = ["TC002"]
-"strix/tools/proxy/tools.py" = ["TC002", "PLR0911"]
+"strix/tools/proxy/tools.py" = ["TC002", "PLR0911", "PLC0415"]
 # The generated Caido GraphQL schema is slow to import, so the SDK is imported
 # on first proxy call instead of at module scope (keeps it off the launch path).
 "strix/tools/proxy/caido_api.py" = ["PLC0415"]

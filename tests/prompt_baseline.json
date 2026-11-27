@@ -1,6 +1,6 @@
 {
-  "fingerprint": "aaddc619791f7bea",
-  "chars": 840587,
-  "benchmark": "Incident mcontrolprogram_0b66 (stalled SSH bypass worker stopped, replacement ruled_out without re-testing): root prompt rule to message stalled children, hand salvaged output to replacements and re-run their tests; coverage salvage-entry note. Not yet re-measured with a scan.",
+  "fingerprint": "66e203e0aca05484",
+  "chars": 852606,
+  "benchmark": "Coverage-gap work: endpoint inventory (recon seed from static routes + proxy-observed reconciliation), write-endpoint input-check gate, negative spot-check gate, tightened access-control match and not_applicable contradiction check, cryptographic_weakness + vulnerable_components core classes, per-agent risk-skill cap. Prompt growth 1.4% (under 2% limit). Not yet re-measured with a scan.",
   "growth_reason": null
 }

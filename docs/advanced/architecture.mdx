@@ -75,6 +75,20 @@ Before any agent starts, for source (white-box) targets:
    (`~/.strix/cache/static-closures.json`). About one carried closure in five is
    reopened for a spot re-check each run, a different fifth each time.
 
+4. **Source scan seed** (fresh scans, not diff-scoped). A stdlib script
+   (`strix/tools/endpoints/routes_sandbox.py`) run in the sandbox returns
+   `{routes, manifests, crypto_sinks}`. Routes come from verb declarations
+   (Express/Koa/Fastify, NestJS, Next.js, Flask, FastAPI, Django, Go routers,
+   Spring, JAX-RS, Rails, Laravel, Symfony, ASP.NET), `app.use` mounts,
+   finale/epilogue auto-REST resources, OpenAPI documents, and client-side SPA
+   route tables (Angular/React) — seeded into the inventory as **unverified**
+   leads (a git target also starts from the branch's saved `endpoints.json`,
+   keeping an endpoint verified while its handler file is unchanged). Manifests
+   and weak-crypto sinks each open one `needs_follow_up` coverage row
+   (`strix/report/class_seeds.py`), so the vulnerable-components and
+   cryptographic-weakness classes are accounted for per artifact, not cleared
+   by a single row.
+
 The runner also configures the audit log, scope allowlist, model tiers, and
 phase state, then hands the root agent its task.
 
@@ -135,20 +149,75 @@ a class is one row plus a skill file in `strix/skills/vulnerabilities/`.
 agent carried the skill, or a coverage row records it (including
 `not_applicable` with a reason).
 
-Current core set (32): agentic_system_security, authentication_jwt,
-broken_function_level_authorization, business_logic, clickjacking,
-client_side_controls, cors, csrf, header_injection, http_request_smuggling,
-idor, information_disclosure, input_validation, insecure_deserialization,
-insecure_file_uploads, llm_prompt_injection, mass_assignment, nosql_injection,
-open_redirect, path_traversal_lfi_rfi, prototype_pollution,
-query_language_injection, race_conditions, rce, sql_injection, ssrf, ssti,
-weak_password_detection, web_cache_deception, web_cache_poisoning, xss, xxe.
+Current core set (36): agentic_system_security, authentication_jwt, broken_function_level_authorization, business_logic, clickjacking, client_side_controls, cors, cryptographic_weakness, csrf, delegated_access, denial_of_service, graphql_authorization, header_injection, http_request_smuggling, idor, information_disclosure, input_validation, insecure_deserialization, insecure_file_uploads, llm_prompt_injection, mass_assignment, nosql_injection, open_redirect, path_traversal_lfi_rfi, prototype_pollution, query_language_injection, race_conditions, rce, sql_injection, ssrf, ssti, weak_password_detection, web_cache_deception, web_cache_poisoning, xss, xxe. White-box scans also require vulnerable_components (dependency CVEs and supply-chain hygiene), ci_cd_pipeline_security and mobile_application_security.
 
-Two gap checks feed the report and `coverage.json`:
+Two gap checks feed the report and `coverage.json`, and both block the testing
+gate:
 
-- `dispatch_coverage_gaps` — core classes that never got an agent **or** a row
-  (blocks the testing gate).
+- `dispatch_coverage_gaps` — core classes that never got an agent **or** a row.
 - `skill_coverage_gaps` — classes an agent carried but never recorded.
+
+A row dispositions a class only when it names the class in `risk_area` (a
+surface or finding title that mentions it does not count) and is one of: a
+`not_applicable` row with its reason, a row recorded by an agent holding the
+class's skill (assigned by `create_agent` or loaded with `load_skill`), or a row
+carried unchanged from an earlier run. `create_agent` refuses more than 2
+vulnerability-class skills per agent in a deep scan and 3 in a standard scan.
+
+### Endpoint inventory
+
+Code: `strix/report/endpoints.py`, `strix/tools/endpoints/`
+
+The inventory is the denominator the ledger lacks: one record per entry point
+(method and path, auth requirement, inputs, outputs, handler). Agents build it
+during recon with `record_endpoints`, read it with `list_endpoints`, and drop
+mistaken seeds with `remove_endpoints`. Each method on a path is its own
+endpoint.
+
+Coverage rows are joined to it on method and path, read from the row's
+`surface` and `operations`. A path written without a method counts only when
+the inventory has a single method on that path. `record_coverage` returns the
+endpoints a row counts for. In standard and deep scans (`STRIX_COVERAGE_GATE`):
+
+- recon does not close while the inventory is empty or holds unverified seeds;
+- testing does not close while an endpoint has no row (`endpoint_untested`),
+  no row whose risk area is an authentication or authorization check
+  (`endpoint_access_control_unchecked`), or — for a state-changing method —
+  no row that exercised its input (`endpoint_input_unchecked`: injection,
+  validation, mass assignment, business logic). A row that names a payload
+  attack does not count as the access-control check, so an injection test on
+  a login does not satisfy the authz requirement.
+
+`finish_scan` applies the same checks in a scan without phases (interactive),
+so the gate no longer depends on running headless. Budget exhaustion lifts
+them, and the gaps are published in `coverage.json` instead. Diff-scoped scans
+answer for risk classes but not for endpoints.
+
+The inventory is written to the run as `endpoints.json` and `endpoints.md`, and
+to the branch's knowledge folder, where the next scan mounts `endpoints.md` and
+starts its inventory from `endpoints.json`.
+
+The inventory is also reconciled against the proxy at each phase gate: every
+`{method, path}` the scan actually sent (shell, browser or replay) that is on
+an in-scope host and is not a static asset is folded in as a verified lead,
+with id-valued path segments collapsed. Completeness therefore does not rest on
+an agent remembering to record what it touched.
+
+Negative spot-checks: a validator re-checks every filed finding, but nothing
+re-checks a `no_issue_found`. At the testing gate a deterministic sample of
+cleared results — across read **and** write endpoints, writes ordered first —
+must each be re-tested by a *different* agent than recorded it (the row's
+revision history carries the second author) before testing closes. The sample
+is the larger of `STRIX_NEGATIVE_RECHECK_SAMPLE` (default 5) and
+`STRIX_NEGATIVE_RECHECK_FRACTION` (default 0.2) of all cleared rows, capped at
+25. Client-side SPA routes (`SPA` method) need a coverage row but no
+access-control or input row — their access control is tested through
+`client_side_controls`. Per-artifact class seeds (one row per dependency
+manifest and per weak-crypto sink) must each be resolved off `needs_follow_up`
+before testing closes.
+
+A `not_applicable` is refused when the inventory contradicts it — prompt
+injection cannot be waived while a chat/LLM endpoint is on record.
 
 ## 5. Filing a finding
 
@@ -271,7 +340,9 @@ Per run, in `strix_data/runs/<run>/`:
 | `vulnerabilities.json`, `vulnerabilities/*.md` | `poc_verification`, `validation`, `reachability`, axes, fidelity |
 | `findings.sarif` | `properties.strix.verification`, axes |
 | `run.json` | `verification_summary`, `source_refs`, phase history, `out_of_scope_hosts`, prompt fingerprint, `max_budget_usd` |
-| `coverage.json` | dispatch and skill gaps |
+| `coverage.json` | dispatch, skill and endpoint gaps; `summary.endpoints` |
+| `endpoints.json`, `endpoints.md` | the endpoint inventory and what each endpoint was tested for |
+| | `endpoint_input_unchecked` and `negative_unverified` gaps |
 | `funnel.json`, `corroboration.json`, `reprove.json` | from the insight commands |
 | `llm_audit.jsonl` | with `STRIX_AUDIT_LOG`: redacted verbatim exchanges, tagged by agent |
 

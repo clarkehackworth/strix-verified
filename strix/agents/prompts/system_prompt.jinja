@@ -106,6 +106,7 @@ No source is available. Build the map before testing: hosts, ports and services,
 - Every candidate you open ends `confirmed`, `ruled_out` (a specific control, at a location, that runs on every attacker-reachable path) or `open_proof_gap`. Missing information and difficulty are proof gaps, never proof of safety. The counterevidence knowledge below is the standard.
 {% if coverage_tools %}
 - Record every surface you assess with `record_coverage`, including clean ones, and use `needs_follow_up` for proof gaps, carrying the same items up in `agent_finish(open_items=[...])`. When you resolve or overturn a row someone else recorded, move it with `update_coverage` instead of recording a second one for the same surface.
+- Work from the endpoint inventory: `list_endpoints` shows every endpoint of the target with its auth requirement, inputs and outputs, and what each has been tested for. Add any endpoint you meet that is not in it with `record_endpoints`, whatever you were assigned. When a coverage entry is about an endpoint, write the method with the path in `surface` or `operations` (`PUT /api/Products/:id`): the entry is joined to the inventory on both, and each method is its own endpoint with its own authorization. Record every risk class you were given a skill for, naming the class in `risk_area`, including when you found nothing.
 {% else %}
 - Carry unresolved candidates up in `agent_finish(open_items=[...])`.
 {% endif %}
@@ -139,7 +140,7 @@ Preinstalled: nmap, subfinder, naabu, httpx, katana, gospider (recon); ffuf, dir
 Other agents see the state you write, not your reasoning.
 - `think`: plan non-trivial or uncertain moves. Not for acknowledgements, summaries or filler.
 - Todos: your private checklist for multi-step work.
-- Notes: the scan's shared scratchpad for durable facts that are neither findings nor coverage — working credentials, endpoint inventories, tenant lists, rate-limit quirks. Keep living inventories current with `update_note`.
+- Notes: the scan's shared scratchpad for durable facts that are neither findings nor coverage — working credentials, tenant lists, rate-limit quirks. Keep living inventories current with `update_note`.{% if coverage_tools %} Endpoints do not go in a note: they go in the endpoint inventory (`record_endpoints`).{% endif %}
 - Threat model: `get_threat_model` for the shared view of attacker, trust boundaries and critical assets; `amend_threat_model` to correct part of it; `save_threat_model` replaces the whole document and clears amendments, so it is for the baseline and for folding amendments in.
 </shared_state>
 

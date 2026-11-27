@@ -17,6 +17,7 @@ from strix.core import phases
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal, salvage_suffix
 from strix.core.hooks import LLM_TURN_KEY
+from strix.report.coverage import risk_skill_limit_error
 from strix.report.state import get_global_report_state
 from strix.skills import validate_requested_skills
 
@@ -507,6 +508,13 @@ _VALIDATOR_HANDS_OFF = (
 )
 
 
+def _risk_skill_error(skills: list[str]) -> str | None:
+    """Refuse a hunter spread over more risk classes than the scan mode allows."""
+    state = get_global_report_state()
+    scan_mode = str(getattr(state, "run_record", {}).get("scan_mode") or "")
+    return risk_skill_limit_error(skills, scan_mode)
+
+
 @function_tool(timeout=120)
 async def create_agent(  # noqa: PLR0911
     ctx: RunContextWrapper,
@@ -531,7 +539,8 @@ async def create_agent(  # noqa: PLR0911
 
     - Most agents need at least one ``skill`` to be useful.
     - Aim for **1-3 related skills** per agent. Up to 5 only when the
-      task genuinely spans them.
+      task genuinely spans them. Vulnerability-class skills are capped
+      lower: 2 per agent in a deep scan, 3 in a standard scan.
     - One skill = most focused (e.g., XSS-only). Five skills = upper
       bound.
     - Match the ``name`` to the focus (``XSS Specialist``,
@@ -601,7 +610,7 @@ async def create_agent(  # noqa: PLR0911
         )
 
     skill_list = list(skills or [])
-    skill_error = validate_requested_skills(skill_list)
+    skill_error = validate_requested_skills(skill_list) or _risk_skill_error(skill_list)
     if skill_error:
         return json.dumps(
             {"success": False, "error": skill_error, "agent_id": None},

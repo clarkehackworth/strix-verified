@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from agents import RunContextWrapper, function_tool
 
+from strix.core.agents import coordinator_from_context
 from strix.skills import load_skills, validate_requested_skills
 
 
@@ -36,5 +37,9 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
     )
     if not contents:
         return "load_skill: no content loaded for requested skills."
+    coordinator = coordinator_from_context(context)
+    agent_id = context.get("agent_id")
+    if coordinator is not None and isinstance(agent_id, str):
+        await coordinator.record_loaded_skills(agent_id, list(contents))
     sections = [f"## Skill: {name}\n\n{body}" for name, body in contents.items()]
     return "\n\n---\n\n".join(sections)

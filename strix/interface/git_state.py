@@ -353,7 +353,7 @@ def _branch_findings(
     return prior, changed_since, specs
 
 
-def load_context(
+def load_context(  # noqa: PLR0912
     current: list[dict[str, Any]],
     run_dir: Path,
     retest: set[str] | None = None,
@@ -400,6 +400,7 @@ def load_context(
             + (f" of project '{source}'" if source != name else "")
             + "."
         )
+        changed_files: set[str] | None = set()
         for ref in current:
             then = next(
                 (r for r in known.get("refs") or [] if r.get("repo_id") == ref["repo_id"]), None
@@ -408,6 +409,10 @@ def load_context(
                 lines.append(f"  {ref['origin']}: not covered by these documents.")
                 continue
             files = changed(ref["repo_id"], str(then["sha"]))
+            if files is None or changed_files is None:
+                changed_files = None
+            else:
+                changed_files.update(files)
             if files is None:
                 lines.append(
                     f"  {ref['origin']} @ {str(then['sha'])[:12]}: that commit is gone, so what "
@@ -418,6 +423,16 @@ def load_context(
             lines.append(
                 f"  {ref['origin']} @ {str(then['sha'])[:12]}: files changed since "
                 f"({len(files)}): {shown or 'none'}"
+            )
+        carried = knowledge.seed_endpoints(
+            run_dir, Path(known["dir"]), f"run '{known.get('run')}'", changed_files
+        )
+        if carried:
+            lines.append(
+                f"  The endpoint inventory starts from that run's {carried} endpoint(s) "
+                "(list_endpoints). One whose handler file changed since, or that was never "
+                "confirmed, is marked unverified: confirm it against the code and the live "
+                "target and record it again with record_endpoints, or remove it."
             )
     if specs:
         lines.extend(
@@ -478,6 +493,10 @@ def load_context(
             '- Inputs and outputs: a wiki note titled "input-output". For an API, each endpoint '
             "with its parameters and response format; for a CLI, its commands, flags, "
             "streams and exit codes; for another kind of program, the equivalent.",
+            "- Endpoints: endpoints.md is generated from the endpoint inventory, so keep the "
+            "inventory current with record_endpoints and remove_endpoints instead of writing "
+            "a note for it. Every endpoint, with its auth requirement, inputs and outputs, "
+            "belongs there; input-output is the narrative reference built on it.",
             "- Any other long-lived document: one wiki note each, titled by its name.",
         ]
     )

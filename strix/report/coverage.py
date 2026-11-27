@@ -231,6 +231,37 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     "ssti": (True, ("ssti", "template injection")),
     "subdomain_takeover": (False, ("subdomain takeover",)),
     "weak_password_detection": (True, ("password", "credential", "brute force")),
+    "cryptographic_weakness": (
+        True,
+        (
+            "cryptograph",
+            "weak hash",
+            "md5",
+            "sha1",
+            "insecure random",
+            "predictable token",
+            "ecb mode",
+            "weak cipher",
+            "static iv",
+            "hardcoded iv",
+            "broken crypto",
+        ),
+    ),
+    "vulnerable_components": (
+        False,
+        (
+            "vulnerable component",
+            "vulnerable dependency",
+            "vulnerable library",
+            "known cve",
+            "outdated library",
+            "outdated dependency",
+            "supply chain",
+            "typosquat",
+            "dependency confusion",
+            "malicious package",
+        ),
+    ),
     "web_cache_deception": (
         True,
         ("web cache deception", "cache deception", "path confusion"),
@@ -259,7 +290,7 @@ CORE_WEB_CLASSES: frozenset[str] = frozenset(
 #: too (``not_applicable`` when the repository has no such code), a black-box
 #: scan cannot see them at all.
 WHITEBOX_CORE_CLASSES: frozenset[str] = frozenset(
-    {"ci_cd_pipeline_security", "mobile_application_security"}
+    {"ci_cd_pipeline_security", "mobile_application_security", "vulnerable_components"}
 )
 
 
@@ -320,6 +351,27 @@ def _risk_skill_names() -> frozenset[str]:
         return frozenset()
 
 
+#: Vulnerability-class skills one agent may be given, by scan mode. A hunter
+#: handed more samples each class and closes the rest by analogy.
+RISK_SKILL_LIMITS: dict[str, int] = {"deep": 2, "standard": 3}
+
+
+def risk_skill_limit_error(skills: list[str], scan_mode: str) -> str | None:
+    """Why ``skills`` is too wide for one agent in this scan mode, or ``None``."""
+    limit = RISK_SKILL_LIMITS.get(scan_mode.lower())
+    risk_skills = _risk_skill_names()
+    held = [skill for skill in skills if _skill_leaf(skill) in risk_skills]
+    if limit is None or len(held) <= limit:
+        return None
+    return (
+        f"A {scan_mode.lower()} scan gives each agent at most {limit} vulnerability-class "
+        f"skills; this one was given {len(held)} ({', '.join(held)}). An agent holding that "
+        "many samples each class instead of hunting it. Split them across agents, pairing "
+        "only classes that share a surface. Tooling, framework and technology skills do not "
+        "count toward the limit."
+    )
+
+
 def agents_from_graph(graph: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten the coordinator snapshot into one record per agent."""
     statuses = graph.get("statuses")
@@ -341,8 +393,12 @@ def agents_from_graph(graph: dict[str, Any]) -> list[dict[str, Any]]:
     for agent_id, status in statuses.items():
         raw_meta = metadata.get(agent_id)
         meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-        raw_skills = meta.get("skills")
-        skills: list[Any] = raw_skills if isinstance(raw_skills, list) else []
+        # Skills assigned at creation, then any the agent loaded for itself.
+        skills: list[Any] = []
+        for key in ("skills", "loaded_skills"):
+            raw_skills = meta.get(key)
+            skills.extend(s for s in (raw_skills if isinstance(raw_skills, list) else []))
+        skills = list(dict.fromkeys(skills))
         agents.append(
             {
                 "agent_id": agent_id,
@@ -364,9 +420,46 @@ def _skill_phrasings(skill: str) -> list[list[str]]:
 
 
 def _entry_is_about(entry: dict[str, Any], phrasings: list[list[str]]) -> bool:
-    """True when a ledger row plausibly concerns any phrasing of a risk class."""
-    haystack = _normalized(f"{entry.get('risk_area', '')} {entry.get('surface', '')}")
+    """True when a ledger row's risk area names any phrasing of a risk class.
+
+    Only ``risk_area`` is read. A surface that happens to contain the word (a
+    finding titled "... JWT auth bypass", a variant sweep quoting it) says the
+    class came up, not that anyone tested for it.
+    """
+    haystack = _normalized(str(entry.get("risk_area", "")))
     return any(all(term in haystack for term in terms) for terms in phrasings)
+
+
+def _carriers(agents: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Agent ids per risk skill they were equipped with."""
+    carriers: dict[str, set[str]] = {}
+    for agent in agents:
+        for skill in agent["skills"]:
+            carriers.setdefault(_skill_leaf(skill), set()).add(str(agent.get("agent_id")))
+    return carriers
+
+
+def _dispositioned(skill: str, entries: list[dict[str, Any]], carrier_ids: set[str]) -> bool:
+    """Whether the ledger accounts for a risk class.
+
+    One of three rows does it: a ``not_applicable`` naming the class, with
+    the reason it cannot apply; a row naming it recorded by an agent equipped
+    with the class's skill; or one carried, unchanged, from an earlier run.
+    A row from an agent that was never given the methodology does not: that
+    is how a class gets marked clean by whoever happened to mention it.
+    """
+    phrasings = _skill_phrasings(skill)
+    for entry in entries:
+        if not _entry_is_about(entry, phrasings):
+            continue
+        carried = entry.get("carried_from")
+        if (
+            entry.get("outcome") == "not_applicable"
+            or str(entry.get("agent_id")) in carrier_ids
+            or (isinstance(carried, dict) and not carried.get("stale"))
+        ):
+            return True
+    return False
 
 
 def skill_coverage_gaps(
@@ -383,26 +476,19 @@ def skill_coverage_gaps(
     if not risk_skills:
         return []
 
-    carriers: dict[str, list[str]] = {}
-    for agent in agents:
-        for skill in agent["skills"]:
-            leaf = _skill_leaf(skill)
-            if leaf in risk_skills:
-                carriers.setdefault(leaf, []).append(str(agent["agent_name"]))
-
+    names = {str(agent.get("agent_id")): str(agent["agent_name"]) for agent in agents}
     gaps: list[dict[str, Any]] = []
-    for skill, agent_names in sorted(carriers.items()):
-        phrasings = _skill_phrasings(skill)
-        if any(_entry_is_about(entry, phrasings) for entry in entries):
+    for skill, agent_ids in sorted(_carriers(agents).items()):
+        if skill not in risk_skills or _dispositioned(skill, entries, agent_ids):
             continue
         gaps.append(
             {
                 "kind": "unrecorded_risk_class",
                 "risk_area": skill.replace("_", " "),
                 "detail": (
-                    f"Agent(s) {', '.join(sorted(set(agent_names)))} were assigned the "
-                    f"'{skill}' skill, but no coverage entry records this class being "
-                    "assessed. Treat it as unexamined, not as clean."
+                    f"Agent(s) {', '.join(sorted(names[i] for i in agent_ids))} were equipped "
+                    f"with the '{skill}' skill, but none of them recorded a coverage entry "
+                    "naming this class in its risk area. Treat it as unexamined, not as clean."
                 ),
             }
         )
@@ -428,17 +514,14 @@ def dispatch_coverage_gaps(
     use to refuse a scan that simply never looked at whole OWASP categories.
     """
     risk_skills = _risk_skill_names()
-    carried = {_skill_leaf(skill) for agent in agents for skill in agent["skills"]}
+    carriers = _carriers(agents)
     gaps: list[dict[str, Any]] = []
     for skill in sorted(applicable):
         # Intersect with real skills so a renamed/removed skill never conjures
         # a phantom gap the agent has no way to close.
         if risk_skills and skill not in risk_skills:
             continue
-        if skill in carried:
-            continue
-        phrasings = _skill_phrasings(skill)
-        if any(_entry_is_about(entry, phrasings) for entry in entries):
+        if skill in carriers or _dispositioned(skill, entries, set()):
             continue
         gaps.append(
             {
@@ -447,8 +530,8 @@ def dispatch_coverage_gaps(
                 "detail": (
                     f"'{skill.replace('_', ' ')}' is a core risk class, but no agent was "
                     "equipped for it and no coverage entry records it — it was never attempted. "
-                    "Dispatch a hunter, or if it truly cannot apply here record it "
-                    "not_applicable with a reason."
+                    "Dispatch a hunter with the skill, or if it truly cannot apply here record "
+                    "it not_applicable with a reason."
                 ),
             }
         )
@@ -555,8 +638,12 @@ def build_coverage_document(
     agent_graph: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exit_reason: str | None = None,
+    endpoints: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
+    from strix.report import endpoints as inventory  # noqa: PLC0415
+
+    endpoints = endpoints or []
     agents = agents_from_graph(agent_graph)
     skills_exercised = sorted(
         {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
@@ -588,6 +675,7 @@ def build_coverage_document(
         *dispatch_coverage_gaps(entries, agents, core_classes_for(run_record)),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
+        *inventory.endpoint_gaps(endpoints, entries),
     ]
 
     return {
@@ -607,6 +695,7 @@ def build_coverage_document(
             "outcomes": _outcome_counts(entries),
             "findings_filed": len(vulnerability_reports),
             "gaps": len(gaps),
+            **({"endpoints": inventory.summary(endpoints, entries)} if endpoints else {}),
         },
         "machine_observed": {
             "agents": agents,

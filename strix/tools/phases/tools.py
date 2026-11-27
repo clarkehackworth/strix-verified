@@ -53,36 +53,108 @@ async def gather_facts(inner: dict[str, Any]) -> tuple[dict[str, Any], float]:
             1 for r in reports if _validation_pending(r.get("validation") or {})
         ),
         "budget_ended": budget_ended,
-        "unattempted_core_classes": await _unattempted_core_classes(inner, coordinator, state),
+        **await _coverage_facts(inner, coordinator, state),
     }
     return facts, (state.get_total_llm_cost() if state is not None else 0.0)
 
 
-async def _unattempted_core_classes(
-    inner: dict[str, Any], coordinator: Any, state: Any
-) -> list[str]:
-    """Core web risk classes with neither an agent nor a coverage row.
+async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -> dict[str, Any]:
+    """What the coverage gate checks: risk classes and endpoints with no disposition.
 
     Only enforced for breadth-oriented modes (``standard`` / ``deep``). Quick
-    and diff scans are deliberately narrow, so forcing a disposition on every
-    OWASP category there would be wrong — they still get the advisory warning
-    at ``finish_scan``, just not a phase block.
+    scans are deliberately narrow, so forcing a disposition on every OWASP
+    category and every endpoint there would be wrong — they still get the
+    advisory warning at ``finish_scan``, just not a block. A diff-scoped scan
+    answers for the risk classes but not for endpoints the change did not touch.
     """
-    scan_mode = ""
-    if state is not None:
-        scan_mode = str(getattr(state, "run_record", {}).get("scan_mode") or "").lower()
-    if scan_mode not in {"standard", "deep"}:
-        return []
-    from strix.report.coverage import agents_from_graph, core_classes_for, dispatch_coverage_gaps
+    from strix.config import load_settings
+
+    record = getattr(state, "run_record", None) or {}
+    scan_mode = str(record.get("scan_mode") or "").lower()
+    if scan_mode not in {"standard", "deep"} or not load_settings().verification.coverage_gate:
+        return {}
+    if not inner.get("coverage_tools", True):
+        return {}  # no ledger tools in this run: nothing an agent could do about a gap
+    from strix.report import class_seeds
+    from strix.report import endpoints as inventory
+    from strix.report.coverage import (
+        agents_from_graph,
+        core_classes_for,
+        dispatch_coverage_gaps,
+        skill_coverage_gaps,
+    )
     from strix.tools.coverage.tools import get_coverage_entries
+    from strix.tools.endpoints.tools import get_endpoints
 
     graph = await coordinator.snapshot() if coordinator is not None else {}
-    gaps = dispatch_coverage_gaps(
-        get_coverage_entries(),
-        agents_from_graph(graph),
-        core_classes_for(getattr(state, "run_record", None)),
+    entries = get_coverage_entries()
+    agents = agents_from_graph(graph)
+    facts: dict[str, Any] = {
+        "unattempted_core_classes": [
+            str(gap["risk_area"])
+            for gap in dispatch_coverage_gaps(entries, agents, core_classes_for(record))
+        ],
+        "unrecorded_risk_classes": [
+            str(gap["risk_area"]) for gap in skill_coverage_gaps(entries, agents)
+        ],
+    }
+    diff_scope = record.get("diff_scope")
+    if isinstance(diff_scope, dict) and diff_scope.get("active"):
+        return facts
+    await _reconcile_observed_endpoints(inner)
+    endpoints = get_endpoints()
+    gaps = inventory.endpoint_gaps(endpoints, entries)
+    live = inventory.live(endpoints)
+    settings = load_settings().verification
+    facts.update(
+        endpoints_required=True,
+        endpoint_count=len(live),
+        unverified_endpoints=sum(1 for e in live if not e.get("verified")),
+        inventory_waived=inventory.inventory_waived(entries),
+        untested_endpoints=[g["surface"] for g in gaps if g["kind"] == "endpoint_untested"],
+        access_unchecked_endpoints=[
+            g["surface"] for g in gaps if g["kind"] == "endpoint_access_control_unchecked"
+        ],
+        input_unchecked_endpoints=[
+            g["surface"] for g in gaps if g["kind"] == "endpoint_input_unchecked"
+        ],
+        negative_rechecks=[
+            g["detail"]
+            for g in inventory.negative_recheck_gaps(
+                endpoints,
+                entries,
+                sample=settings.negative_recheck_sample,
+                fraction=settings.negative_recheck_fraction,
+            )
+        ],
+        unresolved_class_seeds=class_seeds.unresolved_seeds(entries),
     )
-    return [str(gap["risk_area"]) for gap in gaps]
+    return facts
+
+
+async def _reconcile_observed_endpoints(inner: dict[str, Any]) -> None:
+    """Fold endpoints the scan actually hit (per the proxy) into the inventory.
+
+    Completeness of the inventory must not rest on an agent remembering to
+    record what it touched. Observed traffic is self-confirming (it got a
+    response), so each new one is seeded verified; it still needs a coverage
+    entry, so it shows up under the untested gate until tested.
+    """
+    from strix.report.endpoints import INVENTORY_WAIVER_SURFACE
+    from strix.tools.coverage.tools import get_coverage_entries
+    from strix.tools.endpoints.tools import observed_source_seed
+    from strix.tools.proxy.tools import observed_endpoints
+
+    # A scan that waived the inventory ("no network interface") gets no proxy seed.
+    if any(
+        e.get("outcome") == "not_applicable"
+        and INVENTORY_WAIVER_SURFACE in str(e.get("surface") or "").lower()
+        for e in get_coverage_entries()
+    ):
+        return
+    observed = await observed_endpoints(inner)
+    if observed:
+        observed_source_seed(observed)
 
 
 @function_tool(timeout=30)
@@ -94,12 +166,16 @@ async def advance_phase(ctx: RunContextWrapper, summary: str) -> str:
     system runs on recorded facts; when it fails, the response lists what is
     unmet. ``finish_scan`` is accepted only once every remaining check passes.
 
-    - recon: something mapped is on record (a note or a coverage entry).
+    - recon: something mapped is on record (a note or a coverage entry) and
+      (standard/deep scans) the endpoint inventory is built: every endpoint
+      recorded with ``record_endpoints``, every seeded one verified or removed.
     - threat_model: a threat model is saved.
     - testing: no agents still running; every static candidate closed; and
       (standard/deep scans) every core web risk class either tested or
       recorded not_applicable — dispatch is still possible here, so a class
-      that never got an agent blocks the advance until you cover it.
+      that never got an agent blocks the advance until you cover it; and
+      every inventoried endpoint named by a coverage entry, including one
+      for authentication/authorization on that exact method and path.
       After this, no new agents can be spawned.
     - validation: every finding's validator has recorded its verdict.
 

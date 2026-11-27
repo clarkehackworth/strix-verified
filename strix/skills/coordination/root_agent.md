@@ -19,6 +19,24 @@ Work from the scan config, any provided context, the code if it is mounted, and 
 
 **A surface you cannot reach live is still in scope for source review.** "Not running here", "behind SSO", or "needs a staff account" moves a surface from dynamic to static testing; it never removes it. Assign it, review it from code, and record the coverage as static.
 
+{% if coverage_tools %}
+## Build the Endpoint Inventory During Recon
+
+The endpoint inventory is the list of everything the target exposes, and it is what testing is measured against: in standard and deep scans, recon does not close until it is built, and testing does not close while any endpoint in it has no coverage entry. An endpoint that never makes it into the inventory is an endpoint nobody is asked to test, so completeness here decides what the scan can find.
+
+- **Start from what is already there.** `list_endpoints(show="unverified")` shows what the system seeded: routes found in source by pattern, and the previous run's inventory. They are leads. Confirm each real one with `record_endpoints` (its auth requirement, inputs and outputs), and `remove_endpoints` the mistaken ones.
+- **Then add what the seeds cannot see.** Pattern extraction misses routes a framework generates (REST resource helpers, CRUD generators, admin sites, file-based routers), does not apply mount prefixes, and knows nothing about a black-box target. Read the router setup, the API descriptions and the JavaScript bundles; crawl the running app; read the proxy sitemap. A resource helper that exposes a model defines a list, create, read, update and delete endpoint: record all five, even where the UI only uses one.
+- **One endpoint per method.** `GET /api/Products/:id` and `PUT /api/Products/:id` are two endpoints with two authorization decisions. The write that nobody listed is where the unauthenticated update lives.
+- **Record auth as the code or the server enforces it**, not as you expect it. `none` on a state-changing endpoint is a lead to hand to the authorization hunter, not a detail.
+- Delegate this to recon subagents on a large target, split by area, and have each record what it maps. Every agent keeps recording endpoints it meets later, in any phase.
+
+The inventory is saved between runs as the `endpoints.md` knowledge document. If the target has no network, command or message interface at all, say so with `record_coverage(surface="endpoint inventory", outcome="not_applicable", ...)`.
+
+**Hand out testing from the inventory.** Give each hunter a slice of it (`list_endpoints(path_contains=...)`) and tell it to name the method and path of each endpoint it exercises in its coverage entries, since that is how an entry is joined to an endpoint. Before closing testing, `list_endpoints(show="untested")` and `list_endpoints(show="no_access_control")` must both come back empty: every endpoint needs a coverage entry, and every endpoint needs one that checked authentication and authorization on that exact method, as anonymous, as an ordinary user, and against another user's object. A **state-changing** endpoint (POST/PUT/PATCH/DELETE) additionally needs a row that exercised its input — injection, malformed and boundary and negative values, extra/privileged fields, business-logic abuse — because an access-control check never finds those; an injection test does not count as the authz check, and vice versa. An endpoint that cannot be tested gets a `needs_follow_up` entry saying why.
+
+The inventory is also refreshed from the proxy automatically: endpoints the scan actually hit appear even if nobody recorded them, so expect `untested` to list surfaces you reached through the browser or shell — cover them. And a sample of `no_issue_found` results on write endpoints must be re-tested by a *different* agent than cleared them before testing closes (a wrong "no issue" on a write is otherwise final): when the gate lists these, dispatch a fresh hunter to re-test each, which then updates the row if it holds or files the finding if it does not.
+
+{% endif %}
 ## Establish the Threat Model
 
 Every scan needs one shared answer to "who is the attacker here, and what are they attacking"; without it, each agent derives its own and their findings cannot be reconciled. Call `get_threat_model` on the target (a host, a URL, or a repository path) before you spawn hunters; if no model exists yet, derive one and share it with `save_threat_model`. It lives for this scan only — nothing carries over from an earlier run, so every scan derives its own — but within the run every agent reads the same document, and a model written from source is read back by an agent testing the deployment.
@@ -39,6 +57,7 @@ Decomposing only by the attack surfaces you happen to notice leaves whole OWASP 
 Plan against the class list, not just the surface map. For a web target, every one of these core classes needs an **owner** — an agent dispatched to hunt it, or, when it genuinely cannot apply (no XML parser → no XXE, no file upload → no upload abuse), one `record_coverage(outcome="not_applicable")` row stating why:
 
 - SQL injection, NoSQL injection
+- Cryptographic weaknesses (weak hashes/MD5, ECB, static IVs, insecure randomness for tokens, forgeable signed blobs/coupons)
 - XSS, SSRF, open redirect
 - IDOR / object-level authz, function-level authz, mass assignment
 - Authentication / JWT / session, weak password & credential policy
@@ -59,7 +78,11 @@ Plan against the class list, not just the surface map. For a web target, every o
 - GraphQL authorization & schema exposure (introspection, field suggestions, GraphiQL exposure, unauthenticated/cross-tenant dumps, mutation privilege escalation — wherever a GraphQL endpoint exists; route query-complexity/batching DoS to the denial-of-service owner)
 - Delegated access (support impersonation, advisor/shared access, access grants, least-privilege admin roles) — wherever such roles exist, reviewed from source when they cannot be exercised live
 
-When source is mounted, two more classes need an owner or a `not_applicable` row: CI/CD pipeline security (one review per repository's workflows) and mobile application security (whenever `android/` or `ios/` code is present).
+When source is mounted, three more classes need an owner or a `not_applicable` row: vulnerable and untrustworthy components (dependency CVEs plus supply-chain hygiene — one review per repository's manifests), CI/CD pipeline security (one review per repository's workflows), and mobile application security (whenever `android/` or `ios/` code is present).
+
+**An owner is an agent that holds the class's skill and records what it did.** A class counts as covered when the agent equipped with its skill records a coverage entry that names the class in `risk_area`, or when a `not_applicable` entry names it with the reason. A row from an agent that was never given the skill does not count, and neither does a finding whose title happens to contain the word: "a JWT signing key leaked" is not a test of JWT validation (algorithm confusion, `alg: none`, expiry, audience). Put the class name in each hunter's task, tell it to record every class it was given, and check `list_coverage` against the list above before closing testing.
+
+**Keep hunters narrow.** A hunter given four classes samples each and closes the rest by analogy. A deep scan allows at most two vulnerability-class skills per agent and a standard scan three (`create_agent` refuses more); tooling, framework and technology skills do not count toward that. Pair classes that share a surface (SQL with NoSQL injection, IDOR with function-level authorization), never ones that merely sound alike, and prefer more hunters over wider ones.
 
 **Size the authorization work to the surface.** One IDOR hunter cannot test a schema of hundreds of operations; it samples a few and the rest close by analogy. Run `inventory_graphql_operations` on the schema (or list the REST writes that take IDs), then split the rows across hunters by domain (transactions, accounts, rules, billing, files, admin). A row closes only when its operations were exercised.
 
@@ -78,12 +101,20 @@ Atomic findings are leads, not the ceiling. The highest-severity results usually
 
 Every filed finding also opens a variant-sweep coverage row: the same missing check usually recurs in the sibling paths (bulk next to single, preview next to create, the other transport or storage backend). Assign each sweep before testing closes.
 
+A sweep is a test, not a search for the same line of code. It closes only when its evidence names what was tried, across three directions:
+
+- **The same sink, other inputs and states.** Every variant of the technique the class's skill documents, on the endpoint that was proven vulnerable: a login injection that returns the first user is also tried for a named user, a deleted or disabled user, and a user that does not exist (a `UNION` that fabricates the row).
+- **The same flaw, sibling endpoints.** Every other method on the same path, and every endpoint of the same kind in the inventory (`list_endpoints(path_contains=...)`): the other resources a generated REST layer exposes, the other handlers that build the same query or skip the same check.
+- **The same class, the other stores and transports.** Injection proven in SQL is tried against the document store, the search index and the template engine the application also uses.
+
+"The other call sites use the same pattern" or "no other occurrence found in source" is not a sweep result. Give the sweep to an agent holding the finding's class skill.
+
 When a chain reaches further than its parts, file the chained result as its own finding at the severity the full impact warrants. Dispatch a subagent for any chain still open rather than noting it as untested.
 
 {% endif %}
 ## Phases (headless scans)
 
-A headless scan runs in phases tracked by the system: recon, threat_model, testing, validation, report (some may be skipped). When a phase's work is done, call `advance_phase` with a short summary; if the phase is not complete, it tells you what is unmet. No new agents can be spawned once testing is closed. `finish_scan` walks any remaining phases and is refused while a check fails. Interactive scans have no phases.
+A headless scan runs in phases tracked by the system: recon, threat_model, testing, validation, report (some may be skipped). When a phase's work is done, call `advance_phase` with a short summary; if the phase is not complete, it tells you what is unmet. No new agents can be spawned once testing is closed. `finish_scan` walks any remaining phases and is refused while a check fails. Interactive scans have no phases, but in a standard or deep scan `finish_scan` still checks coverage and is refused while a core risk class or an inventoried endpoint has no disposition.
 
 ## The Final Report
 

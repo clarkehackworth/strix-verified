@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from strix.core.paths import KNOWLEDGE_DIR_NAME, runtime_state_dir
 from strix.report import delta, funnel, history, project_report
+from strix.report import endpoints as endpoint_inventory
 from strix.report.writer import atomic_write_text
 
 
@@ -463,7 +464,70 @@ def run_docs(run_dir: Path) -> dict[str, str]:
             slug = re.sub(r"[^a-z0-9]+", "-", str(note.get("title") or "").lower()).strip("-")
             docs[f"{slug or 'notes'}.md"] = str(note["content"]).rstrip() + "\n"
     docs.pop(REPORT_NAME, None)  # generated, never a note's to replace
+    found = _run_endpoints(state_dir)
+    if found:
+        coverage = _load(state_dir / "coverage.json", {})
+        entries = [e for e in coverage.values() if isinstance(e, dict)]
+        # Generated from the inventory, so a note of the same name cannot replace it.
+        docs[endpoint_inventory.ENDPOINTS_DOC] = endpoint_inventory.render_markdown(
+            found, entries, f"run '{run_dir.name}'"
+        )
     return docs
+
+
+def _run_endpoints(state_dir: Path) -> list[dict[str, Any]]:
+    stored = _load(state_dir / endpoint_inventory.ENDPOINTS_JSON, {})
+    if not isinstance(stored, dict):
+        return []
+    return [stored[key] for key in sorted(stored) if isinstance(stored[key], dict)]
+
+
+def seed_endpoints(run_dir: Path, known_dir: Path, label: str, changed: set[str] | None) -> int:
+    """Start a run's endpoint inventory from the branch's. Returns how many were carried.
+
+    An endpoint a previous run verified stays verified while the file its
+    handler is in is unchanged; otherwise it comes back as an unverified lead
+    for recon to confirm. ``changed`` is ``None`` when what changed since is
+    unknown, which trusts nothing. A run that already has an inventory (a
+    resume) is left alone.
+    """
+    dest = runtime_state_dir(run_dir) / endpoint_inventory.ENDPOINTS_JSON
+    prior = _load(known_dir / endpoint_inventory.ENDPOINTS_JSON, [])
+    if dest.exists() or not isinstance(prior, list):
+        return 0
+    carried: dict[str, dict[str, Any]] = {}
+    for endpoint in prior:
+        if not isinstance(endpoint, dict) or endpoint.get("removed"):
+            continue
+        if not endpoint.get("method") or not endpoint.get("path"):
+            continue
+        handler_file = str(endpoint.get("handler") or "").rsplit(":", 1)[0]
+        if changed is None:
+            trusted = False
+        elif handler_file:
+            trusted = not any(
+                handler_file == name or handler_file.endswith(f"/{name}") for name in changed
+            )
+        else:
+            trusted = not changed
+        endpoint_id = f"EP-{len(carried) + 1:04d}"
+        kept = {
+            k: v
+            for k, v in endpoint.items()
+            if k not in {"id", "recorded_by", "updated_at", "removed_by", "carried_from"}
+        }
+        carried[endpoint_id] = {
+            **kept,
+            "id": endpoint_id,
+            "key": endpoint_inventory.endpoint_key(str(kept["method"]), str(kept["path"])),
+            "source": "knowledge",
+            "verified": bool(endpoint.get("verified")) and trusted,
+            "carried_from": label,
+        }
+    if carried:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(dest, json.dumps(carried, ensure_ascii=False, indent=1))
+    return len(carried)
 
 
 def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
@@ -480,6 +544,13 @@ def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
     dest = branch_dir(refs, _record_project(record))
     for name, text in docs.items():
         atomic_write_text(dest / name, text)
+    found = _run_endpoints(runtime_state_dir(run_dir))
+    if found:
+        # The data behind endpoints.md: the next run's inventory starts from it.
+        atomic_write_text(
+            dest / endpoint_inventory.ENDPOINTS_JSON,
+            json.dumps(found, ensure_ascii=False, indent=1),
+        )
     _stamp_branch(dest, refs, run_dir.name)
 
 

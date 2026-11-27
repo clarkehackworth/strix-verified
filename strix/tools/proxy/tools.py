@@ -519,6 +519,115 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+#: Response extensions that mark a static asset rather than an app endpoint.
+_ASSET_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".map",
+        ".ico",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".webp",
+        ".avif",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".otf",
+        ".mp4",
+        ".webm",
+        ".mp3",
+        ".wav",
+        ".pdf",
+        ".zip",
+        ".wasm",
+    }
+)
+_OBSERVED_MAX_REQUESTS = 5000
+_OBSERVED_PAGE = 500
+
+
+def _is_asset_path(path: str) -> bool:
+    tail = path.rsplit("/", 1)[-1].lower()
+    dot = tail.rfind(".")
+    return dot != -1 and tail[dot:] in _ASSET_EXTENSIONS
+
+
+async def observed_endpoints(inner: dict[str, Any]) -> list[dict[str, str]] | None:
+    """Distinct ``{method, path}`` the scan actually sent, from the proxy.
+
+    Every request a shell, browser or replay made passes through the proxy, so
+    its request log is the after-the-fact record of endpoints the scan touched
+    — the denominator the agent cannot forget to write down. Only in-scope
+    hosts are kept, static assets are dropped, and id-valued path segments are
+    collapsed so ``/api/Products/1`` and ``/api/Products/2`` are one endpoint.
+
+    Best-effort: returns ``None`` when the proxy cannot be read (no client, a
+    transport error), never raises, so a proxy hiccup cannot block a scan.
+    """
+    from strix.report import endpoints as inventory
+
+    client = await _inner_client(inner)
+    if client is None:
+        return None
+    targets = inner.get("scope_target_values") or ()
+    hosts = {h for t in targets if (h := _host_of(str(t)))}
+    seen: set[tuple[str, str]] = set()
+    after: str | None = None
+    try:
+        while len(seen) < _OBSERVED_MAX_REQUESTS:
+            cursor = after
+
+            async def _page(c: Client, cursor: str | None = cursor) -> Any:
+                return await caido_api.list_requests_with_client(
+                    c, first=_OBSERVED_PAGE, after=cursor
+                )
+
+            connection = await _call(client, _page)
+            for edge in connection.edges:
+                req = edge.node.request
+                method = str(getattr(req, "method", "") or "").upper()
+                path = str(getattr(req, "path", "") or "")
+                if not method or not path.startswith("/") or _is_asset_path(path):
+                    continue
+                if hosts and str(getattr(req, "host", "") or "").lower() not in hosts:
+                    continue
+                seen.add((method, inventory.normalize_observed_path(path)))
+            page = connection.page_info
+            if not page.has_next_page or not page.end_cursor:
+                break
+            after = page.end_cursor
+    except Exception:  # noqa: BLE001 - a proxy read must never fail the scan
+        logger.warning(
+            "could not read the proxy request log for endpoint reconciliation", exc_info=True
+        )
+        return None
+    return [{"method": method, "path": path} for method, path in sorted(seen)]
+
+
+async def _inner_client(inner: dict[str, Any]) -> Client | None:
+    """Resolve the shared Caido client from an inner-context dict (no ``ctx``)."""
+    client: Client | CaidoBootstrapHandle | None = inner.get("caido_client")
+    if isinstance(client, CaidoBootstrapHandle):
+        try:
+            return await client.get()
+        except Exception:  # noqa: BLE001
+            logger.warning("Caido bootstrap failed; proxy tools unavailable", exc_info=True)
+            return None
+    return client
+
+
+def _host_of(target: str) -> str:
+    value = re.sub(r"^\w+://", "", target.strip())
+    value = value.split("/", 1)[0].split("@")[-1]
+    return value.rsplit(":", 1)[0].lower() if value else ""
+
+
 async def out_of_scope_proxy_hosts(ctx: RunContextWrapper) -> list[str] | None:
     """Hosts in the proxy sitemap outside the enforced scope, or ``None`` when unknown.
 

@@ -216,6 +216,28 @@ in `run.json` (`verification_summary`).
   phase check fails.
 </ParamField>
 
+<ParamField path="STRIX_COVERAGE_GATE" type="boolean" default="true">
+  Standard and deep scans: refuse to close testing, or to finish, while a core
+  risk class has no disposition or an endpoint in the inventory has no
+  coverage entry. Applies to interactive scans too. When off, the gaps are
+  still written to `coverage.json` but nothing is refused.
+</ParamField>
+
+<ParamField path="STRIX_NEGATIVE_RECHECK_SAMPLE" type="integer" default="5">
+  Standard and deep scans: how many cleared (`no_issue_found` / `ruled_out`)
+  results on state-changing endpoints a second, different agent must re-test
+  before testing closes. A validator re-checks every filed finding; this is
+  the equivalent spot-check for negatives, where a wrong clean verdict is
+  otherwise final. Applies to read and write endpoints. `0` disables negative
+  spot-checks.
+</ParamField>
+
+<ParamField path="STRIX_NEGATIVE_RECHECK_FRACTION" type="float" default="0.2">
+  Fraction of all cleared endpoint negatives to re-test when that is larger
+  than the flat sample above. Capped at 25 re-tests so a large surface cannot
+  explode cost.
+</ParamField>
+
 <ParamField path="STRIX_CALL_GRAPH" type="boolean" default="true">
   Build a call graph of mounted source before the scan. It labels each static
   candidate with whether an entry point reaches it and gives agents the

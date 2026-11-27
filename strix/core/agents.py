@@ -329,6 +329,23 @@ class AgentCoordinator:
         logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
         await self._maybe_snapshot()
 
+    async def record_loaded_skills(self, agent_id: str, skills: list[str]) -> None:
+        """Note skills a worker loaded for itself, so coverage counts it as equipped.
+
+        The root is left out: it loads skills to plan, not to test, and holding
+        one would oblige it to record coverage it is not there to produce.
+        """
+        async with self._lock:
+            meta = self.metadata.get(agent_id)
+            if meta is None or self.parent_of.get(agent_id) is None:
+                return
+            loaded = meta.setdefault("loaded_skills", [])
+            new = [s for s in skills if s not in loaded and s not in meta.get("skills", [])]
+            if not new:
+                return
+            loaded.extend(new)
+        await self._maybe_snapshot()
+
     async def attach_runtime(
         self,
         agent_id: str,

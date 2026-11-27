@@ -366,6 +366,9 @@ async def run_strix_scan(
     from strix.tools.static_candidates.tools import hydrate_static_candidates_from_disk
 
     hydrate_static_candidates_from_disk(state_dir)
+    from strix.tools.endpoints.tools import hydrate_endpoints_from_disk
+
+    hydrate_endpoints_from_disk(state_dir)
     phases.hydrate_phases_from_disk(state_dir)
 
     root_id: str | None = None
@@ -481,6 +484,18 @@ async def run_strix_scan(
                 note = await run_static_baseline(sandbox_session, trees, settings, scan_mode)
                 if note:
                     root_task = f"{root_task}\n\n{note}"
+        if not is_resume and coverage_tools:
+            # The endpoint inventory starts from the previous run's (already in
+            # the run state) plus, with source mounted, what the code declares.
+            from strix.tools.endpoints.prepass import inventory_note, seed_inventory
+
+            if is_whitebox and not is_diff_scoped:
+                report("Extracting routes for the endpoint inventory")
+                note = await seed_inventory(sandbox_session, trees)
+            else:
+                note = inventory_note()
+            if note:
+                root_task = f"{root_task}\n\n{note}"
         model_settings = make_model_settings(
             settings.llm.reasoning_effort,
             model_name=resolved_model,

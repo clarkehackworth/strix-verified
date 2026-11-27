@@ -276,6 +276,52 @@ def _salvage_block_locked(
     return None
 
 
+def _not_applicable_contradiction(outcome: str, risk_area: str) -> str | None:
+    """Refuse a not_applicable the endpoint inventory contradicts (item 5b)."""
+    if outcome != "not_applicable":
+        return None
+    from strix.report import endpoints as inventory  # noqa: PLC0415
+    from strix.tools.endpoints.tools import get_endpoints  # noqa: PLC0415
+
+    return inventory.not_applicable_contradiction(risk_area, get_endpoints())
+
+
+def _endpoint_feedback(entry: dict[str, Any]) -> dict[str, Any]:
+    """Which inventoried endpoints a row counts for, told to the agent as it records.
+
+    The testing phase closes on the join between the ledger and the endpoint
+    inventory, so a row that silently joins nothing is found out only at the
+    gate, long after the agent has forgotten what it exercised.
+    """
+    # Imported here: the endpoint tools import this module.
+    from strix.report import endpoints as inventory  # noqa: PLC0415
+    from strix.tools.endpoints.tools import get_endpoints  # noqa: PLC0415
+
+    found = get_endpoints()
+    if not found:
+        return {}
+    linked = inventory.links(found, [entry])
+    covered = [inventory.label(e) for e in inventory.live(found) if linked[str(e["id"])]]
+    feedback: dict[str, Any] = {}
+    if covered:
+        feedback["endpoints_covered"] = covered[:50]
+    hints = inventory.unlinked_hints(found, entry)
+    named = [
+        path
+        for text in (str(entry.get("surface") or ""), *(entry.get("operations") or []))
+        for _method, path in inventory.references(str(text))
+    ]
+    if named and not covered and not hints:
+        hints.append(
+            "This entry names no endpoint in the inventory. If it is an endpoint of the "
+            "target, add it with record_endpoints (method, path, auth, inputs, outputs) so it "
+            "is tested for the other risks too, and write the method with the path."
+        )
+    if hints:
+        feedback["endpoint_hints"] = hints
+    return feedback
+
+
 def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
     """Find an existing row for this exact surface and risk area.
 
@@ -312,6 +358,9 @@ def _record_impl(
     )
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
+    contradiction = _not_applicable_contradiction(normalized, risk_area)
+    if contradiction is not None:
+        return {"success": False, "error": contradiction}
 
     entry: dict[str, Any] = {
         "surface": surface.strip(),
@@ -368,6 +417,7 @@ def _record_impl(
         "entry_id": entry_id,
         "outcome": normalized,
         "message": f"Coverage recorded for '{entry['surface']}' ({normalized})",
+        **_endpoint_feedback(entry),
     }
 
 
@@ -400,6 +450,9 @@ def _update_impl(
         )
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
+        contradiction = _not_applicable_contradiction(normalized, risk_area)
+        if contradiction is not None:
+            return {"success": False, "error": contradiction}
         blocked = _salvage_block_locked(
             normalized, f"{surface} {risk_area} {agent_name or ''}", own_id=key
         )
@@ -447,6 +500,7 @@ def _update_impl(
             f"'{surface}' ({risk_area}) moved from {previous_outcome} to {normalized}. "
             "The previous state is kept as history."
         ),
+        **_endpoint_feedback({"surface": surface, "operations": ops}),
     }
 
 
@@ -555,7 +609,11 @@ async def record_coverage(
     Args:
         surface: What you reviewed — an endpoint, route, parameter,
             file, component, or host (e.g. ``"POST /api/orders/{id}"``,
-            ``"src/auth/session.py"``, ``"admin dashboard"``).
+            ``"src/auth/session.py"``, ``"admin dashboard"``). For an
+            endpoint, write the method with the path: the entry is joined
+            to the endpoint inventory on both, and ``/api/orders/{id}``
+            alone does not say whether the ``PUT`` or the ``DELETE`` was
+            tried. The response lists the endpoints the entry counts for.
         risk_area: What you were testing it for (e.g. ``"IDOR /
             object-level authorization"``, ``"SQL injection"``,
             ``"SSRF"``).
@@ -566,7 +624,8 @@ async def record_coverage(
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
         operations: Comma- or newline-separated operations you actually
-            exercised (``updateTransactionSplit, bulkUpdateTransactions``).
+            exercised (``updateTransactionSplit, bulkUpdateTransactions``,
+            or ``PUT /api/Products/:id, DELETE /api/Products/:id``).
             Required to mark a surface that names several operations (a
             resolver group, "all webhooks", ``a + b``) ``ruled_out`` or
             ``no_issue_found``: one sample does not clear its siblings.
