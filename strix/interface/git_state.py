@@ -68,31 +68,36 @@ def _git(repo: Path | str, *args: str, timeout: int = 120) -> subprocess.Complet
 
 
 def resolve_ref(repo: Path | str, ref: str = "") -> tuple[str, str]:
-    """``(label, sha)`` for ``ref`` in ``repo``; an empty ref means the current HEAD.
+    """Resolve ``ref`` to a commit in ``repo`` and return ``(label, sha)``.
 
-    Only refs already present locally resolve. Nothing is fetched, and an unknown
-    ref raises instead of falling back to HEAD: a silent fallback would test a
-    different version than the one asked for.
+    With no ``ref`` the checked-out commit is used, labelled by its branch, else a
+    tag on it, else its short hash. A named ref must exist locally (``ref`` or
+    ``origin/ref``); this never fetches, and a miss is an error rather than
+    quietly scanning HEAD.
     """
-    if not ref:
-        sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        if branch and branch != "HEAD":
-            return branch, sha
-        tag = _git(repo, "describe", "--tags", "--exact-match").stdout.strip()
-        return (tag or sha[:12]), sha
+    if ref:
+        if ref.startswith("-"):
+            raise ValueError(f"--ref {ref}: not a valid git ref")
+        # A fresh clone only has the default branch locally; others live under origin/.
+        hits = (
+            (name, _git(repo, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"))
+            for name in (ref, f"origin/{ref}")
+        )
+        found = next(((name, r.stdout.strip()) for name, r in hits if r.returncode == 0), None)
+        if found:
+            return found
+        raise ValueError(
+            f"--ref {ref}: no such branch, tag or commit in {repo}. "
+            "Refs are not fetched for you; run `git fetch` first."
+        )
 
-    if ref.startswith("-"):
-        raise ValueError(f"--ref {ref}: not a valid git ref")
-    # origin/<ref> covers a fresh clone, where only the default branch is local.
-    for candidate in (ref, f"origin/{ref}"):
-        result = _git(repo, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}")
-        if result.returncode == 0:
-            return candidate, result.stdout.strip()
-    raise ValueError(
-        f"--ref {ref}: no such branch, tag or commit in {repo}. "
-        "Refs are not fetched for you; run `git fetch` first."
-    )
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    # symbolic-ref fails on a detached HEAD, which is exactly when a tag should name it.
+    label = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if not label:
+        tags = _git(repo, "tag", "--points-at", "HEAD", "--sort=-creatordate").stdout.split()
+        label = tags[0] if tags else head[:12]
+    return label, head
 
 
 def checkout_ref(repo: Path, ref: str, dest: Path | None = None) -> tuple[str, str, str]:
