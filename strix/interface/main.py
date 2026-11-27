@@ -42,13 +42,6 @@ from strix.interface.scan_setup import (
     prepare_run,
     telemetry_start,
 )
-from strix.interface.update_check import (
-    is_binary_install,
-    notify_update,
-    prompt_update_if_available,
-    restart_after_update,
-    start_background_check,
-)
 from strix.interface.utils import (
     build_final_stats_text,
 )
@@ -259,19 +252,6 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     console.print("\n")
     console.print(panel)
     console.print()
-    console.print(
-        "[#60a5fa]strix.ai[/]  [dim]·[/]  "
-        "[#60a5fa]docs.strix.ai[/]  [dim]·[/]  "
-        "[#60a5fa]discord.gg/strix-ai[/]"
-    )
-    if not args.non_interactive:
-        console.print(
-            "[dim]Run a pentest in Strix Cloud[/]  [#60a5fa]app.strix.ai[/]  [dim]·[/]  "
-            "[dim]Enterprise[/]  [#60a5fa]strix.ai/demo[/]"
-        )
-    console.print()
-    if not args.non_interactive:
-        notify_update(console)
 
 
 def findings_fail_build(
@@ -506,12 +486,6 @@ def main() -> None:
     args = parse_arguments()
     _fall_back_to_headless(args)
 
-    start_background_check()
-    if not args.non_interactive and prompt_update_if_available(Console()):
-        if is_binary_install() and sys.platform != "win32":
-            restart_after_update()
-        sys.exit(0)
-
     if args.resume_picker:
         _pick_run_to_resume(args)
 
@@ -571,7 +545,6 @@ def main() -> None:
 
     if not args.run_name:
         # Setup mode where the user quit before starting a scan: nothing ran.
-        notify_update(Console())
         return
 
     results_path = run_dir_for(args.run_name)

@@ -10,7 +10,7 @@ Strix is built to be driven by AI coding agents. Install the official agent skil
 Works with any agent that supports the open [SKILL.md standard](https://agentskills.io) — Claude Code, Cursor, Codex, Gemini CLI, OpenCode, and dozens more:
 
 ```bash
-npx skills add usestrix/strix
+npx skills add clarkehackworth/strix-verified
 ```
 
 | Skill | What your agent learns |
@@ -25,10 +25,10 @@ npx skills add usestrix/strix
 | `owasp-top-10-testing` | Systematic OWASP Top 10 assessment with honest per-category coverage |
 | `find-security-vulnerabilities-in-code` | White-box security review of a repo or working tree, with exploits to confirm findings |
 
-Install a single skill with `npx skills add usestrix/strix --skill penetration-testing-with-strix`, or use one without installing:
+Install a single skill with `npx skills add clarkehackworth/strix-verified --skill penetration-testing-with-strix`, or use one without installing:
 
 ```bash
-npx skills use usestrix/strix@penetration-testing-with-strix | claude
+npx skills use clarkehackworth/strix-verified@penetration-testing-with-strix | claude
 ```
 
 ## Two ways to run — self-hosted or managed
@@ -47,7 +47,7 @@ Everything an agent needs is machine-readable:
 - **REST API** — the managed platform exposes a documented [OpenAPI](https://docs.app.strix.ai/openapi.json) at `https://app.strix.ai/api/v1` (scans, vulnerabilities, assets, PR reviews, schedules, webhooks) with bearer tokens and scopes.
 - **Structured results** — every run writes `vulnerabilities.json`, `vulnerabilities.csv`, `findings.sarif` (SARIF 2.1.0), and per-finding Markdown under `strix_data/runs/<run-name>/`; the cloud exposes the same as JSON plus SARIF export.
 - **Budget controls** — `--max-budget` and `--max-turns` give agents hard cost/time caps.
-- **`AGENTS.md`** — the [repository's agent guide](https://github.com/usestrix/strix/blob/main/AGENTS.md) with a quick reference.
+- **`AGENTS.md`** — the [repository's agent guide](https://github.com/clarkehackworth/strix-verified/blob/main/AGENTS.md) with a quick reference.
 - **`llms.txt`** — this documentation is indexed at [docs.strix.ai/llms.txt](https://docs.strix.ai/llms.txt) and fully exported at [docs.strix.ai/llms-full.txt](https://docs.strix.ai/llms-full.txt); every page is also available as Markdown by appending `.md` to its URL.
 
 ## Example Prompts

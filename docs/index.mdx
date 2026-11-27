@@ -76,7 +76,7 @@ Strix uses a graph of specialized agents for comprehensive security testing:
 <CodeGroup>
 ```bash Vercel AI Gateway
 # Install
-curl -sSL https://strix.ai/install | bash
+pip install git+https://github.com/clarkehackworth/strix-verified.git
 
 # Configure
 export STRIX_LLM="vercel_ai_gateway/zai/glm-5.3"
@@ -88,7 +88,7 @@ strix --target ./your-app
 
 ```bash OpenRouter
 # Install
-curl -sSL https://strix.ai/install | bash
+pip install git+https://github.com/clarkehackworth/strix-verified.git
 
 # Configure
 export STRIX_LLM="openrouter/z-ai/glm-5.3"
@@ -105,7 +105,7 @@ strix --target ./your-app
   <Card title="Discord" icon="discord" href="https://discord.gg/strix-ai">
     Join the community for help and discussion.
   </Card>
-  <Card title="GitHub" icon="github" href="https://github.com/usestrix/strix">
+  <Card title="GitHub" icon="github" href="https://github.com/clarkehackworth/strix-verified">
     Star the repo and contribute.
   </Card>
 </CardGroup>

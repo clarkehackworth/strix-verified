@@ -14,7 +14,6 @@ from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
 from strix.core.phases import resolve_skipped
 from strix.interface import git_state
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
-from strix.interface.update_check import self_update
 from strix.interface.utils import (
     check_mountable_dir,
     collect_local_sources,
@@ -133,9 +132,6 @@ Strix Cloud:
   strix cloud login
   strix cloud scans start --source . --yes --wait
   strix cloud                      # list every cloud resource
-
-  Run a pentest in Strix Cloud     https://app.strix.ai
-  Try Strix Enterprise             https://strix.ai/demo
         """,
     )
 
@@ -144,14 +140,6 @@ Strix Cloud:
         "--version",
         action="version",
         version=f"strix {get_version()}",
-    )
-
-    parser.add_argument(
-        "--update",
-        action="store_true",
-        help="Update strix to the latest version and exit. Self-updates the "
-        "standalone binary install; for pip/pipx/uv installs, prints the "
-        "matching upgrade command instead.",
     )
 
     parser.add_argument(
@@ -442,9 +430,6 @@ Strix Cloud:
         os.environ["STRIX_MCP_ONLY"] = ",".join(args.mcp_server)
     if args.mcp_exclude:
         os.environ["STRIX_MCP_EXCLUDE"] = ",".join(args.mcp_exclude)
-
-    if args.update:
-        sys.exit(0 if self_update() else 1)
 
     if (args.fail_on or args.fail_on_verified) and not args.non_interactive and terminal_attached():
         # Without a terminal main() switches to headless anyway, so the
