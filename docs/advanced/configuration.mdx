@@ -317,6 +317,43 @@ in `run.json` (`verification_summary`).
   content policy.
 </ParamField>
 
+<ParamField path="STRIX_AGENT_MODELS" type="JSON object">
+  Per-agent-type models, as `{"<key>": "<model>"}`. Applies to sub-agents and
+  validators only; the root agent always runs on `STRIX_LLM`. A key is one of:
+
+  - `validator`: validator agents. `STRIX_VALIDATOR_MODEL` takes precedence.
+  - a **skill name** (e.g. `nmap`, `sql_injection`), checked first;
+  - a **skill category** (e.g. `tooling`, `vulnerabilities`), used for skills
+    whose name is not a key.
+
+  A sub-agent takes the override only when **all** of its skills map to the
+  same model; otherwise it falls back to `STRIX_LIGHT_MODEL` (when every skill
+  is reconnaissance or tooling), then `STRIX_LLM`. The value is passed through
+  as a model id: there is no special `default` value, so to keep an agent type
+  on the main model, leave its key out.
+
+  ```bash
+  export STRIX_AGENT_MODELS='{"validator": "anthropic/claude-sonnet-5-5", "tooling": "anthropic/claude-haiku-5-5", "vulnerabilities": "anthropic/claude-opus-5-5"}'
+  ```
+
+  Built-in categories and their skills (skills in your own skill directories
+  can be keyed by name too):
+
+  | Category | Skills |
+  |---|---|
+  | `analysis` | `counterevidence`, `fix_verification`, `severity_calibration`, `source_aware_discovery` |
+  | `cloud` | `aws`, `azure`, `gcp`, `kubernetes` |
+  | `coordination` | `root_agent`, `source_aware_whitebox` |
+  | `custom` | `api_spec_testing`, `dependency_cve_scanning`, `npx_confusion`, `source_aware_sast` |
+  | `frameworks` | `django`, `fastapi`, `nestjs`, `nextjs`, `springboot` |
+  | `protocols` | `graphql`, `oauth`, `websocket` |
+  | `reconnaissance` | `asset_discovery`, `infrastructure_lifecycle` |
+  | `scan_modes` | `deep`, `diff`, `quick`, `standard` |
+  | `technologies` | `active_directory`, `auth0`, `electron_desktop_apps`, `firebase`, `grafana_prometheus`, `llm_applications`, `supabase` |
+  | `tooling` | `agent_browser`, `ffuf`, `httpx`, `hurl`, `hypothesis`, `katana`, `naabu`, `nmap`, `nuclei`, `opengrep`, `python`, `sqlmap`, `subfinder` |
+  | `vulnerabilities` | `agentic_system_security`, `argument_injection`, `authentication_jwt`, `broken_function_level_authorization`, `browser_security`, `business_logic`, `ci_cd_pipeline_security`, `clickjacking`, `client_side_controls`, `cors`, `cryptographic_weakness`, `csrf`, `delegated_access`, `denial_of_service`, `graphql_authorization`, `header_injection`, `http_request_smuggling`, `idor`, `information_disclosure`, `input_validation`, `insecure_deserialization`, `insecure_file_uploads`, `llm_prompt_injection`, `mass_assignment`, `mobile_application_security`, `nosql_injection`, `open_redirect`, `path_traversal_lfi_rfi`, `prototype_pollution`, `query_language_injection`, `race_conditions`, `rce`, `semantic_confusion`, `sql_injection`, `ssrf`, `ssti`, `subdomain_takeover`, `vulnerable_components`, `weak_password_detection`, `web_cache_deception`, `web_cache_poisoning`, `xss`, `xxe` |
+</ParamField>
+
 `--max-budget` now defaults by scan mode (quick $10, standard $25, deep $50).
 Pass `--max-budget none` to run without a limit. A `--resume` keeps no limit
 unless you pass one.
