@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from strix.interface.tui.backend.projection import terminal_projection
+from strix.report.state import tokens_per_second
 
 
 _MAX_ROWS = 16
@@ -106,10 +107,18 @@ def model_usage(usage: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(totals.values(), key=lambda row: row["tokens"], reverse=True)[:_MAX_ROWS]
 
 
-def models_snapshot(settings: Any, usage: dict[str, Any]) -> dict[str, Any]:
-    """The TUI's ``models`` state: configured roles and per-model usage."""
+def models_snapshot(
+    settings: Any, usage: dict[str, Any], speed: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The TUI's ``models`` state: configured roles and per-model usage.
+
+    ``speed`` is run.json's ``model_speed``: model -> output tokens and decode time.
+    """
     try:
         roles = model_roles(settings)
     except AttributeError:
         roles = []
-    return {"roles": roles, "usage": model_usage(usage)}
+    rows = model_usage(usage)
+    for row in rows:
+        row["tokens_per_second"] = tokens_per_second((speed or {}).get(row["model"]))
+    return {"roles": roles, "usage": rows}

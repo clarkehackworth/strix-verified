@@ -50,3 +50,22 @@ def test_compacting_flag_is_set_and_cleared(monkeypatch) -> None:
     assert view.apply_context_usage(report.run_record["agent_context"]) is True
     assert view.agents["a"]["compacting"] is False
     assert "never-seen" not in report.run_record["agent_context"]
+
+
+def test_tokens_per_second_uses_decode_time_per_agent_and_model(monkeypatch) -> None:
+    report = SimpleNamespace(run_record={})
+    monkeypatch.setattr(state, "get_global_report_state", lambda: report)
+    for output, duration, ttft in ((100, 3000, 1000), (300, 2000, None), (0, 500, 100)):
+        event = _event("a", 1000)
+        event.output_tokens, event.duration_ms = output, duration
+        event.time_to_first_token_ms = ttft
+        state.record_agent_context(event)
+    # 400 tokens over 2s + 2s of decode; the empty response adds nothing.
+    assert state.tokens_per_second(report.run_record["agent_context"]["a"]) == 100.0
+    assert state.tokens_per_second(report.run_record["model_speed"]["gpt-4o"]) == 100.0
+    assert state.tokens_per_second(None) == 0.0
+
+    view = TuiLiveView()
+    view.upsert_agent("a", name="root")
+    view.apply_context_usage(report.run_record["agent_context"])
+    assert view.agents["a"]["tokens_per_second"] == 100.0

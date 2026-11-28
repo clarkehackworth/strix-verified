@@ -213,7 +213,13 @@ class TuiController:
             )
         models: dict[str, Any] = {"roles": [], "usage": []}
         with contextlib.suppress(Exception):
-            models = models_snapshot(settings, usage)
+            models = models_snapshot(
+                settings,
+                usage,
+                self.report_state.run_record.get("model_speed")
+                if self.report_state is not None
+                else None,
+            )
         subscription = False
         with contextlib.suppress(Exception):
             subscription = is_subscription_run(self.report_state)
@@ -280,6 +286,7 @@ class TuiController:
                         "context_window",
                         "compactions",
                         "compacting",
+                        "tokens_per_second",
                         "created_at",
                         "updated_at",
                     )

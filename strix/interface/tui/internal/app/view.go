@@ -971,6 +971,9 @@ func contextMeter(agent protocol.Agent) string {
 	if compactions != "" {
 		compactions = " · " + compactions
 	}
+	if agent.TokensPerSecond > 0 {
+		compactions = " · " + formatSpeed(agent.TokensPerSecond) + compactions
+	}
 	pct := min(100, int(agent.ContextTokens*100/agent.ContextWindow))
 	color := dim
 	switch {
@@ -984,6 +987,11 @@ func contextMeter(agent protocol.Agent) string {
 	return lipgloss.NewStyle().Foreground(dim).Render("ctx ") +
 		lipgloss.NewStyle().Foreground(color).Render(fmt.Sprintf("%s %d%%", bar, pct)) +
 		lipgloss.NewStyle().Foreground(dim).Render(" "+formatCount(agent.ContextTokens)+"/"+formatCount(agent.ContextWindow)+compactions)
+}
+
+// formatSpeed renders a decode rate, e.g. "42 tok/s".
+func formatSpeed(tps float64) string {
+	return fmt.Sprintf("%.0f tok/s", tps)
 }
 
 // composeStatusRow lays the status text and the corner hint on one row exactly

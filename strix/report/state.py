@@ -1167,12 +1167,45 @@ def record_agent_context(event: "LlmRequestEvent") -> None:
     report_state = get_global_report_state()
     if report_state is None or event.outcome != "success" or not event.agent_id:
         return
+    _record_speed(report_state.run_record, event)
     if not event.input_tokens:
         return
     entry = report_state.run_record.setdefault("agent_context", {}).setdefault(event.agent_id, {})
     entry["tokens"] = event.input_tokens
     _compacted_since_last_prompt.discard(event.agent_id)
     entry["model"] = event.model
+
+
+def _record_speed(run_record: dict[str, Any], event: "LlmRequestEvent") -> None:
+    """Add a request's output tokens and decode time to its agent's and model's tally.
+
+    Decode time is the duration after the first token, so a slow prompt read does
+    not drag the rate down; the whole duration when the time to first token is unknown.
+    """
+    output = getattr(event, "output_tokens", None)
+    duration = getattr(event, "duration_ms", None)
+    if not isinstance(output, int) or output <= 0 or not isinstance(duration, int):
+        return
+    ttft = getattr(event, "time_to_first_token_ms", None)
+    decode_ms = duration - ttft if isinstance(ttft, int) and 0 <= ttft < duration else duration
+    if decode_ms <= 0:
+        return
+    agent = run_record.setdefault("agent_context", {}).setdefault(event.agent_id, {})
+    model = run_record.setdefault("model_speed", {}).setdefault(event.model or "unknown", {})
+    for tally in (agent, model):
+        tally["output_tokens_timed"] = tally.get("output_tokens_timed", 0) + output
+        tally["decode_ms"] = tally.get("decode_ms", 0) + decode_ms
+
+
+def tokens_per_second(tally: Any) -> float:
+    """Output tokens per second of decode time in a ``_record_speed`` tally; 0 when unknown."""
+    if not isinstance(tally, dict):
+        return 0.0
+    ms = tally.get("decode_ms")
+    out = tally.get("output_tokens_timed")
+    if not isinstance(ms, int) or ms <= 0 or not isinstance(out, int):
+        return 0.0
+    return round(out * 1000 / ms, 1)
 
 
 # Agents compacted since their last recorded prompt. run.json keeps showing the

@@ -15,6 +15,7 @@ from agents.tool import ToolOutputImage
 from strix.core.paths import runtime_state_dir
 from strix.interface.tui.history import load_session_history
 from strix.llm.context_budget import context_window
+from strix.report.state import tokens_per_second
 from strix.tools.mcp import resolve_mcp_call
 
 
@@ -142,6 +143,10 @@ class TuiLiveView:
             compactions = entry.get("compactions")
             if isinstance(compactions, int) and agent.get("compactions") != compactions:
                 agent["compactions"] = compactions
+                changed = True
+            speed = tokens_per_second(entry)
+            if speed and agent.get("tokens_per_second") != speed:
+                agent["tokens_per_second"] = speed
                 changed = True
             if not isinstance(tokens, int) or tokens <= 0:
                 continue

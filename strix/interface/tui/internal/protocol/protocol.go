@@ -37,6 +37,8 @@ type Agent struct {
 	Compactions int `json:"compactions"`
 	// True while the agent's history is being summarised.
 	Compacting bool `json:"compacting"`
+	// Output tokens per second of decode time across the agent's calls; 0 until known.
+	TokensPerSecond float64 `json:"tokens_per_second"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects
@@ -80,6 +82,8 @@ type ModelUsage struct {
 	Cached int64   `json:"cached_tokens"`
 	Output int64   `json:"output_tokens"`
 	Cost   float64 `json:"cost"`
+	// Output tokens per second of decode time across the model's calls; 0 until known.
+	TokensPerSecond float64 `json:"tokens_per_second"`
 }
 
 // Models is the run's model picture: the configured roles and live usage per model.
