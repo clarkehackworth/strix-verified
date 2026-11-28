@@ -558,7 +558,9 @@ async def respawn_subagents(  # noqa: PLR0912
             if md.get("role") == "validator":
                 # The runner re-requests validation for every report still
                 # pending; a respawned validator would have lost its assignment.
-                stale_validators.append(aid)
+                # A finished one keeps its status (the TUI shows it as done).
+                if status not in TERMINAL_STATUSES:
+                    stale_validators.append(aid)
                 continue
             md["_restored_status"] = status
             candidates.append(
@@ -589,12 +591,12 @@ async def respawn_subagents(  # noqa: PLR0912
             if md.get("role", "worker") == "worker":
                 if cap and interactive and not start_parked and started >= cap:
                     start_parked = True  # cap full — park this one too
-                if start_parked:
-                    # Show it as waiting now, and nudge the root to wake it only if it
-                    # still had work (not a completed/terminal one).
+                if start_parked and restored_status in ACTIVE_STATUSES:
+                    # Show it as waiting now and nudge the root to wake it. A finished
+                    # agent keeps its terminal status: it is parked on its mailbox
+                    # either way, so a message still resumes it.
                     await coordinator.set_status(child_id, "waiting")
-                    if restored_status in ACTIVE_STATUSES:
-                        cap_parked.append(f"{name} ({child_id})")
+                    cap_parked.append(f"{name} ({child_id})")
                 else:
                     started += 1
 

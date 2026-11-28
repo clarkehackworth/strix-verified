@@ -57,3 +57,44 @@ async def test_parked_worker_is_reported_and_not_counted(
     notice = coordinator.runtimes["root"].mailbox[-1]["content"]
     assert "w1" in notice and "w2" in notice
     assert "PARKED" in notice
+
+
+async def test_finished_agents_keep_their_status_on_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed worker or validator must not turn into waiting/stopped on resume."""
+    starts: list[dict[str, Any]] = []
+
+    async def fake_start(**kw: Any) -> None:
+        starts.append(kw)
+
+    monkeypatch.setattr(execution, "_start_child_runner", fake_start)
+
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root", None)
+    await coordinator.register("w1", "Done Worker", "root")
+    await coordinator.register("v1", "Validator", "root", role="validator")
+    await coordinator.register("v2", "Busy Validator", "root", role="validator")
+    await coordinator.set_status("w1", "completed")
+    await coordinator.set_status("v1", "completed")
+
+    await execution.respawn_subagents(
+        coordinator=coordinator,
+        factory=lambda **_kw: object(),
+        agents_db_path=Path("/nonexistent"),
+        sessions_to_close=[],
+        run_config=None,  # type: ignore[arg-type]
+        max_turns=5,
+        interactive=True,
+        parent_ctx={},
+        root_id="root",
+    )
+
+    assert coordinator.statuses["w1"] == "completed"
+    assert coordinator.statuses["v1"] == "completed"
+    assert coordinator.statuses["v2"] == "stopped"
+    # The finished worker is still respawned parked so a message can resume it,
+    # but the root is not told to wake it.
+    assert [kw["child_id"] for kw in starts] == ["w1"]
+    assert starts[0]["start_parked"] is True
+    assert not coordinator.runtimes["root"].mailbox
