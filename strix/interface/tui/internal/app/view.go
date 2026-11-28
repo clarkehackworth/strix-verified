@@ -1143,11 +1143,11 @@ func (m Model) scanClock() string {
 	if m.snapshot.ScanState != "running" {
 		return clock
 	}
-	action := " pause"
+	key, action := "ctrl-p", " pause"
 	if m.snapshot.Paused {
-		action = " resume"
+		key, action = "ctrl-r", " resume"
 	}
-	return clock + "  " + lipgloss.NewStyle().Foreground(white).Render("ctrl-p") + lipgloss.NewStyle().Foreground(dim).Render(action)
+	return clock + "  " + lipgloss.NewStyle().Foreground(white).Render(key) + lipgloss.NewStyle().Foreground(dim).Render(action)
 }
 
 func formatClock(d time.Duration) string {

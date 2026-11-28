@@ -30,12 +30,13 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+o":
 		return m, send(m.client, "viewer.open", map[string]any{})
 	case "ctrl+p":
-		if !m.snapshot.SetupMode && m.snapshot.ScanState == "running" {
-			command := "scan.pause"
-			if m.snapshot.Paused {
-				command = "scan.resume"
-			}
-			return m, send(m.client, command, map[string]any{})
+		if !m.snapshot.SetupMode && m.snapshot.ScanState == "running" && !m.snapshot.Paused {
+			return m, send(m.client, "scan.pause", map[string]any{})
+		}
+		return m, nil
+	case "ctrl+r":
+		if !m.snapshot.SetupMode && m.snapshot.Paused {
+			return m, send(m.client, "scan.resume", map[string]any{})
 		}
 		return m, nil
 	case "tab":
