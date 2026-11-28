@@ -33,6 +33,7 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 		update.State.Agents = m.snapshot.Agents
 		m.consumeMessages(update.State.Messages, update.State.SetupMode)
 		m.snapshot = update.State
+		m.snapshotAt = time.Now()
 		m.stateRevision = update.Revision
 		if m.snapshot.Error != nil {
 			m.errorText = *m.snapshot.Error

@@ -29,6 +29,15 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+o":
 		return m, send(m.client, "viewer.open", map[string]any{})
+	case "ctrl+p":
+		if !m.snapshot.SetupMode && m.snapshot.ScanState == "running" {
+			command := "scan.pause"
+			if m.snapshot.Paused {
+				command = "scan.resume"
+			}
+			return m, send(m.client, command, map[string]any{})
+		}
+		return m, nil
 	case "tab":
 		m.cycleFocus(1)
 		return m, nil

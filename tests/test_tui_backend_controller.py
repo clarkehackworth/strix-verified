@@ -561,3 +561,35 @@ async def test_existing_viewer_is_reopened_and_closed(
     assert opened == [controller.viewer_url]
     assert server.shutdown_called is True
     assert server.close_called is True
+
+
+@pytest.mark.asyncio
+async def test_pause_and_resume_scan_freezes_clock() -> None:
+    class Coordinator:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def pause_budget(self) -> None:
+            self.calls.append("pause")
+
+        async def resume_budget(self) -> list[str]:
+            self.calls.append("resume")
+            return []
+
+    coordinator = Coordinator()
+    controller = TuiController(args(), coordinator=coordinator)
+    controller.set_runtime(scan_loop=asyncio.get_running_loop())
+    with pytest.raises(RuntimeError, match="cannot be paused"):
+        await controller.handle("scan.pause", {})
+    controller.scan_state = "running"
+    controller._clock_start = 0.0
+
+    assert await controller.handle("scan.pause", {}) == {"paused": True}
+    frozen = controller.snapshot()
+    assert frozen["paused"] is True
+    await asyncio.sleep(0.05)
+    assert controller.elapsed_seconds() == pytest.approx(frozen["elapsed_seconds"], abs=0.1)
+
+    assert await controller.handle("scan.resume", {}) == {"paused": False}
+    assert controller.snapshot()["paused"] is False
+    assert coordinator.calls == ["pause", "resume"]

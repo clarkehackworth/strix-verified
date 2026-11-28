@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import time
 import webbrowser
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
 
 _STOPPABLE_AGENT_STATUSES = frozenset({"running", "waiting", "budget_paused"})
+_TERMINAL_SCAN_STATES = frozenset({"completed", "stopped", "failed"})
 
 ChangeCallback = Callable[[], None]
 StartCallback = Callable[[], Awaitable[None]]
@@ -116,6 +118,25 @@ class TuiController:
         self._on_verify = on_verify
         self._on_quit = on_quit
         self._on_change = on_change
+        # Scan clock (this process only): active time excludes operator pauses
+        # and stops once the scan reaches a terminal state.
+        self.paused = False
+        self._clock_start: float | None = None if self.setup_mode else time.monotonic()
+        self._paused_since: float | None = None
+        self._paused_total = 0.0
+        self._clock_end: float | None = None
+
+    def elapsed_seconds(self) -> float:
+        if self._clock_start is None:
+            return 0.0
+        end = self._paused_since or time.monotonic()
+        if self.scan_state in _TERMINAL_SCAN_STATES:
+            if self._clock_end is None:
+                self._clock_end = end
+            end = self._clock_end
+        else:
+            self._clock_end = None
+        return max(0.0, end - self._clock_start - self._paused_total)
 
     def set_change_callback(self, callback: ChangeCallback) -> None:
         self._on_change = callback
@@ -238,6 +259,8 @@ class TuiController:
             "viewer_status": self.viewer_status,
             "viewer_url": terminal_projection(self.viewer_url, max_string=1024),
             "error": terminal_projection(self.error, max_string=2 * 1024),
+            "paused": self.paused,
+            "elapsed_seconds": round(self.elapsed_seconds(), 1),
         }
         return bounded_state_projection(state)
 
@@ -308,6 +331,8 @@ class TuiController:
             "setup.confirm_mount": self._confirm_mount,
             "agent.send_message": self._send_message,
             "agent.stop": self._stop_agent,
+            "scan.pause": self._pause_scan,
+            "scan.resume": self._resume_scan,
             "viewer.open": self._open_viewer,
             "app.quit": self._quit,
         }
@@ -389,6 +414,7 @@ class TuiController:
         self.setup_mode = False
         self.scan_started = True
         self.scan_state = "running"
+        self._clock_start = time.monotonic()
 
     async def _confirm_mount(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Answer the pending working-directory mount asked for in the live view."""
@@ -453,6 +479,36 @@ class TuiController:
         if not accepted:
             raise RuntimeError(f"Agent '{agent_id}' is no longer active")
         return {"stopped": True}
+
+    async def _on_scan_loop(self, coro: Coroutine[Any, Any, Any]) -> Any:
+        if self.scan_loop is None or self.scan_loop.is_closed():
+            coro.close()
+            raise RuntimeError("Scan loop is not ready")
+        if self.scan_loop is asyncio.get_running_loop():
+            return await coro
+        future = asyncio.run_coroutine_threadsafe(coro, self.scan_loop)
+        return await asyncio.wrap_future(future)
+
+    async def _pause_scan(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        """Park every agent before its next LLM call; in-flight steps finish."""
+        if self.scan_state != "running":
+            raise RuntimeError(f"Scan cannot be paused while {self.scan_state}")
+        if self.coordinator is None:
+            raise RuntimeError("Agent coordinator is unavailable")
+        if not self.paused:
+            await self._on_scan_loop(self.coordinator.pause_budget())
+            self.paused = True
+            self._paused_since = time.monotonic()
+        return {"paused": True}
+
+    async def _resume_scan(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        if self.paused and self.coordinator is not None:
+            await self._on_scan_loop(self.coordinator.resume_budget())
+            self.paused = False
+            if self._paused_since is not None:
+                self._paused_total += time.monotonic() - self._paused_since
+                self._paused_since = None
+        return {"paused": False}
 
     async def _open_viewer(self, _payload: dict[str, Any]) -> dict[str, Any]:
         if self.viewer_url:

@@ -116,6 +116,9 @@ type Snapshot struct {
 	ViewerURL           *string          `json:"viewer_url"`
 	Error               *string          `json:"error"`
 	ProjectionTruncated bool             `json:"projection_truncated"`
+	// Operator pause, and the scan's active seconds (pauses excluded) at send time.
+	Paused         bool    `json:"paused"`
+	ElapsedSeconds float64 `json:"elapsed_seconds"`
 }
 
 type StateUpdate struct {

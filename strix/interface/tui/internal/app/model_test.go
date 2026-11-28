@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -1493,5 +1494,13 @@ func TestResumeReenablesMouse(t *testing.T) {
 	}
 	if msg := cmd(); msg != tea.EnableMouseCellMotion() {
 		t.Fatalf("resume did not re-enable mouse tracking: %#v", msg)
+	}
+}
+
+func TestFormatClock(t *testing.T) {
+	for d, want := range map[time.Duration]string{0: "0:00", 65 * time.Second: "1:05", 3723 * time.Second: "1:02:03"} {
+		if got := formatClock(d); got != want {
+			t.Errorf("formatClock(%v) = %q, want %q", d, got, want)
+		}
 	}
 }

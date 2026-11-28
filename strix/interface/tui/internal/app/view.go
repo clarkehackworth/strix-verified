@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -935,6 +936,13 @@ func (m Model) statusView(width int) string {
 			right = strings.TrimSpace(meter + "  " + right)
 		}
 	}
+	if !m.snapshot.SetupMode && m.snapshot.ScanStarted {
+		if m.snapshot.Paused {
+			left = lipgloss.NewStyle().Foreground(amber).Render("Scan paused") +
+				lipgloss.NewStyle().Foreground(dim).Render(" · agents stop before their next model call")
+		}
+		right = strings.TrimSpace(m.scanClock() + "  " + right)
+	}
 	if m.errorText != "" {
 		left = statusMessage(m.errorText, red, "", width-lipgloss.Width(right))
 	}
@@ -1117,4 +1125,35 @@ func truncateToWidth(value string, width int) string {
 		return value + strings.Repeat(" ", width-lipgloss.Width(value))
 	}
 	return ansi.Truncate(value, width, "")
+}
+
+// scanClock renders the scan's active time, ticking locally between snapshots
+// while the scan runs, e.g. "⏱ 1:02:03" or "⏸ 12:34".
+func (m Model) scanClock() string {
+	elapsed := time.Duration(m.snapshot.ElapsedSeconds * float64(time.Second))
+	running := m.snapshot.ScanState == "running" && !m.snapshot.Paused
+	if running && !m.snapshotAt.IsZero() {
+		elapsed += time.Since(m.snapshotAt)
+	}
+	icon, color := "⏱ ", mid
+	if m.snapshot.Paused {
+		icon, color = "⏸ ", amber
+	}
+	clock := lipgloss.NewStyle().Foreground(color).Render(icon + formatClock(elapsed))
+	if m.snapshot.ScanState != "running" {
+		return clock
+	}
+	action := " pause"
+	if m.snapshot.Paused {
+		action = " resume"
+	}
+	return clock + "  " + lipgloss.NewStyle().Foreground(white).Render("ctrl-p") + lipgloss.NewStyle().Foreground(dim).Render(action)
+}
+
+func formatClock(d time.Duration) string {
+	s := int64(d / time.Second)
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }

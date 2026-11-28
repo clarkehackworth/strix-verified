@@ -91,6 +91,7 @@ type Model struct {
 	client                 *Client
 	width, height          int
 	snapshot               protocol.Snapshot
+	snapshotAt             time.Time
 	windowTitle            string
 	input                  textarea.Model
 	viewport               viewport.Model
