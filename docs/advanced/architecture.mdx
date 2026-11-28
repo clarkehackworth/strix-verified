@@ -364,6 +364,27 @@ flowchart LR
     H -->|dispositions| NEXT
 ```
 
+Knowledge files that carry over, under `strix_data/knowledge/projects/<project>/`
+unless the path says otherwise:
+
+| File | What it holds |
+|---|---|
+| `project.json` | the project's repositories (`repo_id`, name, origin) |
+| `runs/<run>/meta.json` | the snapshot's run and each repository's commit, which `--since` continues from |
+| `runs/<run>/threat_models.json` | the threat models the run saved; loaded as the next run's prior threat model |
+| `runs/<run>/coverage.json` | the coverage ledger; entries naming changed files are reopened as `needs_follow_up` |
+| `runs/<run>/notes.json` | the run's notes, carried the same way as coverage |
+| `runs/<run>/vulnerabilities.json`, `penetration_test_report.md` | the run's findings and report; a `--since` run gets them in `/workspace/prior-run/<run>/` as context |
+| `branches/<branch>/branch.json` | the branch, each repository's commit, and the run that last wrote here |
+| `branches/<branch>/pentest_report.md` | generated from every run of the branch: findings by state, latest coverage, run history |
+| `branches/<branch>/threat_model.md` | the latest threat model, read first by every scan of the branch |
+| `branches/<branch>/endpoints.md`, `endpoints.json` | the endpoint inventory and what each endpoint was tested for; the next run's inventory starts from `endpoints.json` |
+| `branches/<branch>/<title>.md` | one file per `wiki` note (e.g. `architecture.md`, `input-output.md`) |
+| `branches/<branch>/architecture.md`, `secure-code-review.md`, `refactoring.md`, `attack-surface-profile.md`, `input-output.md` | written by `strix synthesize`; a later synthesis updates them in place |
+| `strix_data/findings/projects/<project>/branches/<branch>/vulnerabilities.json` | consolidated findings, one per fingerprint, with the runs and commits that filed it; given to every scan as leads |
+| `strix_data/findings/projects/<project>/branches/<branch>/vulnerabilities/<fingerprint>.md` | each consolidated finding's latest write-up, mounted at `/workspace/prior-findings/` |
+| `strix_data/findings/history.json` | cross-run finding identity and human dispositions |
+
 - **Knowledge store** (`strix/report/knowledge.py`). Keyed by project: the set
   of repositories scanned together, each identified by `repo_id` (its root
   commit, so every clone shares it), or the name given with `--project`. A
