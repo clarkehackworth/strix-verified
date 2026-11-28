@@ -81,6 +81,26 @@ def _overflow_error_types() -> tuple[type[BaseException], type[BaseException]]:
     return ContextWindowExceededError, BadRequestError
 
 
+class ContextHeadroomError(Exception):
+    """The next request fits the context window but leaves too little room to answer.
+
+    A server stops generating when prompt plus output reaches its window, so a
+    prompt just under the limit is accepted and the reply is cut off mid-tool-
+    call. Raised before such a request and handled like an overflow: compact,
+    then retry.
+    """
+
+
+def lacks_headroom(model: str, prompt_tokens: int) -> bool:
+    """Whether a prompt of ``prompt_tokens`` (as the provider counted the last
+    one) is past the point where the session should be compacted."""
+    context = load_settings().context
+    if not context.auto_compact or prompt_tokens <= 0:
+        return False
+    reserve = max(context.compact_buffer_tokens, output_limit(model))
+    return prompt_tokens > context_window(model) - reserve
+
+
 def is_context_overflow(exc: BaseException) -> bool:
     """Whether ``exc`` is a model context-window-overflow error.
 
@@ -88,6 +108,8 @@ def is_context_overflow(exc: BaseException) -> bool:
     OpenRouter branch raises a plain BadRequestError, so for that we fall back to
     matching the provider message.
     """
+    if isinstance(exc, ContextHeadroomError):
+        return True
     context_window_exceeded, bad_request = _overflow_error_types()
     if isinstance(exc, context_window_exceeded):
         return True

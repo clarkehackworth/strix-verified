@@ -45,8 +45,14 @@ from strix.core.sessions import (
 )
 from strix.core.tiers import ACTIVE_RUN_CONFIG_KEY, FALLBACK_RUN_CONFIG_KEY, MODEL_NAME_KEY
 from strix.llm import audit_log, request_log
-from strix.llm.compaction import is_context_overflow, maybe_compact, stub_repeated_reads
-from strix.report.state import record_compaction, set_compacting
+from strix.llm.compaction import (
+    ContextHeadroomError,
+    is_context_overflow,
+    lacks_headroom,
+    maybe_compact,
+    stub_repeated_reads,
+)
+from strix.report.state import last_prompt_tokens, record_compaction, set_compacting
 from strix.skills import skill_turn_limit
 
 
@@ -154,6 +160,10 @@ async def _compact_session(
     return compacted
 
 
+# Set for the rest of a cycle once a headroom stop could not be answered with a
+# compaction, so the request is sent anyway instead of failing on our own guard.
+_HEADROOM_WAIVED_KEY = "_headroom_waived"
+
 _TEXT_ONLY_IMAGE_TEXT = "[error: this model cannot view images; use `snapshot -i` instead]"
 
 
@@ -162,12 +172,24 @@ def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConf
     context_settings = load_settings().context
     drop_reasoning = context_settings.drop_reasoning_history
     stub_reads = context_settings.stub_repeated_reads
-    if not (scrub_images or drop_reasoning or stub_reads):
+    model = getattr(run_config, "model", None)
+    # Without a model name there is no window to measure against.
+    guard_model: str | None = (
+        model if context_settings.auto_compact and isinstance(model, str) else None
+    )
+    guard_headroom = guard_model is not None
+    if not (scrub_images or drop_reasoning or stub_reads or guard_headroom):
         return run_config
     # Chain any filter already set; it sees the scrubbed input.
     inner = run_config.call_model_input_filter
 
     async def _scrub(data: CallModelData[Any]) -> ModelInputData:
+        if guard_model is not None and not context.get(_HEADROOM_WAIVED_KEY):
+            prompt_tokens = last_prompt_tokens(context.get("agent_id"))
+            if lacks_headroom(guard_model, prompt_tokens):
+                raise ContextHeadroomError(
+                    f"the last prompt was {prompt_tokens} tokens: compact before the next request"
+                )
         items = data.model_data.input
         if scrub_images:
             items = scrub_images_from_items(items, text=_TEXT_ONLY_IMAGE_TEXT)
@@ -923,6 +945,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     image_strips = 0
     compactions = 0
     model_retries = 0
+    context.pop(_HEADROOM_WAIVED_KEY, None)
     request_log.set_retry_attempt(0)
     # An agent moved to the fallback model stays on it for the rest of its run.
     run_config = context.get(ACTIVE_RUN_CONFIG_KEY) or run_config
@@ -1043,6 +1066,16 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     )
                     input_data = []
                     continue
+            if isinstance(exc, ContextHeadroomError):
+                logger.warning(
+                    "%s is short of context headroom and could not be compacted; "
+                    "sending the request anyway",
+                    agent_id,
+                )
+                context[_HEADROOM_WAIVED_KEY] = True
+                if session is not None:
+                    input_data = []
+                continue
             # Before the transient replay: a block the classifier may lift on a
             # replay is still better answered by a model that is not blocked.
             if (

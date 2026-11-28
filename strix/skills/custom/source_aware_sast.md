@@ -165,7 +165,9 @@ trivy fs --scanners vuln,misconfig --timeout 30m --offline-scan \
 Known-CVE dependency findings are the one exception to the "report only after
 dynamic validation" rule below: report each one with `create_dependency_report`
 (not `create_vulnerability_report`), setting `advisory_cvss` from the published
-advisory. `load_skill(["dependency_cve_scanning"])` for the full SCA workflow.
+advisory. Only an agent given the `vulnerable_components` or
+`dependency_cve_scanning` skill has that tool; without it, list the CVEs in
+`agent_finish` `open_items` so the parent hands them to one.
 
 ## JavaScript-Side Coverage
 

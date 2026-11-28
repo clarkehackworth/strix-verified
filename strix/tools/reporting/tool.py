@@ -2728,6 +2728,29 @@ def _do_get_report(report_id: str, caller_agent_id: str | None = None) -> dict[s
     }
 
 
+def _compact_report(entry: dict[str, Any]) -> str:
+    """One summary row as text, with its description preview on the next line.
+
+    Drops the timestamp, and the target when the endpoint already places the
+    finding; everything else is kept, without the JSON keys.
+    """
+    severity = str(entry.get("severity") or "none").upper()
+    head = f"{entry.get('id')} [{severity}"
+    if entry.get("cvss") is not None:
+        head += f" {entry['cvss']}"
+    parts = [f"{head}] {entry.get('title', '')}"]
+    where = " ".join(str(entry[k]) for k in ("method", "endpoint") if entry.get(k))
+    parts.append(where or str(entry.get("target") or ""))
+    parts.extend(str(entry[k]) for k in ("cve", "cwe", "finding_class") if entry.get(k))
+    parts.extend(f"{k}: {entry[k]}" for k in ("confidence", "fix_effort") if entry.get(k))
+    if entry.get("agent_name") or entry.get("by_you"):
+        who = entry.get("agent_name") or "you"
+        parts.append(f"by {who}" + (" (you)" if entry.get("by_you") and who != "you" else ""))
+    line = " | ".join(p for p in parts if p)
+    preview = entry.get("description_preview")
+    return f"{line}\n  {preview}" if preview else line
+
+
 @function_tool(timeout=30)
 async def list_reports(
     ctx: RunContextWrapper,
@@ -2750,11 +2773,10 @@ async def list_reports(
     already-covered ground, reason about attack-chaining across confirmed
     findings, and build the ``finish_scan`` executive summary.
 
-    By default each entry is compact: ``id``, ``title``, ``severity``,
-    ``cvss``, ``confidence``, ``finding_class``, ``cve`` / ``cwe``,
-    ``target`` / ``endpoint``, ``fix_effort``, ``agent_name`` (who filed it), ``timestamp``,
-    plus a 280-char ``description_preview``. Entries you filed yourself are
-    flagged ``by_you: true``. The response also carries
+    By default each entry is one text row, ``id [SEVERITY cvss] title |
+    method endpoint | cve | cwe | finding_class | confidence | fix_effort |
+    by agent``, with a 280-char description preview on the next line.
+    Entries you filed yourself are marked ``(you)``. The response also carries
     ``total_count`` and ``severity_counts`` (counts per severity across all
     reports, ignoring filters). Set ``include_details=True`` for full report
     bodies (PoC, evidence, remediation, code_locations) — token-expensive;
@@ -2778,19 +2800,18 @@ async def list_reports(
             True full report bodies are returned.
     """
     caller_agent_id, _ = _caller_identity(ctx)
-    return json.dumps(
-        await _run_report_reader(
-            _do_list_reports,
-            severity=severity,
-            finding_class=finding_class,
-            target=target,
-            search=search,
-            include_details=include_details,
-            caller_agent_id=caller_agent_id,
-        ),
-        ensure_ascii=False,
-        default=str,
+    result = await _run_report_reader(
+        _do_list_reports,
+        severity=severity,
+        finding_class=finding_class,
+        target=target,
+        search=search,
+        include_details=include_details,
+        caller_agent_id=caller_agent_id,
     )
+    if not include_details and result.get("success"):
+        result["reports"] = [_compact_report(entry) for entry in result["reports"]]
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=30)

@@ -2407,3 +2407,31 @@ async def test_delete_tool_carries_the_caller_identity(report_state: ReportState
     assert history[0]["agent_id"] == "aaaa1111"
     assert history[0]["agent_name"] == "Recon Agent"
     assert "update_vulnerability_report" in delete_vulnerability_report.description
+
+
+def test_compact_report_row_keeps_what_places_and_ranks_a_finding() -> None:
+    entry = {
+        "id": "vuln-0001",
+        "title": "SQL Injection in /rest/user/login",
+        "severity": "critical",
+        "cvss": 9.1,
+        "confidence": "high",
+        "finding_class": "dynamic",
+        "cwe": "CWE-89",
+        "target": "http://docker.lan:3001/",
+        "endpoint": "/rest/user/login",
+        "method": "POST",
+        "fix_effort": "trivial",
+        "agent_name": "Retest-A",
+        "timestamp": "2026-11-27 03:56:01 UTC",
+        "description_preview": "The email field is concatenated into raw SQL.",
+    }
+    assert reporting_tool._compact_report(entry) == (
+        "vuln-0001 [CRITICAL 9.1] SQL Injection in /rest/user/login | POST /rest/user/login | "
+        "CWE-89 | dynamic | confidence: high | fix_effort: trivial | by Retest-A\n"
+        "  The email field is concatenated into raw SQL."
+    )
+    # No endpoint: the target places it instead.
+    assert reporting_tool._compact_report({"id": "vuln-2", "title": "t", "target": "repo"}) == (
+        "vuln-2 [NONE] t | repo"
+    )

@@ -111,7 +111,7 @@ No source is available. Build the map before testing: hosts, ports and services,
 - Carry unresolved candidates up in `agent_finish(open_items=[...])`.
 {% endif %}
 - When your testing contradicts the threat model — a boundary it calls trusted is attacker-reachable, a role or host it never listed — record it with `amend_threat_model` so later agents inherit the correction.
-- A vulnerability is reported only through `{{ report_tool }}` (or `create_dependency_report` for known-CVE dependency findings), never in `agent_finish` or a message. File it as soon as it is proven, one report per finding. Run the counterevidence pass first, and score only the impact the PoC demonstrates (see severity_calibration below).
+- A vulnerability is reported only through `{{ report_tool }}` (or `create_dependency_report` for known-CVE dependency findings, if you were given it; if not, put them in `agent_finish` `open_items` for the components agent), never in `agent_finish` or a message. File it as soon as it is proven, one report per finding. Run the counterevidence pass first, and score only the impact the PoC demonstrates (see severity_calibration below).
 - A flaw you proved but could not show an attacker reaching is filed with `reachability="not_demonstrated"`, not dropped.
 - The system re-runs your PoC and an independent validator re-checks the finding without your reasoning, so write the PoC to the contract in `{{ report_tool }}`.
 - For a finding proven over HTTP, put the proxy request ids of the triggering request and its baseline/control request in `http_exchange_ids`, copied exactly from `list_requests` / `view_request`. Note them as you test. Leave the field out only when no HTTP exchange exists.
@@ -126,7 +126,7 @@ Shared Kali Linux container; user `pentester` with sudo. Work in `/workspace`. E
 Preinstalled: nmap, subfinder, naabu, httpx, katana, gospider (recon); ffuf, dirsearch, arjun, nuclei, sqlmap, wapiti, vulnx (scanning and fuzzing); retire, js-beautify, JS-Snooper (JavaScript); opengrep (rules in `/opt/opengrep-rules`), ast-grep `sg`, tree-sitter, bandit, gitleaks, trufflehog, trivy (code); jwt_tool, wafw00f, interactsh-client.
 
 - `/workspace`, the proxy history and, by default, the browser are shared with every other agent. Run agent-browser with `--session <your-agent-name>` so the page is yours alone; keep one session and close it when you're done.
-{% if 'agent_browser' not in shared_skill_names %}
+{% if 'agent_browser' not in requested_skill_names %}
 - Drive the browser with the `agent-browser` CLI; `load_skill` agent_browser before you first use it.
 {% endif %}
 - Disk is shared and finite: send large output to files, delete raw output once you've extracted what you need, and leave other agents' files alone.

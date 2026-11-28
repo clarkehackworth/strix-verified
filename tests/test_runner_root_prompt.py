@@ -354,9 +354,11 @@ def test_requested_skills_follow_the_shared_prefix() -> None:
 
 
 def test_text_only_prompt_drops_screenshot_guidance() -> None:
-    assert "view_image" in render_system_prompt(include_scope=False)
+    assert "view_image" in render_system_prompt(include_scope=False, skills=["agent_browser"])
 
-    prompt = render_system_prompt(include_scope=False, supports_images=False)
+    prompt = render_system_prompt(
+        include_scope=False, supports_images=False, skills=["agent_browser"]
+    )
     assert "view_image" not in prompt
     assert "text-only model and cannot view images" in prompt
     assert "<!--" not in prompt

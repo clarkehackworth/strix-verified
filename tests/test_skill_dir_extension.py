@@ -307,13 +307,15 @@ def test_root_gets_coordination_skills_but_no_tooling() -> None:
     assert "coordination/source_aware_whitebox" not in specialist
 
 
-def test_browser_skill_is_on_demand_for_code_only_scans() -> None:
-    code_only = {"authorized_targets": [{"type": "repository", "value": "https://g/r"}]}
+def test_browser_skill_is_on_demand_until_an_agent_is_given_it() -> None:
     live = {"authorized_targets": [{"type": "web_application", "value": "https://a.test"}]}
+    plain = render_system_prompt(system_prompt_context=live)
+    assert "<agent_browser>" not in plain
+    assert "`load_skill` agent_browser" in plain
 
-    assert "<agent_browser>" not in render_system_prompt(system_prompt_context=code_only)
-    assert "`load_skill` agent_browser" in render_system_prompt(system_prompt_context=code_only)
-    assert "<agent_browser>" in render_system_prompt(system_prompt_context=live)
+    given = render_system_prompt(system_prompt_context=live, skills=["agent_browser"])
+    assert "<agent_browser>" in given
+    assert "`load_skill` agent_browser" not in given
 
 
 def test_new_skill_files_load() -> None:

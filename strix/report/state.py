@@ -1171,7 +1171,26 @@ def record_agent_context(event: "LlmRequestEvent") -> None:
         return
     entry = report_state.run_record.setdefault("agent_context", {}).setdefault(event.agent_id, {})
     entry["tokens"] = event.input_tokens
+    _compacted_since_last_prompt.discard(event.agent_id)
     entry["model"] = event.model
+
+
+# Agents compacted since their last recorded prompt. run.json keeps showing the
+# old size until the next request (the context meter reads it), but it no longer
+# says how full the session is.
+_compacted_since_last_prompt: set[str] = set()
+
+
+def last_prompt_tokens(agent_id: str | None) -> int:
+    """The provider's token count for ``agent_id``'s latest prompt; 0 when unknown."""
+    report_state = get_global_report_state()
+    if report_state is None or not agent_id:
+        return 0
+    if agent_id in _compacted_since_last_prompt:
+        return 0  # the recorded size describes the session before it was rewritten
+    entry = report_state.run_record.get("agent_context", {}).get(agent_id) or {}
+    tokens = entry.get("tokens")
+    return tokens if isinstance(tokens, int) else 0
 
 
 def record_compaction(agent_id: str | None) -> None:
@@ -1181,6 +1200,7 @@ def record_compaction(agent_id: str | None) -> None:
         return
     entry = report_state.run_record.setdefault("agent_context", {}).setdefault(agent_id, {})
     entry["compactions"] = int(entry.get("compactions") or 0) + 1
+    _compacted_since_last_prompt.add(agent_id)
 
 
 def set_compacting(agent_id: str | None, *, active: bool) -> None:

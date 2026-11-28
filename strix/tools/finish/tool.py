@@ -416,12 +416,11 @@ async def finish_scan(
       summarize the areas tested and confirm no issues, and
       ``recommendations`` should focus on general hardening.
 
-    Example (abbreviated — mirror this structure, not the wording)::
+    Example (abbreviated to one field; mirror the structure, not the wording)::
 
         executive_summary:
             An external assessment of the **Acme Customer Portal**
-            identified multiple weaknesses that could lead to
-            unauthorized access to customer data.
+            identified weaknesses that could expose customer data.
 
             **Overall risk posture:** Elevated.
 
@@ -429,40 +428,6 @@ async def finish_scan(
             - Confirmed SSRF in a URL-preview feature reaching internal
               network ranges.
             - Broken tenant isolation enabling cross-tenant data access.
-
-            **Business impact**
-            - Potential exposure of customer records across tenants.
-
-        methodology:
-            Conducted per the **OWASP WSTG**.
-
-            **Engagement type:** Gray-box external test.
-            **Scope:** `https://app.acme.example`, `.../api/v1/`.
-
-            **Activities:** recon, authn/session review, authorization
-            and tenant-isolation testing, input/SSRF testing.
-
-        technical_analysis:
-            **Severity model** reflects exploitability x impact.
-
-            1. **SSRF in URL preview** (Critical) — insufficient
-               destination validation; reaches link-local addresses.
-            2. **Broken tenant isolation** (High) — object identifiers
-               accepted without ownership checks.
-
-            **Systemic themes:** authorization enforced inconsistently;
-            no deny-by-default egress policy.
-
-        recommendations:
-            **Immediate**
-            1. Remediate SSRF: enforce a destination allowlist,
-               deny-by-default, re-validate on every redirect hop.
-
-            **Short-term**
-            2. Centralize authorization with deny-by-default middleware.
-
-            **Retest & validation:** re-test immediate items to confirm
-            SSRF and tenant-isolation controls hold.
 
     Args:
         executive_summary: Business-level summary for leadership.

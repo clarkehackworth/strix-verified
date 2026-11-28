@@ -126,11 +126,21 @@ def test_root_cannot_file_revise_or_replay() -> None:
         "create_vulnerability_report",
         "update_vulnerability_report",
         "delete_vulnerability_report",
-        "create_dependency_report",
         "repeat_request",
+        "list_requests",
+        "view_request",
+        "list_sitemap",
+        "view_sitemap_entry",
     ):
         assert name not in root
         assert name in worker
+    # Only an agent sent after known-CVE dependencies carries the dependency report tool.
+    assert "create_dependency_report" not in root
+    assert "create_dependency_report" not in worker
+    for skill in ("vulnerable_components", "custom/dependency_cve_scanning"):
+        assert "create_dependency_report" in _names(
+            build_strix_agent(is_root=False, skills=[skill])
+        )
     assert {"list_reports", "get_report", "create_agent", "finish_scan"} <= root
 
 

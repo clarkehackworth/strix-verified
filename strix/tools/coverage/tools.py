@@ -643,6 +643,10 @@ async def record_coverage(
         agent_name=agent_name,
         operations=_parse_operations(operations),
     )
+    if result.get("success"):
+        # The caller just sent the surface and outcome; echoing them back only
+        # fills its context. The id and the endpoint feedback are the news.
+        result = {k: v for k, v in result.items() if k not in {"outcome", "message"}}
     return json.dumps(result, ensure_ascii=False, default=str)
 
 

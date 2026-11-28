@@ -18,6 +18,7 @@ from openai import (
 from strix.config import codex
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
+from strix.llm.compaction import ContextHeadroomError
 
 
 def _request() -> httpx.Request:
@@ -359,3 +360,24 @@ async def test_safeguard_flag_switches_to_fallback_before_replaying(
 )
 def test_reports_classifier_stop(text: str, expected: bool) -> None:
     assert bool(execution._CLASSIFIER_STOP.search(text)) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compacts", [True, False])
+async def test_run_cycle_answers_a_headroom_stop_and_never_fails_on_it(
+    monkeypatch: pytest.MonkeyPatch, compacts: bool
+) -> None:
+    forced: list[bool] = []
+
+    async def _compact(*_args: Any, force: bool) -> bool:
+        forced.append(force)
+        return compacts
+
+    monkeypatch.setattr(execution, "_compact_session", _compact)
+    streams = [_FakeStream(exc=ContextHeadroomError("short of room")), _FakeStream()]
+    result, attempts, _coordinator = await _run_once(monkeypatch, streams, session=object())
+
+    # Compacted or not, the turn is sent again: the guard is ours, not the provider's.
+    assert result is streams[1]
+    assert attempts == 2
+    assert True in forced

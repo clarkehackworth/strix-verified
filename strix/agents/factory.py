@@ -706,14 +706,29 @@ _BASE_TOOLS: tuple[Tool, ...] = (
 # The root orchestrates. Taking these away makes "the root does not test or
 # file findings" a property of its toolset instead of a request in its prompt.
 # It keeps the shell: it reads source to write the white-box threat model.
+# It plans from the inventory and the reports, not from raw traffic, so it does
+# not carry the proxy readers either.
 _ROOT_EXCLUDED_TOOL_NAMES = frozenset(
     {
         "create_dependency_report",
         "update_vulnerability_report",
         "delete_vulnerability_report",
         "repeat_request",
+        "list_requests",
+        "view_request",
+        "list_sitemap",
+        "view_sitemap_entry",
     }
 )
+
+# create_dependency_report is the largest tool definition after the report
+# tool, and only an agent sent after known-CVE dependencies files with it.
+_DEPENDENCY_SKILLS = frozenset({"dependency_cve_scanning", "vulnerable_components"})
+
+
+def _files_dependency_reports(skills: list[str] | None) -> bool:
+    return any(skill.split("/")[-1] in _DEPENDENCY_SKILLS for skill in skills or [])
+
 
 # A validator re-checks one finding: it can read, replay, and run code, but it
 # cannot file, revise, or delete findings, spawn agents, or edit shared state.
@@ -857,6 +872,8 @@ def build_strix_agent(
             base_tools.append(check_finish)
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
+        if not _files_dependency_reports(skills):
+            base_tools = [t for t in base_tools if t is not create_dependency_report]
         tools = [*base_tools, *agent_tools, agent_finish]
     if select_tools is not None:
         tools = list(select_tools(is_root=is_root, skills=list(skills or []), tools=tools))

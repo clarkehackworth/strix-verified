@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -24,6 +25,8 @@ from strix.core.execution import (
     notify_parent_on_terminal,
 )
 from strix.core.sessions import seed_initial_input
+from strix.llm.compaction import ContextHeadroomError, is_context_overflow
+from strix.report import state
 from strix.tools.agents_graph.tools import agent_finish, stop_agent
 from strix.tools.finish.tool import finish_scan
 
@@ -1574,7 +1577,7 @@ async def test_autonomous_nudge_does_not_offer_the_user() -> None:
 
 @pytest.mark.asyncio
 async def test_text_only_filter_scrubs_images_then_chains_existing_filter() -> None:
-    run_config = RunConfig(model="m")
+    run_config = RunConfig()  # no model name: nothing to scrub, no window to guard
     assert execution._with_image_scrub(run_config, {"supports_images": True}) is run_config
 
     seen: list[ModelInputData] = []
@@ -1630,3 +1633,37 @@ async def test_repeated_state_reads_are_stubbed_in_what_is_sent(
     assert sent[1]["output"].startswith("[superseded: you called list_coverage again")
     assert sent[3]["output"] == big + "new"
     assert items[1]["output"] == big
+
+
+@pytest.mark.asyncio
+async def test_filter_stops_a_request_that_would_leave_no_room_to_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRIX_CONTEXT_FALLBACK_TOKENS", "100000")
+    monkeypatch.setenv("STRIX_CONTEXT_BUFFER_TOKENS", "20000")
+    record: dict[str, Any] = {"agent_context": {"a1": {"tokens": 79_000}}}
+    monkeypatch.setattr(
+        state, "get_global_report_state", lambda: SimpleNamespace(run_record=record)
+    )
+    context: dict[str, Any] = {"agent_id": "a1", "supports_images": True}
+    config: Any = execution._with_image_scrub(RunConfig(model="unmapped-model"), context)
+    data = CallModelData(
+        model_data=ModelInputData(input=[], instructions="sys"), agent=MagicMock(), context=None
+    )
+
+    # 100k window, 20k kept back: 79k leaves room, 81k does not.
+    await config.call_model_input_filter(data)
+    record["agent_context"]["a1"]["tokens"] = 81_000
+    with pytest.raises(ContextHeadroomError) as stopped:
+        await config.call_model_input_filter(data)
+    assert is_context_overflow(stopped.value)
+
+    # A compaction clears the stale size, so the retry is not stopped again.
+    state.record_compaction("a1")
+    await config.call_model_input_filter(data)
+    assert record["agent_context"]["a1"]["compactions"] == 1
+
+    # And once waived for the cycle, the request goes out whatever the size.
+    record["agent_context"]["a1"]["tokens"] = 81_000
+    context[execution._HEADROOM_WAIVED_KEY] = True
+    await config.call_model_input_filter(data)

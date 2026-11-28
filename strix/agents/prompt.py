@@ -28,7 +28,6 @@ def _resolve_skills(
     is_whitebox: bool = False,
     is_root: bool = False,
     is_diff_scoped: bool = False,
-    has_live_target: bool = True,
 ) -> list[str]:
     """Build the deduped, ordered skills list for the prompt render.
 
@@ -46,10 +45,10 @@ def _resolve_skills(
        ``coordination/source_aware_whitebox``. The root never touches the
        target, so it gets no tooling or report-writing skills.
     5. Everyone else: ``tooling/python`` and
-       ``analysis/severity_calibration``; ``tooling/agent_browser`` when
-       the scan has a live target (code-only scans load it on demand);
-       with source, ``custom/source_aware_sast`` and
-       ``analysis/source_aware_discovery``.
+       ``analysis/severity_calibration``; with source,
+       ``custom/source_aware_sast`` and ``analysis/source_aware_discovery``.
+       ``tooling/agent_browser`` is loaded on demand: it is the largest
+       shared skill and few agents drive the browser.
 
     ``analysis/fix_verification`` is never automatic: a patch task asks
     for it in its ``skills``.
@@ -65,8 +64,6 @@ def _resolve_skills(
             ordered.append("coordination/source_aware_whitebox")
     else:
         ordered.append("tooling/python")
-        if has_live_target:
-            ordered.append("tooling/agent_browser")
         ordered.append("analysis/severity_calibration")
         if is_whitebox:
             ordered.append("custom/source_aware_sast")
@@ -79,21 +76,6 @@ def _resolve_skills(
             deduped.append(skill)
             seen.add(skill)
     return deduped
-
-
-def _has_live_target(system_prompt_context: dict[str, Any] | None) -> bool:
-    """Whether the scan has a target other than mounted source.
-
-    With no targets known (a bare render), assume one so the browser
-    guidance is kept rather than silently dropped.
-    """
-    # Lazy: strix.core.inputs imports strix.config.models, which imports this module.
-    from strix.core.inputs import WHITEBOX_TARGET_TYPES  # noqa: PLC0415
-
-    targets = (system_prompt_context or {}).get("authorized_targets") or []
-    if not targets:
-        return True
-    return any(t.get("type") not in WHITEBOX_TARGET_TYPES for t in targets)
 
 
 def render_system_prompt(
@@ -127,7 +109,6 @@ def render_system_prompt(
             ),
         )
 
-        has_live_target = _has_live_target(system_prompt_context)
         shared = {
             name.split("/")[-1]
             for name in _resolve_skills(
@@ -136,7 +117,6 @@ def render_system_prompt(
                 is_whitebox=is_whitebox,
                 is_root=is_root,
                 is_diff_scoped=is_diff_scoped,
-                has_live_target=has_live_target,
             )
         }
         skills_to_load = _resolve_skills(
@@ -145,7 +125,6 @@ def render_system_prompt(
             is_whitebox=is_whitebox,
             is_root=is_root,
             is_diff_scoped=is_diff_scoped,
-            has_live_target=has_live_target,
         )
         skill_content = load_skills(
             skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools

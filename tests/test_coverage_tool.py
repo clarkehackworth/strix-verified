@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from agents.tool_context import ToolContext
 
 from strix.tools.coverage.tools import (
     _compact_entry,
@@ -17,6 +18,7 @@ from strix.tools.coverage.tools import (
     get_coverage_entries,
     hydrate_coverage_from_disk,
     outcome_counts,
+    record_coverage,
 )
 
 
@@ -303,3 +305,26 @@ def test_compact_entry_keeps_every_field_but_the_timestamp() -> None:
         "Authentication / authorization | ops: PUT | by Root Agent (you) | was: ruled_out\n"
         "  valid-body path not tested"
     )
+
+
+@pytest.mark.asyncio
+async def test_record_coverage_answers_with_the_id_and_no_echo() -> None:
+    arguments = json.dumps(
+        {
+            "surface": "GET /search",
+            "risk_area": "SQL injection",
+            "outcome": "no_issue_found",
+            "evidence": "Boolean and time-based probes on q returned identical responses.",
+        }
+    )
+    ctx = ToolContext(
+        context={"agent_id": "agent-1", "agent_name": "tester"},
+        tool_name="record_coverage",
+        tool_call_id="call-1",
+        tool_arguments=arguments,
+    )
+    result = json.loads(await record_coverage.on_invoke_tool(ctx, arguments))
+    assert result["success"] is True
+    assert result["entry_id"]
+    assert "message" not in result
+    assert "outcome" not in result
