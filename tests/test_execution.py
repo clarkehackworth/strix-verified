@@ -1599,3 +1599,34 @@ async def test_text_only_filter_scrubs_images_then_chains_existing_filter() -> N
         {"type": "input_text", "text": execution._TEXT_ONLY_IMAGE_TEXT}
     ]
     assert data.model_data.input[0]["output"] == [image]
+
+
+@pytest.mark.asyncio
+async def test_repeated_state_reads_are_stubbed_in_what_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRIX_STUB_REPEATED_READS", "1")
+    big = "x" * 600
+    items: list[Any] = []
+    for call_id, text in (("a", big), ("b", big + "new")):
+        items.append(
+            {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": "list_coverage",
+                "arguments": "{}",
+            }
+        )
+        items.append({"type": "function_call_output", "call_id": call_id, "output": text})
+    config: Any = execution._with_image_scrub(RunConfig(model="m"), {"supports_images": True})
+    data = CallModelData(
+        model_data=ModelInputData(input=list(items), instructions="sys"),
+        agent=MagicMock(),
+        context=None,
+    )
+
+    sent = (await config.call_model_input_filter(data)).input
+
+    assert sent[1]["output"].startswith("[superseded: you called list_coverage again")
+    assert sent[3]["output"] == big + "new"
+    assert items[1]["output"] == big

@@ -33,7 +33,7 @@ _endpoints: dict[str, dict[str, Any]] = {}
 _path: Path | None = None
 _PAGE_SIZE = 50
 _MAX_LINES = 400
-_FILTERS = ("all", "untested", "no_access_control", "unverified", "removed")
+_FILTERS = ("all", "untested", "no_access_control", "no_input_check", "unverified", "removed")
 _MIN_REASON_CHARS = 10
 
 
@@ -236,6 +236,7 @@ def _list_impl(show: str, path_contains: str, page: int) -> dict[str, Any]:
             "all": not is_removed,
             "untested": gap_kind.get(endpoint_id) == "endpoint_untested",
             "no_access_control": gap_kind.get(endpoint_id) == "endpoint_access_control_unchecked",
+            "no_input_check": gap_kind.get(endpoint_id) == "endpoint_input_unchecked",
             "unverified": not is_removed and not endpoint.get("verified"),
             "removed": is_removed,
         }[wanted]
@@ -315,9 +316,23 @@ async def record_endpoints(ctx: RunContextWrapper, endpoints: str) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _compact_row(row: dict[str, Any]) -> str:
+    """One line per endpoint: what a coordinator needs to hand the work out."""
+    line = f"{row['id']} {row.get('method', '')} {row['path']}"
+    if row.get("auth"):
+        line += f" [auth: {row['auth']}]"
+    if row.get("tested_for"):
+        line += " | tested: " + "; ".join(row["tested_for"])
+    return line
+
+
 @function_tool(timeout=30)
 async def list_endpoints(
-    ctx: RunContextWrapper, show: str = "all", path_contains: str = "", page: int = 1
+    ctx: RunContextWrapper,
+    show: str = "all",
+    path_contains: str = "",
+    page: int = 1,
+    detail: bool | None = None,
 ) -> str:
     """List the endpoint inventory, with what each endpoint has been tested for.
 
@@ -330,13 +345,24 @@ async def list_endpoints(
     Args:
         show: ``all`` (default); ``untested`` (no coverage entry names it);
             ``no_access_control`` (tested, but never for authentication or
-            authorization); ``unverified`` (seeded by static analysis or an
-            earlier run, not yet confirmed by an agent); ``removed``.
+            authorization); ``no_input_check`` (a state-changing endpoint
+            whose access control was checked but never its input);
+            ``unverified`` (seeded by static analysis or an earlier run, not
+            yet confirmed by an agent); ``removed``.
         path_contains: Only endpoints whose path contains this text.
         page: 1-indexed, 50 per page.
+        detail: ``true`` returns every field of each endpoint (handler,
+            inputs, outputs, notes). ``false`` returns one line each: id,
+            method, path, auth and ``tested_for``. Left unset, subagents get
+            the full rows and the root agent, which reads this as a worklist,
+            gets the one-line form.
     """
-    del ctx
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
     result = await asyncio.to_thread(_list_impl, show, path_contains, page)
+    if detail is None:
+        detail = inner.get("parent_id") is not None
+    if not detail and result.get("success"):
+        result["endpoints"] = [_compact_row(row) for row in result["endpoints"]]
     return json.dumps(result, ensure_ascii=False)
 
 

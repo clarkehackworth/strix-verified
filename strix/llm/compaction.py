@@ -9,7 +9,9 @@ pairing so the trimmed history is still valid provider input.
 
 from __future__ import annotations
 
+import json
 import logging
+import sys
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -169,20 +171,31 @@ def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}\n[truncated]"
 
 
-def _serialize_item(item: Any) -> str:
+def _serialize_item(item: Any, *, full: bool = False) -> str:
+    """``item`` as text: shortened for the summariser, or ``full`` to measure it.
+
+    The summariser gets tool arguments and results cut to a preview. The model
+    is sent them whole, so a size check has to count them whole: measured on a
+    long run, the preview read sessions at 0.53 of their real size and the
+    full text at 0.78 (the rest is the tokenizer). Reasoning summaries are not
+    counted: on that run they were stored but not sent back to the model. An
+    encrypted reasoning payload is sent back, so it is.
+    """
     if not isinstance(item, dict):
         return str(item)
     item_type = item.get("type")
     role = item.get("role")
+    limit = sys.maxsize if full else _TOOL_OUTPUT_MAX_CHARS
     if item_type == "function_call":
-        args = _truncate(str(item.get("arguments", "")), _TOOL_OUTPUT_MAX_CHARS)
+        args = _truncate(str(item.get("arguments", "")), limit)
         return f"[tool_call {item.get('name', '?')}] {args}"
     if item_type == "function_call_output":
         output = item.get("output")
         text = output if isinstance(output, str) else _content_text(output)
-        return f"[tool_result] {_truncate(text, _TOOL_OUTPUT_MAX_CHARS)}"
+        return f"[tool_result] {_truncate(text, limit)}"
     if item_type == "reasoning":
-        return ""
+        encrypted = item.get("encrypted_content")
+        return encrypted if full and isinstance(encrypted, str) else ""
     if role or item_type == "message":
         return f"[{role or 'assistant'}] {_content_text(item.get('content'))}".strip()
     return ""
@@ -190,6 +203,80 @@ def _serialize_item(item: Any) -> str:
 
 def _serialize_items(items: list[Any]) -> str:
     return "\n".join(s for s in (_serialize_item(item) for item in items) if s)
+
+
+# Tools that return a snapshot of shared scan state. A later identical call
+# returns the newer snapshot, so the older result is dead weight in context.
+_STATE_READ_TOOLS = frozenset(
+    {
+        "list_endpoints",
+        "list_coverage",
+        "list_reports",
+        "get_report",
+        "list_notes",
+        "get_note",
+        "list_todos",
+        "list_static_candidates",
+        "get_threat_model",
+        "view_agent_graph",
+    }
+)
+# Below this a stub saves too little to be worth a prompt-cache miss.
+_STUB_MIN_CHARS = 500
+_STUB = "[superseded: you called {name} again later with the same arguments; read that result]"
+
+
+def _read_key(call: dict[str, Any]) -> tuple[str, str]:
+    arguments = call.get("arguments") or ""
+    try:
+        arguments = json.dumps(json.loads(arguments), sort_keys=True)
+    except (TypeError, ValueError):
+        arguments = str(arguments)
+    return str(call.get("name")), arguments
+
+
+def stub_repeated_reads(items: list[Any]) -> list[Any]:
+    """``items`` with each state read's result stubbed when the same read recurs later.
+
+    Only what is sent changes; the session keeps the full results. A result
+    stays whole when it is the latest of its kind, when it is short, or when
+    the later call failed and so did not replace it.
+    """
+    calls = {
+        item.get("call_id"): item
+        for item in items
+        if isinstance(item, dict)
+        and item.get("type") == "function_call"
+        and item.get("name") in _STATE_READ_TOOLS
+    }
+    if not calls:
+        return items
+    out = list(items)
+    newest: set[tuple[str, str]] = set()
+    for index in range(len(out) - 1, -1, -1):
+        item = out[index]
+        if not isinstance(item, dict) or item.get("type") != "function_call_output":
+            continue
+        call = calls.get(item.get("call_id"))
+        output = item.get("output")
+        if call is None or not isinstance(output, str):
+            continue
+        key = _read_key(call)
+        if key in newest:
+            if len(output) >= _STUB_MIN_CHARS:
+                out[index] = {**item, "output": _STUB.format(name=key[0])}
+        elif '"success": false' not in output:
+            newest.add(key)
+    return out
+
+
+def _sent_text(items: list[Any], *, drop_reasoning: bool) -> str:
+    """Everything in ``items`` the next request carries, for the size check."""
+    return "\n".join(
+        _serialize_item(item, full=True)
+        for item in items
+        if not (drop_reasoning and isinstance(item, dict) and item.get("type") == "reasoning")
+    )
 
 
 def _is_tool_call(item: Any) -> bool:
@@ -212,7 +299,11 @@ def _open_calls_at(items: list[Any]) -> list[int]:
 
 def _select_split(model: str, items: list[Any], keep_tokens: int) -> int:
     """Index where the kept-verbatim recent tail begins: walk newest→oldest to
-    ``keep_tokens``, then snap to a point with no tool call left open."""
+    ``keep_tokens``, then snap to a point with no tool call left open.
+
+    Sizes here are the summariser's previews, not the full items, so the tail
+    kept is larger than ``keep_tokens`` when it holds long tool results.
+    """
     total = 0
     split = len(items)
     for i in range(len(items) - 1, -1, -1):
@@ -375,7 +466,11 @@ async def maybe_compact(
     window = context_window(model)
     reserve = max(context.compact_buffer_tokens, output_limit(model))
     budget = max(context.keep_tokens, window - reserve)
-    used = count_tokens(model, "\n".join((instructions, tools_text, _serialize_items(items))))
+    sent = _sent_text(
+        stub_repeated_reads(items) if context.stub_repeated_reads else items,
+        drop_reasoning=context.drop_reasoning_history,
+    )
+    used = count_tokens(model, f"{instructions}\n{tools_text}\n{sent}")
     if not force and used <= budget:
         return False
 

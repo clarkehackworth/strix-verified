@@ -45,7 +45,7 @@ from strix.core.sessions import (
 )
 from strix.core.tiers import ACTIVE_RUN_CONFIG_KEY, FALLBACK_RUN_CONFIG_KEY, MODEL_NAME_KEY
 from strix.llm import audit_log, request_log
-from strix.llm.compaction import is_context_overflow, maybe_compact
+from strix.llm.compaction import is_context_overflow, maybe_compact, stub_repeated_reads
 from strix.report.state import record_compaction, set_compacting
 from strix.skills import skill_turn_limit
 
@@ -159,8 +159,10 @@ _TEXT_ONLY_IMAGE_TEXT = "[error: this model cannot view images; use `snapshot -i
 
 def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConfig:
     scrub_images = not context.get("supports_images", True)
-    drop_reasoning = load_settings().context.drop_reasoning_history
-    if not (scrub_images or drop_reasoning):
+    context_settings = load_settings().context
+    drop_reasoning = context_settings.drop_reasoning_history
+    stub_reads = context_settings.stub_repeated_reads
+    if not (scrub_images or drop_reasoning or stub_reads):
         return run_config
     # Chain any filter already set; it sees the scrubbed input.
     inner = run_config.call_model_input_filter
@@ -171,6 +173,8 @@ def _with_image_scrub(run_config: RunConfig, context: dict[str, Any]) -> RunConf
             items = scrub_images_from_items(items, text=_TEXT_ONLY_IMAGE_TEXT)
         if drop_reasoning:
             items = [i for i in items if not (isinstance(i, dict) and i.get("type") == "reasoning")]
+        if stub_reads:
+            items = stub_repeated_reads(items)
         model_data = replace(data.model_data, input=items)
         if inner is None:
             return model_data

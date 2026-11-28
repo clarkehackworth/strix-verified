@@ -244,6 +244,10 @@ class ContextSettings(BaseSettings):
     # a long agent session is replayed thinking; local reasoning models (Qwen) ignore
     # it anyway, but OpenAI reasoning models require it paired with its tool call.
     drop_reasoning_history: bool = Field(default=False, alias="STRIX_DROP_REASONING_HISTORY")
+    # Send a one-line stub in place of a state-read result (list_endpoints,
+    # list_coverage, ...) once the same call has been made again later. Each
+    # first replacement costs the prompt cache from that result onwards.
+    stub_repeated_reads: bool = Field(default=True, alias="STRIX_STUB_REPEATED_READS")
     # Extra request body for the compaction summary call only, e.g.
     # {"chat_template_kwargs": {"enable_thinking": false}} so a local reasoning
     # model spends its tokens on the summary, not on thinking.

@@ -119,7 +119,9 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
             g["surface"] for g in gaps if g["kind"] == "endpoint_input_unchecked"
         ],
         negative_rechecks=[
-            g["detail"]
+            # Not g["detail"]: it repeats the same instruction for every row,
+            # and the gate message says it once.
+            f"{g['surface']} / {g['risk_area']} [{g['entry_id']}]"
             for g in inventory.negative_recheck_gaps(
                 endpoints,
                 entries,

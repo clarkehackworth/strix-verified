@@ -51,6 +51,8 @@ def _reset_loader_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reset module globals and clear known env vars for deterministic runs."""
     for key in _LLM_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
+    # Set suite-wide by conftest; here it would show up in every persisted file.
+    monkeypatch.delenv("STRIX_STUB_REPEATED_READS", raising=False)
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(loader, "_override", None)
 

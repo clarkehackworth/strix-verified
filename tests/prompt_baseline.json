@@ -1,6 +1,6 @@
 {
-  "fingerprint": "66e203e0aca05484",
-  "chars": 852606,
-  "benchmark": "Coverage-gap work: endpoint inventory (recon seed from static routes + proxy-observed reconciliation), write-endpoint input-check gate, negative spot-check gate, tightened access-control match and not_applicable contradiction check, cryptographic_weakness + vulnerable_components core classes, per-agent risk-skill cap. Prompt growth 1.4% (under 2% limit). Not yet re-measured with a scan.",
+  "fingerprint": "259dab78402e6c33",
+  "chars": 852928,
+  "benchmark": "Root context analysis of run docker-lan-3001_b033 (root compacted 3 times; store re-reads about half of its sent history, 5 finish_scan attempts): root playbook tells the root to call check_finish before writing the report. Same change set, outside the prompt: compact list_endpoints/list_coverage rows, shorter gate refusals, full-size compaction estimate, stubbing of repeated state reads. Savings measured by replaying that run's payloads. Not yet re-measured with a scan.",
   "growth_reason": null
 }

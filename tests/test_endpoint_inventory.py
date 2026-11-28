@@ -796,3 +796,33 @@ def test_the_recheck_sample_scales_with_a_fraction_and_is_capped() -> None:
         len(inventory.negative_recheck_gaps(endpoints, entries, sample=5, fraction=0.5, cap=25))
         == 25
     )
+
+
+def test_compact_rows_keep_the_worklist_fields_and_drop_the_rest() -> None:
+    row = {
+        "id": "EP-0001",
+        "method": "PUT",
+        "path": "/api/Products/:id",
+        "auth": "admin",
+        "handler": "routes/products.ts",
+        "notes": "seen in proxy traffic",
+        "tested_for": ["xss: ruled_out", "authz: reported"],
+    }
+    assert (
+        endpoint_tools._compact_row(row)
+        == "EP-0001 PUT /api/Products/:id [auth: admin] | tested: xss: ruled_out; authz: reported"
+    )
+    assert endpoint_tools._compact_row({"id": "EP-2", "method": "GET", "path": "/a"}) == (
+        "EP-2 GET /a"
+    )
+
+
+def test_gate_refusal_samples_endpoint_lists_and_names_the_filter() -> None:
+    untested = [f"GET /e/{n}" for n in range(60)]
+    (message,) = phases.coverage_failures({"untested_endpoints": untested})
+    assert "GET /e/9 ... (+50 more)" in message
+    assert "GET /e/10" not in message
+
+    (message,) = phases.coverage_failures({"input_unchecked_endpoints": ["POST /a"]})
+    assert "no_input_check" in message
+    assert "no_input_check" in endpoint_tools._FILTERS

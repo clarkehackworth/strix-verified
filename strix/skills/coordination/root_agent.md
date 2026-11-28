@@ -118,4 +118,6 @@ A headless scan runs in phases tracked by the system: recon, threat_model, testi
 
 ## The Final Report
 
+Before you write the report, call `check_finish`. It takes no arguments, runs the checks `finish_scan` runs and changes nothing; it answers `ready` or lists what is unmet. Fix what it lists and call it again. Call `finish_scan` only once it says `ready`: a refused `finish_scan` spends the whole report text for nothing.
+
 `finish_scan` carries the executive summary. Build it from `list_reports`, not from memory: the confirmed findings with their validator verdicts, the chains, what was covered and cleared, what is still open and why, and prioritized recommendations.

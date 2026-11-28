@@ -57,6 +57,15 @@ def test_phase_gates_and_advance(phase_state: Path) -> None:
     assert phases.current() == "report"
 
 
+def test_report_blockers_checks_like_advance_to_report_without_moving(phase_state: Path) -> None:
+    phases.init_phases([], cost=0.0)
+    blocked = phases.report_blockers({"notes": 1})
+    assert blocked and blocked[0].startswith("threat_model phase:")
+    assert phases.report_blockers({"notes": 1, "threat_models": 1}) == []
+    assert phases.current() == "recon"  # nothing was entered
+    assert phases.report_blockers({"notes": 1}) == phases.advance_to_report({"notes": 1}, 0.0)
+
+
 def test_budget_ended_lifts_static_gate() -> None:
     assert phases.gate_failures("testing", {"open_static": 3, "budget_ended": True}) == []
     assert phases.gate_failures("validation", {"pending_validations": 1})

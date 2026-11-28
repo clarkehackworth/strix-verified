@@ -107,29 +107,75 @@ def _open_static_candidates_refusal(coordinator: Any) -> dict[str, Any] | None:
     }
 
 
-async def _coverage_refusal(inner: dict[str, Any]) -> str | None:
-    """Refuse to finish a scan that runs without phases while coverage is incomplete.
+_RECHECK_HINT = (
+    " Re-check with check_finish, which takes no arguments, and send the report again "
+    "only once it passes."
+)
 
-    Phases check this when testing closes. An interactive scan has no phases,
-    so nothing has checked it yet, and it must not finish over untested risk
-    classes or endpoints either.
+
+async def _blockers(inner: dict[str, Any], *, advance: bool) -> dict[str, Any] | None:
+    """Why the scan cannot finish yet, as a refusal payload, or ``None``.
+
+    ``advance`` enters each phase whose check passes, as ``finish_scan`` does;
+    ``check_finish`` passes ``False`` and changes nothing.
     """
-    facts, _cost = await gather_facts(inner)
-    unmet = [*phases.inventory_failures(facts), *phases.coverage_failures(facts)]
-    if not unmet:
-        return None
-    return json.dumps(
-        {
+    coordinator = coordinator_from_context(inner)
+    me = inner.get("agent_id")
+    parent_id = inner.get("parent_id")
+    active_agents: list[Any] = []
+    if coordinator is not None and parent_id is None and me is not None:
+        active_agents = await coordinator.active_agents_except(me)
+        if active_agents and coordinator.reserve_stopped:
+            active_agents = []
+    if active_agents:
+        return {
             "success": False,
             "scan_completed": False,
             "error": (
-                "The scan cannot finish: coverage is incomplete. Resolve each item below, "
-                "then call finish_scan again."
+                "Cannot finish scan while child agents are still active. "
+                "Wait for completion, send them finish instructions, or stop them first"
             ),
-            "unmet": unmet,
-        },
-        ensure_ascii=False,
-    )
+            "active_agents": active_agents,
+        }
+
+    static_refusal = _open_static_candidates_refusal(coordinator)
+    if static_refusal is not None:
+        return static_refusal
+    if parent_id is not None:
+        return None
+
+    facts, cost = await gather_facts(inner)
+    if phases.active():
+        unmet = phases.advance_to_report(facts, cost) if advance else phases.report_blockers(facts)
+        error = "The scan cannot finish: an earlier phase is not complete."
+    else:
+        # An interactive scan has no phases, so nothing has checked coverage
+        # yet, and it must not finish over untested risk classes or endpoints.
+        unmet = [*phases.inventory_failures(facts), *phases.coverage_failures(facts)]
+        error = "The scan cannot finish: coverage is incomplete. Resolve each item below."
+    if not unmet:
+        return None
+    return {"success": False, "scan_completed": False, "error": error, "unmet": unmet}
+
+
+@function_tool(timeout=60)
+async def check_finish(ctx: RunContextWrapper) -> str:
+    """Check whether ``finish_scan`` would be accepted, without writing the report.
+
+    **Root-agent only.** Runs the system checks ``finish_scan`` runs (agents
+    still active, open static candidates, phase checks, risk classes and
+    endpoints without a disposition) and changes nothing. Call it before you
+    write the report and again after each round of fixes; call ``finish_scan``
+    only once this returns ``ready``. A refused ``finish_scan`` costs the whole
+    report text; this costs nothing.
+    """
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    if inner.get("parent_id") is not None:
+        return json.dumps({"success": False, "error": "Only the root agent finishes the scan."})
+    blocked = await _blockers(inner, advance=False)
+    if blocked is not None:
+        return json.dumps({**blocked, "ready": False}, ensure_ascii=False, default=str)
+    return json.dumps({"success": True, "ready": True})
 
 
 def _record_scope_audit(out_of_scope: list[str]) -> None:
@@ -305,8 +351,9 @@ async def finish_scan(
        every standard or deep scan, interactive ones included, it is also
        refused while a core risk class has no disposition or an endpoint
        in the inventory has no coverage entry (``list_endpoints(show=
-       "untested")``). The refusal lists what is unmet; resolve it and
-       call again.
+       "untested")``). Call ``check_finish`` first: it runs these checks
+       without the report, so a refusal does not cost you the report
+       text. Resolve what it lists, re-check, and only then call this.
 
     **Final step before this call (mandatory): review the threat
     model.** Call ``get_threat_model`` for every target of the scan and
@@ -427,47 +474,10 @@ async def finish_scan(
     coordinator = coordinator_from_context(inner)
     me = inner.get("agent_id")
     parent_id = inner.get("parent_id")
-    if coordinator is not None and parent_id is None and me is not None:
-        active_agents = await coordinator.active_agents_except(me)
-        if active_agents and coordinator.reserve_stopped:
-            active_agents = []
-    else:
-        active_agents = []
-
-    if active_agents:
-        return json.dumps(
-            {
-                "success": False,
-                "scan_completed": False,
-                "error": (
-                    "Cannot finish scan while child agents are still active. "
-                    "Wait for completion, send them finish instructions, or stop them first"
-                ),
-                "active_agents": active_agents,
-            },
-            ensure_ascii=False,
-            default=str,
-        )
-
-    static_refusal = _open_static_candidates_refusal(coordinator)
-    if static_refusal is not None:
-        return json.dumps(static_refusal, ensure_ascii=False, default=str)
-
-    if parent_id is None and phases.active():
-        facts, cost = await gather_facts(inner)
-        unmet = phases.advance_to_report(facts, cost)
-        if unmet:
-            return json.dumps(
-                {
-                    "success": False,
-                    "scan_completed": False,
-                    "error": "The scan cannot finish: an earlier phase is not complete.",
-                    "unmet": unmet,
-                },
-                ensure_ascii=False,
-            )
-    elif parent_id is None and (refusal := await _coverage_refusal(inner)) is not None:
-        return refusal
+    blocked = await _blockers(inner, advance=True)
+    if blocked is not None:
+        blocked["error"] += _RECHECK_HINT
+        return json.dumps(blocked, ensure_ascii=False, default=str)
 
     out_of_scope: list[str] | None = None
     if parent_id is None:

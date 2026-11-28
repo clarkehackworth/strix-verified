@@ -194,6 +194,29 @@ async def test_maybe_compact_noop_when_within_budget(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
+async def test_size_check_counts_what_is_sent_not_the_summary_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One long tool result and an encrypted reasoning payload: the summariser's
+    # preview of them is ~2k characters, the request carries ~60k. A reasoning
+    # summary is stored but not sent back, so it is not counted.
+    items = [
+        *_turns(3),
+        _call("big"),
+        _output("big", "x" * 40_000),
+        {"type": "reasoning", "encrypted_content": "r" * 20_000},
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "s" * 50_000}]},
+    ]
+    assert len(compaction._serialize_items(items)) < 5_000
+    assert 60_000 < len(compaction._sent_text(items, drop_reasoning=False)) < 65_000
+    assert len(compaction._sent_text(items, drop_reasoning=True)) < 45_000
+
+    _patch_budget(monkeypatch, keep_tokens=50, window=30_000)
+    _patch_summary(monkeypatch, "## Objective\nsummary")
+    assert await compaction.maybe_compact(FakeSession(items), model="m") is True
+
+
+@pytest.mark.asyncio
 async def test_maybe_compact_rewrites_and_keeps_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_budget(monkeypatch, keep_tokens=30, window=4_000)
     _patch_summary(monkeypatch, "SUMMARY BODY")
@@ -349,3 +372,41 @@ async def test_maybe_compact_skips_when_no_room_to_summarise(
     assert await compaction.maybe_compact(session, model="m", force=True) is False
     assert not captured
     assert await session.get_items() == before
+
+
+def _read(call_id: str, name: str, arguments: str, output: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "function_call", "call_id": call_id, "name": name, "arguments": arguments},
+        {"type": "function_call_output", "call_id": call_id, "output": output},
+    ]
+
+
+def test_stub_repeated_reads_keeps_only_the_latest_identical_read() -> None:
+    big = "x" * 600
+    items = [
+        *_read("a", "list_endpoints", '{"show": "untested", "page": 1}', big + "1"),
+        *_read("b", "list_endpoints", '{"show": "untested", "page": 2}', big + "2"),
+        *_read("c", "exec_command", '{"cmd": "ls"}', big + "3"),
+        *_read("d", "list_coverage", "{}", "short"),
+        *_read("e", "list_endpoints", '{"page": 1, "show": "untested"}', big + "5"),
+        *_read("f", "exec_command", '{"cmd": "ls"}', big + "6"),
+        *_read("g", "list_coverage", "{}", "short again"),
+    ]
+    before = [dict(item) for item in items]
+    outputs = [i["output"] for i in compaction.stub_repeated_reads(items) if "output" in i]
+
+    assert outputs[0].startswith("[superseded: you called list_endpoints again")
+    assert outputs[1] == big + "2"  # other arguments: a different read
+    assert outputs[2] == big + "3"  # not a state read
+    assert outputs[3] == "short"  # too small to be worth a cache miss
+    assert outputs[4:] == [big + "5", big + "6", "short again"]
+    assert items == before  # the session's items are untouched
+
+
+def test_stub_repeated_reads_keeps_a_result_its_failed_repeat_did_not_replace() -> None:
+    big = "x" * 600
+    items = [
+        *_read("a", "list_reports", "{}", big),
+        *_read("b", "list_reports", "{}", '{"success": false, "error": "timed out"}'),
+    ]
+    assert compaction.stub_repeated_reads(items) == items

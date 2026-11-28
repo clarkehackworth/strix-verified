@@ -135,11 +135,14 @@ def blocks_new_workers() -> str | None:
 
 
 _MAX_LISTED = 40
+# Endpoint gaps can run to hundreds and list_endpoints pages through all of
+# them, so a refusal only samples: it stays in the agent's context for good.
+_MAX_ENDPOINTS_LISTED = 10
 
 
-def _listed(items: list[str]) -> str:
-    shown = ", ".join(items[:_MAX_LISTED])
-    return shown + (f" ... (+{len(items) - _MAX_LISTED} more)" if len(items) > _MAX_LISTED else "")
+def _listed(items: list[str], limit: int = _MAX_LISTED) -> str:
+    shown = ", ".join(items[:limit])
+    return shown + (f" ... (+{len(items) - limit} more)" if len(items) > limit else "")
 
 
 def inventory_failures(facts: dict[str, Any]) -> list[str]:
@@ -198,7 +201,8 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
     if untested:
         failures.append(
             f"{len(untested)} endpoint(s) in the inventory were never tested (no coverage "
-            f"entry names them): {_listed(untested)}. Assign them (list_endpoints(show="
+            f"entry names them): {_listed(untested, _MAX_ENDPOINTS_LISTED)}. "
+            "Assign them (list_endpoints(show="
             "'untested')). An entry counts for an endpoint when its surface or operations "
             "names the method and path. One that cannot be tested gets a needs_follow_up "
             "entry saying why; one that is not an endpoint of the target is removed with "
@@ -208,7 +212,8 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
     if unchecked:
         failures.append(
             f"{len(unchecked)} endpoint(s) were tested but never for authentication or "
-            f"authorization: {_listed(unchecked)}. For each, call it as anonymous, as an "
+            f"authorization: {_listed(unchecked, _MAX_ENDPOINTS_LISTED)}. "
+            "For each, call it as anonymous, as an "
             "ordinary user and as another user's object owner, on that exact method, and "
             "record the result with an access-control risk_area (list_endpoints(show="
             "'no_access_control')). A public endpoint is recorded as checked and public."
@@ -217,11 +222,11 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
     if input_unchecked:
         failures.append(
             f"{len(input_unchecked)} state-changing endpoint(s) had their access control "
-            f"checked but never their input: {_listed(input_unchecked)}. A write is where "
-            "injection, mass assignment, missing validation and business-logic abuse live, and "
-            "an authz check does not find them. Exercise each one's body and parameters "
-            "(malformed, boundary, negative, injection, extra fields) and record it with a "
-            "payload-class risk_area."
+            f"checked but never their input: {_listed(input_unchecked, _MAX_ENDPOINTS_LISTED)}. "
+            "A write is where injection, mass assignment, missing validation and business-logic "
+            "abuse live, and an authz check does not find them. Exercise each one's body and "
+            "parameters (malformed, boundary, negative, injection, extra fields) and record it "
+            "with a payload-class risk_area (list_endpoints(show='no_input_check'))."
         )
     rechecks = facts.get("negative_rechecks") or []
     if rechecks:
@@ -328,6 +333,18 @@ def advance_to_report(facts: dict[str, Any], cost: float) -> list[str]:
             if following is None:
                 break
             _enter_locked(following, cost, "", "auto")
+        return []
+
+
+def report_blockers(facts: dict[str, Any]) -> list[str]:
+    """What ``advance_to_report`` would return, without entering any phase. Pure."""
+    with _lock:
+        phase = current()
+        while phase is not None and phase != "report":
+            failures = gate_failures(phase, facts)
+            if failures:
+                return [f"{phase} phase: {failure}" for failure in failures]
+            phase = _next_phase(phase)
         return []
 
 

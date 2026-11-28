@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from strix.tools.coverage.tools import (
+    _compact_entry,
     _list_impl,
     _record_impl,
     _update_impl,
@@ -282,3 +283,23 @@ def test_concurrent_records_all_survive_persistence(coverage_store: Path) -> Non
     assert len(persisted) == 8
     hydrate_coverage_from_disk(coverage_store)
     assert len(get_coverage_entries()) == 8
+
+
+def test_compact_entry_keeps_every_field_but_the_timestamp() -> None:
+    entry = {
+        "entry_id": "0745f1",
+        "surface": "PUT /rest/products/:id/reviews",
+        "risk_area": "Authentication / authorization",
+        "outcome": "needs_follow_up",
+        "created_at": "2026-11-27 18:28:06 UTC",
+        "evidence": "valid-body path not tested",
+        "operations": ["PUT"],
+        "agent_name": "Root Agent",
+        "previous_outcomes": ["ruled_out"],
+        "by_you": True,
+    }
+    assert _compact_entry(entry) == (
+        "0745f1 needs_follow_up | PUT /rest/products/:id/reviews | "
+        "Authentication / authorization | ops: PUT | by Root Agent (you) | was: ruled_out\n"
+        "  valid-body path not tested"
+    )

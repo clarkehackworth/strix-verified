@@ -704,6 +704,24 @@ async def update_coverage(
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
+def _compact_entry(entry: dict[str, Any]) -> str:
+    """One listing row as text: every field but ``created_at``, without the JSON keys."""
+    parts = [
+        f"{entry['entry_id']} {entry['outcome']}",
+        entry["surface"],
+        entry["risk_area"],
+    ]
+    if entry.get("operations"):
+        parts.append("ops: " + ", ".join(map(str, entry["operations"])))
+    if entry.get("agent_name") or entry.get("by_you"):
+        who = entry.get("agent_name") or "you"
+        parts.append(f"by {who}" + (" (you)" if entry.get("by_you") and who != "you" else ""))
+    if entry.get("previous_outcomes"):
+        parts.append("was: " + ", ".join(entry["previous_outcomes"]))
+    line = " | ".join(parts)
+    return f"{line}\n  {entry['evidence']}" if entry.get("evidence") else line
+
+
 @function_tool(timeout=30)
 async def list_coverage(
     ctx: RunContextWrapper,
@@ -717,9 +735,9 @@ async def list_coverage(
     unresolved ``needs_follow_up`` rows into the final report. Leaf
     agents should record their own coverage and get on with testing.
 
-    Returns each entry with its ``surface``, ``risk_area``, ``outcome``,
-    evidence preview, and the agent that recorded it, plus
-    ``outcome_counts`` across the whole scan.
+    Returns each entry as one text row, ``entry_id outcome | surface |
+    risk_area | ops | by agent | was: earlier outcomes``, with its evidence
+    preview on the next line, plus ``outcome_counts`` across the whole scan.
 
     Args:
         outcome: Optional filter — one of ``reported`` /
@@ -733,4 +751,6 @@ async def list_coverage(
     result = await asyncio.to_thread(
         _list_impl, outcome=outcome, surface=surface, caller_agent_id=caller_agent_id
     )
+    if result.get("success"):
+        result["entries"] = [_compact_entry(entry) for entry in result["entries"]]
     return json.dumps(result, ensure_ascii=False, default=str)

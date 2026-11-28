@@ -31,7 +31,7 @@ from strix.tools.agents_graph.tools import (
 from strix.tools.coverage.inventory import inventory_graphql_operations
 from strix.tools.coverage.tools import list_coverage, record_coverage, update_coverage
 from strix.tools.endpoints.tools import list_endpoints, record_endpoints, remove_endpoints
-from strix.tools.finish.tool import finish_scan
+from strix.tools.finish.tool import check_finish, finish_scan
 from strix.tools.load_skill.tool import load_skill
 from strix.tools.mcp import (
     call_mcp,
@@ -838,6 +838,7 @@ def build_strix_agent(
         # Yielding to the user is only meaningful when one is attached.
         agent_tools.append(wait_for_user)
     base_tools = [report_tool if t is create_vulnerability_report else t for t in _BASE_TOOLS]
+    gated_finish = finish_tool is finish_scan
     if not coverage_tools:
         base_tools = [t for t in base_tools if t not in _COVERAGE_TOOLS]
         if finish_tool is finish_scan:
@@ -852,6 +853,8 @@ def build_strix_agent(
         ]
         if not interactive:
             base_tools.append(advance_phase)
+        if gated_finish:
+            base_tools.append(check_finish)
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
         tools = [*base_tools, *agent_tools, agent_finish]

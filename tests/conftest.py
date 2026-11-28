@@ -101,3 +101,12 @@ def quiet_feature_settings() -> dict[str, Any]:
         ),
         "tiers": TierSettings(STRIX_LIGHT_MODEL=None, STRIX_FALLBACK_MODEL=None),
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_read_stubbing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Repeated-read stubbing is on by default and attaches a model-input filter
+    to every run config. Many tests drive run cycles with stand-in run configs,
+    or check the filter chain when nothing is enabled, so it is off for the
+    suite; the tests that cover it turn it back on."""
+    monkeypatch.setenv("STRIX_STUB_REPEATED_READS", "0")
