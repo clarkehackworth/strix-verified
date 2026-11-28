@@ -395,10 +395,10 @@ class AgentCoordinator:
         now = time.monotonic()
         async with self._lock:
             due = [
-                (aid, self.parent_of[aid], self.names.get(aid, aid), now - t)
+                (aid, parent, self.names.get(aid, aid), now - t)
                 for aid, t in self.last_activity.items()
                 if self.statuses.get(aid) == "running"
-                and self.parent_of.get(aid)
+                and (parent := self.parent_of.get(aid))
                 and aid not in self._silent_notified
                 and now - t >= threshold
             ]
