@@ -64,17 +64,43 @@ def model_roles(settings: Any) -> list[dict[str, str]]:
     return rows[:_MAX_ROWS]
 
 
+def _count(value: Any) -> int:
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+def _cached_tokens(agent: dict[str, Any]) -> int:
+    details = agent.get("input_tokens_details")
+    return sum(
+        _count(d.get("cached_tokens"))
+        for d in (details if isinstance(details, list) else [details])
+        if isinstance(d, dict)
+    )
+
+
 def model_usage(usage: dict[str, Any]) -> list[dict[str, Any]]:
-    """Per model: how many agents ran on it, and their tokens and cost. Busiest first."""
+    """Per model: agents that ran on it, their token split and cost. Busiest first."""
     totals: dict[str, dict[str, Any]] = {}
     for agent in usage.get("agents") or []:
         if not isinstance(agent, dict):
             continue
         model = _clean(agent.get("model")) or "unknown"
-        row = totals.setdefault(model, {"model": model, "agents": 0, "tokens": 0, "cost": 0.0})
+        row = totals.setdefault(
+            model,
+            {
+                "model": model,
+                "agents": 0,
+                "tokens": 0,
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "output_tokens": 0,
+                "cost": 0.0,
+            },
+        )
         row["agents"] += 1
-        tokens = agent.get("total_tokens")
-        row["tokens"] += int(tokens) if isinstance(tokens, int | float) else 0
+        row["tokens"] += _count(agent.get("total_tokens"))
+        row["input_tokens"] += _count(agent.get("input_tokens"))
+        row["cached_tokens"] += _cached_tokens(agent)
+        row["output_tokens"] += _count(agent.get("output_tokens"))
         cost = agent.get("cost")
         row["cost"] = round(row["cost"] + (float(cost) if isinstance(cost, int | float) else 0), 4)
     return sorted(totals.values(), key=lambda row: row["tokens"], reverse=True)[:_MAX_ROWS]

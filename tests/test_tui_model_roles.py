@@ -54,13 +54,44 @@ def test_usage_is_rolled_up_per_model_busiest_first() -> None:
     usage = {
         "agents": [
             {"model": "opus-4-8", "total_tokens": 10, "cost": 1.0},
-            {"model": "opus-5-5", "total_tokens": 300, "cost": 3.0},
-            {"model": "opus-4-8", "total_tokens": 20, "cost": 0.5},
+            {
+                "model": "opus-5-5",
+                "total_tokens": 300,
+                "input_tokens": 250,
+                "output_tokens": 50,
+                "input_tokens_details": [{"cached_tokens": 100}, {"cached_tokens": 20}],
+                "cost": 3.0,
+            },
+            {
+                "model": "opus-4-8",
+                "total_tokens": 20,
+                "input_tokens": 15,
+                "output_tokens": 5,
+                "input_tokens_details": {"cached_tokens": 4},
+                "cost": 0.5,
+            },
             {"model": None, "total_tokens": 1},
         ]
     }
+    zero = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0}
     assert model_usage(usage) == [
-        {"model": "opus-5-5", "agents": 1, "tokens": 300, "cost": 3.0},
-        {"model": "opus-4-8", "agents": 2, "tokens": 30, "cost": 1.5},
-        {"model": "unknown", "agents": 1, "tokens": 1, "cost": 0.0},
+        {
+            "model": "opus-5-5",
+            "agents": 1,
+            "tokens": 300,
+            "input_tokens": 250,
+            "cached_tokens": 120,
+            "output_tokens": 50,
+            "cost": 3.0,
+        },
+        {
+            "model": "opus-4-8",
+            "agents": 2,
+            "tokens": 30,
+            "input_tokens": 15,
+            "cached_tokens": 4,
+            "output_tokens": 5,
+            "cost": 1.5,
+        },
+        {"model": "unknown", "agents": 1, "tokens": 1, **zero, "cost": 0.0},
     ]

@@ -76,6 +76,9 @@ type ModelUsage struct {
 	Model  string  `json:"model"`
 	Agents int     `json:"agents"`
 	Tokens int64   `json:"tokens"`
+	Input  int64   `json:"input_tokens"`
+	Cached int64   `json:"cached_tokens"`
+	Output int64   `json:"output_tokens"`
 	Cost   float64 `json:"cost"`
 }
 

@@ -113,9 +113,9 @@ func (m Model) modelsView() string {
 	if len(usage) == 0 {
 		b.WriteString(dimStyle.Render("Nothing yet.") + "\n")
 	} else {
-		numbers := 27 // " agents     tokens      cost": widths 6, 10 and 9 plus two spaces
+		numbers := 51 // agents, input, cached, output, total, cost: widths 6, 4×8 and 8 plus five spaces
 		modelWidth := max(10, inner-numbers)
-		header := padRight("Model", modelWidth) + fmt.Sprintf("%6s %10s %9s", "agents", "tokens", "cost")
+		header := padRight("Model", modelWidth) + fmt.Sprintf("%6s %8s %8s %8s %8s %8s", "agents", "input", "cached", "output", "total", "cost")
 		b.WriteString(dimStyle.Render(truncate(header, inner)) + "\n")
 		for _, row := range usage {
 			cost := "—"
@@ -123,7 +123,8 @@ func (m Model) modelsView() string {
 				cost = fmt.Sprintf("$%.2f", row.Cost)
 			}
 			line := text.Render(padRight(truncate(row.Model, modelWidth-1), modelWidth)) +
-				text.Render(fmt.Sprintf("%6d %10s %9s", row.Agents, formatCount(row.Tokens), cost))
+				text.Render(fmt.Sprintf("%6d %8s %8s %8s %8s %8s", row.Agents, formatCount(row.Input),
+					formatCount(row.Cached), formatCount(row.Output), formatCount(row.Tokens), cost))
 			b.WriteString(truncate(line, inner) + "\n")
 		}
 	}
