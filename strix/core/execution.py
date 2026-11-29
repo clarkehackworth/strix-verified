@@ -967,10 +967,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
                     pre_run_items = list(await session.get_items())
-            # Hold a global LLM slot for the whole model turn, acquired BEFORE
-            # run_streamed since it starts the model call in the background. The
-            # root is exempt; workers and validators share the pool.
-            async with coordinator.llm_slot(agent_id):
+            # Each model call takes a global LLM slot; tool calls run without one.
+            # Bound BEFORE run_streamed: its background task copies the context.
+            # The root is exempt; workers and validators share the pool.
+            gate_token = request_log.bind_model_call_gate(lambda: coordinator.llm_slot(agent_id))
+            try:
                 stream = Runner.run_streamed(
                     agent,
                     input=input_data,
@@ -1012,6 +1013,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                         )
                 finally:
                     await coordinator.detach_stream(agent_id, stream)
+            finally:
+                request_log.reset_model_call_gate(gate_token)
         except BudgetPausedError as exc:
             logger.info("agent %s paused at the scan budget limit: %s", agent_id, exc)
             if coordinator.budget_policy == "pause" or exc.operator_pause:

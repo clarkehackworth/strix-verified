@@ -328,18 +328,19 @@ class _TurnGuardModel(Model):
         system_instructions, sanitized = _split_cached_prefix(
             system_instructions, sanitized, model_settings
         )
-        response = await self._inner.get_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
+        async with request_log.model_call_gate():
+            response = await self._inner.get_response(
+                system_instructions,
+                cast("str | list[TResponseInputItem]", sanitized),
+                model_settings,
+                tools,
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=previous_response_id,
+                conversation_id=conversation_id,
+                prompt=prompt,
+            )
         limiter = self._limiter()
         response.output = limiter.filter_items(rewriter.rewrite_items(list(response.output)))
         self._log_dropped(limiter)
@@ -376,33 +377,36 @@ class _TurnGuardModel(Model):
         )
         limiter = self._limiter()
         scale = _timeout_scale(request_log.current_call_context().retry_attempt)
-        stream = self._inner.stream_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            _scaled_request_timeout(model_settings, scale),
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-        async for event in _with_timeouts(
-            stream,
-            idle=_scaled(self._stream_idle_timeout, scale),
-            first_event=_scaled(self._first_event_timeout, scale),
-            total=_scaled(self._total_timeout, scale),
-        ):
-            guarded = _guard_event(event, rewriter, limiter)
-            if guarded is not None:
-                if getattr(guarded, "type", None) == "response.completed":
-                    self._audit(
-                        audit_system,
-                        audit_input,
-                        getattr(getattr(guarded, "response", None), "output", None),
-                    )
-                yield guarded
+        # Held until the stream ends (or the consumer closes it); the stream
+        # timeouts start only once the gate is entered, so queueing is not a stall.
+        async with request_log.model_call_gate():
+            stream = self._inner.stream_response(
+                system_instructions,
+                cast("str | list[TResponseInputItem]", sanitized),
+                _scaled_request_timeout(model_settings, scale),
+                tools,
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=previous_response_id,
+                conversation_id=conversation_id,
+                prompt=prompt,
+            )
+            async for event in _with_timeouts(
+                stream,
+                idle=_scaled(self._stream_idle_timeout, scale),
+                first_event=_scaled(self._first_event_timeout, scale),
+                total=_scaled(self._total_timeout, scale),
+            ):
+                guarded = _guard_event(event, rewriter, limiter)
+                if guarded is not None:
+                    if getattr(guarded, "type", None) == "response.completed":
+                        self._audit(
+                            audit_system,
+                            audit_input,
+                            getattr(getattr(guarded, "response", None), "output", None),
+                        )
+                    yield guarded
         self._log_dropped(limiter)
 
 

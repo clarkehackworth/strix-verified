@@ -185,7 +185,7 @@ class VerificationSettings(BaseSettings):
     max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")
     # Global cap on agents (workers + validators; the root is exempt) calling the
     # LLM at once — a throttle for a shared or slow model backend. Unlike
-    # max_active_agents this gates the actual model turn, so it serializes
+    # max_active_agents this gates each model call (not tool calls), so it serializes
     # validators behind workers. 0 disables it (unlimited).
     llm_max_concurrency: int = Field(default=0, ge=0, alias="STRIX_LLM_MAX_CONCURRENCY")
     # Tell a parent once when a running worker has made no LLM/tool progress for this

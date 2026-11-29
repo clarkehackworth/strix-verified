@@ -58,6 +58,44 @@ def describe_malformed_arguments(tool_name: str, arguments: str) -> str | None:
     )
 
 
+def _may_be_omitted(prop: dict[str, Any]) -> bool:
+    return "default" in prop or {"type": "null"} in prop.get("anyOf", [])
+
+
+def describe_missing_arguments(
+    tool_name: str, arguments: str, schema: dict[str, Any]
+) -> str | None:
+    """Return a model-facing message naming required arguments the call left out.
+
+    openai-agents >= 0.19.4 drops the validation detail from its error by default
+    (``OPENAI_AGENTS_DONT_LOG_TOOL_DATA``), so the model only sees "Invalid JSON
+    input" and has to guess which field it missed.
+    """
+    try:
+        parsed = _loads_strict(arguments) if arguments.strip() else {}
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    # ponytail: required top-level keys only; wrong types still get the SDK's
+    # generic error. Add full schema validation if models trip on types too.
+    # Strict schemas list every property as required, and drop a ``None`` default,
+    # so only a property with no default that is not nullable is surely required.
+    properties = schema.get("properties", {})
+    missing = [
+        key
+        for key in schema.get("required", [])
+        if key not in parsed and not _may_be_omitted(properties.get(key, {}))
+    ]
+    if not missing:
+        return None
+    return (
+        f"{tool_name}: the tool call was not executed because required "
+        f"argument(s) are missing: {', '.join(missing)}. Re-issue the call with "
+        "every required argument included."
+    )
+
+
 def repair_arguments(arguments: object) -> str | None:
     """Return replacement arguments a strict server accepts, or ``None`` if already valid."""
     if not isinstance(arguments, str) or not arguments.strip():

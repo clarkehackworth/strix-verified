@@ -19,7 +19,10 @@ from pydantic import ValidationError
 
 from strix.agents.prompt import render_scope_prompt, render_system_prompt
 from strix.config import load_settings
-from strix.config.tool_call_arguments import describe_malformed_arguments
+from strix.config.tool_call_arguments import (
+    describe_malformed_arguments,
+    describe_missing_arguments,
+)
 from strix.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -279,7 +282,11 @@ def _with_coerced_arguments(tool: FunctionTool) -> FunctionTool:
         if malformed is not None:
             logger.debug("Tool %s got malformed arguments; asking the model to re-issue", tool.name)
             return malformed
-        return await invoke_tool(ctx, _coerce_arguments(raw_input, schema, nullish=nullish))
+        coerced = _coerce_arguments(raw_input, schema, nullish=nullish)
+        missing = describe_missing_arguments(tool.name, coerced, schema)
+        if missing is not None:
+            return missing
+        return await invoke_tool(ctx, coerced)
 
     tool.on_invoke_tool = invoke
     tool._strix_coerced = True  # type: ignore[attr-defined]

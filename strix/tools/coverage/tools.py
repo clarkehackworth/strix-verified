@@ -253,6 +253,11 @@ def _salvage_block_locked(
     # word. Link replacements to predecessors in the agent graph if that bites.
     if normalized not in _CLEARING_OUTCOMES:
         return None
+    # Resolving a salvage row IS the action the gate wants; never gate one
+    # salvage row on another. Two stopped agents sharing a word (Authz-Hunter /
+    # Authz Sweep) would otherwise each block the other's ruled_out forever.
+    if own_id is not None and _coverage_storage.get(own_id, {}).get("salvage_of"):
+        return None
     words = set(_WORD.findall(text.lower())) - _GENERIC_WORDS
     for entry_id, entry in _coverage_storage.items():
         name = entry.get("salvage_of")

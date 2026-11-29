@@ -100,3 +100,6 @@ schema.graphql
 /.benchmarks/
 /references/
 /strix_runs_main/
+
+# Locally built TUI sidecar (wheels embed their own)
+strix/bin/

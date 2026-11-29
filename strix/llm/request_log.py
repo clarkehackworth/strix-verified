@@ -143,6 +143,27 @@ def reset_call_context(token: Token[LlmCallContext]) -> None:
     _call_context.reset(token)
 
 
+ModelCallGate = Callable[[], contextlib.AbstractAsyncContextManager[Any]]
+_model_call_gate: ContextVar[ModelCallGate | None] = ContextVar(
+    "strix_model_call_gate", default=None
+)
+
+
+def bind_model_call_gate(gate: ModelCallGate | None) -> Token[ModelCallGate | None]:
+    """Make every model call from this task tree enter ``gate()`` (the scan's
+    LLM throttle). Only the provider call holds it: tool calls run outside."""
+    return _model_call_gate.set(gate)
+
+
+def reset_model_call_gate(token: Token[ModelCallGate | None]) -> None:
+    _model_call_gate.reset(token)
+
+
+def model_call_gate() -> contextlib.AbstractAsyncContextManager[Any]:
+    gate = _model_call_gate.get()
+    return gate() if gate is not None else contextlib.nullcontext()
+
+
 def set_retry_attempt(attempt: int) -> None:
     """Stamp subsequent calls with the turn-replay number (0 = first try)."""
     _call_context.set(replace(current_call_context(), retry_attempt=attempt))

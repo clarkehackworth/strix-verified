@@ -27,6 +27,7 @@ from strix.config.tool_call_arguments import (
     MALFORMED_ARGUMENTS_KEY,
     _loads_strict,
     describe_malformed_arguments,
+    describe_missing_arguments,
     repair_arguments,
     repair_history_arguments,
     repair_input,
@@ -298,3 +299,23 @@ def test_describe_malformed_arguments_tells_the_model_to_reissue(arguments: str)
 @pytest.mark.parametrize("arguments", ["", "   ", "{}", '{"cmd": "ls"}'])
 def test_describe_malformed_arguments_accepts_objects_and_empty_input(arguments: str) -> None:
     assert describe_malformed_arguments("exec_command", arguments) is None
+
+
+def test_describe_missing_arguments_names_the_missing_fields() -> None:
+    schema = {"required": ["title", "assumptions"]}
+
+    message = describe_missing_arguments("create_vulnerability_report", '{"title": "x"}', schema)
+
+    assert message is not None
+    assert "missing: assumptions" in message
+    assert describe_missing_arguments("t", '{"title": "x", "assumptions": ""}', schema) is None
+    assert describe_missing_arguments("t", "not json", schema) is None  # malformed path owns it
+    # Strict schemas list defaulted properties as required too; those may be omitted.
+    strict = {
+        "required": ["msg", "priority", "skills"],
+        "properties": {
+            "priority": {"default": "normal"},
+            "skills": {"anyOf": [{"type": "array"}, {"type": "null"}]},  # None default dropped
+        },
+    }
+    assert describe_missing_arguments("t", '{"msg": "hi"}', strict) is None
