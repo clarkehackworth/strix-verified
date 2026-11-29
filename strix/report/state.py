@@ -759,6 +759,10 @@ class ReportState:
         except (ValueError, TypeError, AttributeError):
             return 0.0
 
+    def get_total_llm_requests(self) -> int:
+        """Live count of model requests the scan has made, every agent's."""
+        return int(_number(self._build_llm_usage_record().get("requests")))
+
     def get_total_llm_cost(self) -> float:
         """Live accumulated LLM cost, independent of the persisted run-record snapshot."""
         return self._llm_usage.total_cost

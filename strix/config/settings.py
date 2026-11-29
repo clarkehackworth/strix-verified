@@ -213,6 +213,10 @@ class VerificationSettings(BaseSettings):
     # the refusal before, after which the scan may finish over them. The budget
     # cannot end a scan on a free (local) model, so this is what does. 0: no cap.
     deep_follow_up_refusals: int = Field(default=3, ge=0, alias="STRIX_DEEP_FOLLOW_UP_REFUSALS")
+    # Model requests (any agent's) the scan must make after a counted refusal
+    # before the next one counts, so calling finish_scan again without working
+    # the follow-ups does not run the count up.
+    deep_follow_up_min_turns: int = Field(default=10, ge=0, alias="STRIX_DEEP_FOLLOW_UP_MIN_TURNS")
     # How many cleared write-endpoint negatives a standard/deep scan must have a
     # second agent re-test before testing closes. 0 disables negative spot-checks.
     negative_recheck_sample: int = Field(default=5, ge=0, alias="STRIX_NEGATIVE_RECHECK_SAMPLE")

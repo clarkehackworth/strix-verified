@@ -75,6 +75,10 @@ def test_unread_salvage_blocks_breadth_scans_and_follow_ups_block_deep() -> None
 class _State:
     def __init__(self) -> None:
         self.run_record: dict[str, object] = {}
+        self.requests = 0
+
+    def get_total_llm_requests(self) -> int:
+        return self.requests
 
     def save_run_data(self) -> None:
         pass
@@ -86,6 +90,7 @@ def test_a_deep_scan_stalled_on_follow_ups_may_finish_after_the_cap(
     state = _State()
     monkeypatch.setattr(report_state, "get_global_report_state", lambda: state)
     monkeypatch.setenv("STRIX_DEEP_FOLLOW_UP_REFUSALS", "3")
+    monkeypatch.setenv("STRIX_DEEP_FOLLOW_UP_MIN_TURNS", "10")
     entries = [
         {"entry_id": f"e{i}", "surface": f"GET /{i}", "outcome": "needs_follow_up",
          "risk_area": "authorization"}
@@ -93,13 +98,22 @@ def test_a_deep_scan_stalled_on_follow_ups_may_finish_after_the_cap(
     ]  # fmt: skip
     unmet = ["testing phase: 3 coverage entr(y/ies) are still needs_follow_up"]
 
-    # Progress (fewer open than last time) does not count toward the cap.
-    note_refusal(_open_work(entries, "deep", state.run_record), unmet)
-    note_refusal(_open_work(entries[:2], "deep", state.run_record), unmet)
+    def refuse(open_rows: list[dict[str, object]], work: int) -> None:
+        state.requests += work
+        note_refusal(_open_work(open_rows, "deep", state.run_record), unmet)
+
+    refuse(entries, 0)
     assert state.run_record["follow_up_refusals"] == 1
-    note_refusal(_open_work(entries[:2], "deep", state.run_record), unmet)
+    # Calling finish_scan again without working the rows does not count.
+    refuse(entries, 1)
+    refuse(entries, 1)
+    assert state.run_record["follow_up_refusals"] == 1
+    # Progress (fewer open than last time) does not count toward the cap.
+    refuse(entries[:2], 10)
+    assert state.run_record["follow_up_refusals"] == 1
+    refuse(entries[:2], 10)
     assert "follow_up_cap_reached" not in state.run_record
-    note_refusal(_open_work(entries[:2], "deep", state.run_record), unmet)
+    refuse(entries[:2], 10)
     assert state.run_record["follow_up_cap_reached"] == {"refusals": 3, "open": 2}
     # The gate no longer holds the scan; unread salvage still would.
     assert "open_follow_ups" not in _open_work(entries, "deep", state.run_record)

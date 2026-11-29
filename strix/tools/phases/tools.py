@@ -163,8 +163,11 @@ def _open_work(
 def note_refusal(facts: dict[str, Any], unmet: list[str]) -> None:
     """Count a refused finish or phase advance that open follow-ups held up.
 
-    Only a refusal with no fewer of them open than at the one before counts:
-    a scan still closing them keeps being held. Once the count reaches
+    Only a refusal with no fewer of them open than at the one before counts
+    (a scan still closing them keeps being held), and only once the scan has
+    made ``STRIX_DEEP_FOLLOW_UP_MIN_TURNS`` model requests since the last one
+    that counted (calling finish_scan again without working them does not run
+    the count up). Once the count reaches
     ``STRIX_DEEP_FOLLOW_UP_REFUSALS`` the run is marked, the gate stops holding
     it, and the report says it finished over open work.
     """
@@ -172,16 +175,22 @@ def note_refusal(facts: dict[str, Any], unmet: list[str]) -> None:
     from strix.report.state import get_global_report_state
 
     open_now = len(facts.get("open_follow_ups") or [])
-    cap = load_settings().verification.deep_follow_up_refusals
+    settings = load_settings().verification
+    cap = settings.deep_follow_up_refusals
     state = get_global_report_state()
     if not open_now or not unmet or not cap or state is None:
         return
     record = state.run_record
+    requests = state.get_total_llm_requests()
     previous = record.get("follow_up_open_at_refusal")
+    last = record.get("follow_up_requests_at_refusal")
+    if last is not None and requests - int(last) < settings.deep_follow_up_min_turns:
+        return  # too soon after the last counted refusal: no work in between
     stalled = previous is None or open_now >= int(previous)
     count = int(record.get("follow_up_refusals") or 0) + (1 if stalled else 0)
     record["follow_up_refusals"] = count
     record["follow_up_open_at_refusal"] = open_now
+    record["follow_up_requests_at_refusal"] = requests
     if count >= cap:
         record["follow_up_cap_reached"] = {"refusals": count, "open": open_now}
         logger.warning(
