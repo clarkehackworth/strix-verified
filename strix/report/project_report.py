@@ -68,6 +68,15 @@ def _date(value: Any) -> str:
     return str(value or "")[:10] or "?"
 
 
+def _history_entry(store: dict[str, Any], finding: dict[str, Any]) -> dict[str, Any]:
+    """The finding's history entry, under its fingerprint or one it was merged from."""
+    for fp in [finding.get("finding_fingerprint"), *(finding.get("aliases") or [])]:
+        entry = store.get(str(fp))
+        if isinstance(entry, dict) and entry.get("disposition"):
+            return entry
+    return store.get(str(finding.get("finding_fingerprint"))) or {}
+
+
 def _status(finding: dict[str, Any], entry: dict[str, Any]) -> str:
     if entry.get("disposition"):
         return "disposition"
@@ -161,6 +170,11 @@ def _summary(rows: list[tuple[dict[str, Any], dict[str, Any], str]]) -> list[str
     return lines
 
 
+def _risk_group(entry: dict[str, Any]) -> str:
+    risk = " ".join(str(entry.get("risk_area") or "unknown").split()).lower()
+    return "prior finding re-test" if risk.startswith("prior finding:") else risk
+
+
 def _coverage(runs: list[dict[str, Any]]) -> list[str]:
     latest = next((run for run in runs if run.get("status") == "completed"), None)
     if latest is None:
@@ -174,24 +188,59 @@ def _coverage(runs: list[dict[str, Any]]) -> list[str]:
         "",
         ", ".join(f"{outcome}: {count}" for outcome, count in sorted(counts.items())) or "none",
     ]
+    record = _load(Path(str(latest.get("run_dir") or "")) / "run.json", {})
+    capped = record.get("follow_up_cap_reached")
+    if isinstance(capped, dict):
+        lines.extend(
+            [
+                "",
+                f"> **Finished over open work.** This deep scan was refused "
+                f"{capped.get('refusals')} time(s) without closing any of its "
+                f"{capped.get('open')} open follow-up(s), so it was let finish with them "
+                "unresolved (`STRIX_DEEP_FOLLOW_UP_REFUSALS`). They are listed below.",
+            ]
+        )
     follow_ups = [entry for entry in entries if entry.get("outcome") == "needs_follow_up"]
     if follow_ups:
-        lines.extend(["", f"Still needing follow-up ({len(follow_ups)}):", ""])
+        by_risk = Counter(_risk_group(entry) for entry in follow_ups)
+        lines.extend(["", f"Still needing follow-up ({len(follow_ups)}), by risk area:", ""])
+        lines.extend(f"- {_one_line(risk, 80)}: {count}" for risk, count in by_risk.most_common())
+        follow_ups.sort(key=lambda entry: str(entry.get("risk_area") or "").lower())
+        lines.extend(["", "Each one:", ""])
         lines.extend(
             f"- {_one_line(entry.get('surface'), 160)} ({_one_line(entry.get('risk_area'), 80)})"
             for entry in follow_ups[:_MAX_FOLLOW_UPS]
         )
         if len(follow_ups) > _MAX_FOLLOW_UPS:
             lines.append(f"- … and {len(follow_ups) - _MAX_FOLLOW_UPS} more")
+    blocked = [entry for entry in entries if entry.get("outcome") == "blocked"]
+    if blocked:
+        lines.extend(
+            [
+                "",
+                f"Could not be tested here ({len(blocked)}). Each is the agent's claim; check "
+                "the reason before trusting the coverage it leaves out:",
+                "",
+            ]
+        )
+        lines.extend(
+            f"- {_one_line(entry.get('surface'), 120)} ({_one_line(entry.get('risk_area'), 60)})"
+            f": {_one_line(entry.get('evidence'), 240)}"
+            for entry in blocked
+        )
     return lines
 
 
 def _run_history(runs: list[dict[str, Any]], repos: dict[str, str]) -> list[str]:
-    lines = ["| Run | Started | Status | Commits | Findings | Cost |", "|---|---|---|---|---|---|"]
+    lines = [
+        "| Run | Started | Status | Commits | Findings | Tokens | Cost |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for run in runs:
         record = _load(Path(str(run.get("run_dir") or "")) / "run.json", {})
         usage = record.get("llm_usage")
         cost = usage.get("cost") if isinstance(usage, dict) else None
+        tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         commits = ", ".join(
             f"{repos.get(str(ref.get('repo_id')), ref.get('name'))}@{str(ref.get('sha'))[:8]}"
             for ref in run.get("refs") or []
@@ -201,9 +250,18 @@ def _run_history(runs: list[dict[str, Any]], repos: dict[str, str]) -> list[str]
         lines.append(
             f"| `{run['run']}` | {_date(run.get('start_time'))} | {run.get('status') or '?'} | "
             f"{_cell(commits)} | {len(filed)} | "
-            f"{f'${cost:.2f}' if isinstance(cost, int | float) else '?'} |"
+            f"{f'{tokens / 1e6:,.1f}M' if isinstance(tokens, int | float) else '?'} | "
+            f"{_cost(cost, tokens)} |"
         )
     return lines
+
+
+def _cost(cost: Any, tokens: Any) -> str:
+    if not isinstance(cost, int | float):
+        return "?"
+    if cost == 0 and isinstance(tokens, int | float) and tokens > 0:
+        return "$0.00 (unpriced or local model)"
+    return f"${cost:.2f}"
 
 
 def render(
@@ -221,7 +279,7 @@ def render(
         (
             (finding, entry, _status(finding, entry))
             for finding in findings
-            for entry in [store.get(str(finding.get("finding_fingerprint"))) or {}]
+            for entry in [_history_entry(store, finding)]
         ),
         key=lambda row: _rank(row[0]),
     )

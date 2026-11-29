@@ -147,6 +147,41 @@ def test_findings_are_consolidated_per_branch(repo: Path, tmp_path: Path) -> Non
     assert len(json.loads((branch / "vulnerabilities.json").read_text())) == 1
 
 
+def test_a_finding_refiled_with_a_drifted_cwe_and_endpoint_stays_one_entry(
+    repo: Path, tmp_path: Path
+) -> None:
+    """The fingerprint hashes CWE and endpoint; a re-filing run that words either
+    differently must not make the branch report carry the finding twice."""
+    refs = git_state.source_refs(_target(repo))
+    base = {"title": "Prometheus /metrics endpoint served unauthenticated", "severity": "medium"}
+    filings = {
+        "r1": {**base, "id": "v8", "cwe": "CWE-538", "endpoint": "/metrics", "timestamp": "1"},
+        "r2": {**base, "id": "v8", "cwe": "CWE-200", "severity": "high", "timestamp": "2"},
+    }
+    for name, finding in filings.items():
+        run_dir = tmp_path / "strix_data/runs" / name
+        (run_dir / "vulnerabilities").mkdir(parents=True)
+        (run_dir / "vulnerabilities" / "v8.md").write_text(f"# from {name}\n")
+        knowledge.consolidate(run_dir, {"source_refs": refs}, [dict(finding)])
+    # Every save consolidates again; the merged finding must stay merged.
+    r2 = tmp_path / "strix_data/runs" / "r2"
+    knowledge.consolidate(r2, {"source_refs": refs}, [dict(filings["r2"])])
+    # One run's own pair is never merged here: its dedupe kept them apart.
+    other = {**base, "id": "v9", "cwe": "CWE-79", "timestamp": "3"}
+    knowledge.consolidate(r2, {"source_refs": refs}, [dict(filings["r2"]), other])
+
+    branch = tmp_path / "findings" / "projects" / "app" / "branches" / "main"
+    entries = json.loads((branch / "vulnerabilities.json").read_text())
+    assert len(entries) == 2
+    merged = next(e for e in entries if e["id"] == "v8")
+    first_fp = history.fingerprint(filings["r1"])
+    assert merged["finding_fingerprint"] == first_fp
+    assert merged["aliases"] == [history.fingerprint(filings["r2"])]
+    assert (merged["first_seen_run"], merged["runs"]) == ("r1", ["r1", "r2"])
+    assert merged["severity"] == "high"  # the later report's content wins
+    assert (branch / "vulnerabilities" / f"{first_fp}.md").read_text() == "# from r2\n"
+
+
 def test_ref_scans_a_branch_from_its_own_checkout(repo: Path, tmp_path: Path) -> None:
     first = _git(repo, "rev-parse", "HEAD")
     _git(repo, "checkout", "-q", "-b", "feature")
@@ -383,3 +418,49 @@ def test_hooks_are_wired_into_the_cli(
     resumed = cli_main.parse_arguments()
     assert resumed.resume == first["run_name"]
     assert "- b.py" in resumed.user_explicit_instruction
+
+
+def test_threat_model_doc_keeps_one_title_when_the_agent_wrote_one(tmp_path: Path) -> None:
+    (tmp_path / "threat_models.json").write_text(
+        json.dumps({"t": {"target": "app", "content": "# Threat model: app\n\n## Overview\nx"}})
+    )
+    doc = knowledge._threat_model_markdown(tmp_path, "run 'r1'")
+    assert doc.count("\n# ") + doc.startswith("# ") == 1
+    assert doc.startswith("# Threat model: app\n\n_From run 'r1'._\n")
+
+
+def test_carried_inventory_folds_payload_paths(tmp_path: Path) -> None:
+    known = tmp_path / "known"
+    known.mkdir()
+    (known / "endpoints.json").write_text(
+        json.dumps(
+            [
+                {"method": "GET", "path": "/rest/track-order/:id", "source": "static"},
+                {"method": "GET", "path": "/rest/track-order/1%27%3b", "source": "observed"},
+                {"method": "GET", "path": "/ftp/a.md%00", "source": "observed"},
+            ]
+        )
+    )
+    run_dir = tmp_path / "run"
+    assert knowledge.seed_endpoints(run_dir, known, "r0", set()) == 2
+    carried = json.loads((run_dir / ".state" / "endpoints.json").read_text())
+    ftp = next(e for e in carried.values() if e["path"].startswith("/ftp"))
+    assert (ftp["path"], ftp["origin"]) == ("/ftp/:id", "observed")
+
+
+def test_a_refiled_finding_under_a_drifted_fingerprint_is_not_stamped_not_reproduced(
+    repo: Path, tmp_path: Path
+) -> None:
+    refs = git_state.source_refs(_target(repo))
+    title = "Prometheus /metrics endpoint served unauthenticated"
+    old = {"id": "v8", "title": title, "cwe": "CWE-538", "endpoint": "/metrics"}
+    history.record_finding("r1", old, refs[0]["sha"])
+    knowledge.consolidate(tmp_path / "strix_data/runs/r1", {"source_refs": refs}, [dict(old)])
+    fp = old["finding_fingerprint"]
+    refiled = {"id": "v8", "title": title, "cwe": "CWE-200"}
+    record = {"source_refs": refs, "run_name": "r2", "baseline": {"retest": {fp: "abc"}}}
+
+    knowledge._stamp_not_reproduced(record, [refiled])
+    assert "not_reproduced" not in history.get_entry(fp)
+    knowledge._stamp_not_reproduced(record, [])
+    assert history.get_entry(fp)["not_reproduced"]["run"] == "r2"

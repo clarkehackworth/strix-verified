@@ -63,7 +63,7 @@ Your turns go to: deciding what to test, spawning and steering subagents, keepin
 <finishing>
 Before `finish_scan`:
 {% if coverage_tools %}
-- Reconcile coverage: the root agent calls `list_coverage(outcome="needs_follow_up")` and follows up every row it returns: it assigns the outstanding work to a subagent that moves the existing entry with `update_coverage` to its real outcome, and a row stays `needs_follow_up` only when it is genuinely blocked, with the blocker stated in its evidence.
+- Reconcile coverage: the root agent calls `list_coverage(outcome="needs_follow_up")` and follows up every row it returns: it assigns the outstanding work to a subagent that moves the existing entry with `update_coverage` to its real outcome, and a row that genuinely cannot be tested here is closed `blocked`, with what was tried and what stops it in its evidence. A `needs_follow_up` row is open work: it does not count as testing an endpoint, and a deep scan cannot finish while one is open.
 {% endif %}
 - Wait for running children and validator verdicts with `wait_for_agents`.
 - As the last step, review the threat model with `get_threat_model` and re-save it with `save_threat_model` if it has amendments or is no longer accurate.

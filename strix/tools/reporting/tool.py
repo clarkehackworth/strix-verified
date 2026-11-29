@@ -1629,6 +1629,7 @@ async def update_vulnerability_report(
     reachability: str | None = None,
     reachability_gap: str | None = None,
     poc_rerun_reason: str | None = None,
+    contextual_cvss_breakdown: dict[str, str] | None = None,
 ) -> str:
     """Revise a vulnerability report that is already filed, keeping its id.
 
@@ -1705,6 +1706,9 @@ async def update_vulnerability_report(
         contextual_cvss_reasoning: Dependency findings only. What you
             observed in this codebase that justifies the contextual
             ``cvss_breakdown``.
+        contextual_cvss_breakdown: Dependency findings only. The name
+            ``create_dependency_report`` uses for ``cvss_breakdown``; either
+            name re-rates the finding.
         reachability: ``demonstrated`` or ``not_demonstrated``; set
             ``demonstrated`` once you show the attacker path.
         reachability_gap: The step of the path still not shown.
@@ -1714,6 +1718,9 @@ async def update_vulnerability_report(
     A new ``poc_script_code`` is re-run under the same contract as at
     filing, and the report is re-validated.
     """
+    # The create tool calls it contextual_cvss_breakdown; accepting only one name
+    # dropped the other silently while the update still reported success.
+    cvss_breakdown = cvss_breakdown or contextual_cvss_breakdown
     (
         http_exchange_ids,
         http_exchange_errors,

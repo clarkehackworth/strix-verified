@@ -11,6 +11,7 @@ Most applications are mostly other people's code. This class is two jobs: compon
 
 - The static pre-pass runs trivy; read its candidates (`list_static_candidates`) first, but do not stop there — trivy needs a lockfile it understands, and an app can pin a vulnerable version a scanner missed.
 - For each dependency manifest (`package.json`/`package-lock.json`, `requirements.txt`/`poetry.lock`, `go.mod`, `pom.xml`, `Gemfile.lock`, `composer.lock`), identify versions with known advisories.
+- Read the pinned versions yourself for security-critical libraries: token and session handling (JWT, cookies), HTML sanitizers, XML/YAML parsers, crypto and template engines. A major version years behind current (e.g. a `0.x` JWT middleware) usually carries advisories trivy's database files under a different package name or not at all.
 - A known CVE is a lead, not a finding: establish reachability. Is the vulnerable code path called? Is the sink attacker-reachable in this deployment? File `create_dependency_report` for the CVE, and a full `create_vulnerability_report` when you can drive it end to end.
 
 ## Supply-chain hygiene (distinct from CVEs)

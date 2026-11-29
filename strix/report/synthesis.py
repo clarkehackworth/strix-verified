@@ -27,7 +27,7 @@ import json
 import logging
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from agents.models.interface import ModelTracing
 
@@ -334,10 +334,15 @@ async def _complete(instruction: str, context: str) -> str:
     if not model_name:
         raise RuntimeError("no model configured (set STRIX_LLM)")
     configure_sdk_model_defaults(settings)
-    response = (
-        await StrixProvider()
+    # Streamed, as the scan's own calls are: a proxy cuts a non-streamed
+    # request off at its timeout (LiteLLM's is 300 s) while a long document is
+    # still being written, and a slow local model easily takes that long.
+    deltas: list[str] = []
+    final = ""
+    stream = (
+        StrixProvider()
         .get_model(model_name)
-        .get_response(
+        .stream_response(
             system_instructions=SYSTEM_PROMPT,
             input=f"{instruction}\n\n# Assessment records\n\n{context}",
             model_settings=make_model_settings(
@@ -358,7 +363,12 @@ async def _complete(instruction: str, context: str) -> str:
             prompt=None,
         )
     )
-    return _extract_text(response)
+    async for event in stream:
+        if event.type == "response.output_text.delta":
+            deltas.append(event.delta)
+        elif event.type == "response.completed":
+            final = _extract_text(cast("Any", event.response))
+    return final or "".join(deltas)
 
 
 async def synthesize(run_dir: Path, names: list[str]) -> list[Path]:

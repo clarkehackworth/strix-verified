@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from strix.bench.common import same_defect
 from strix.core.paths import KNOWLEDGE_DIR_NAME, runtime_state_dir
 from strix.report import delta, funnel, history, project_report
 from strix.report import endpoints as endpoint_inventory
@@ -394,13 +395,19 @@ def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, 
         if entry.get("runs") != [run]
     }
     commits = {str(ref["repo_id"]): str(ref["sha"]) for ref in refs}
+    # A finding merged into an earlier one (:func:`_fold_duplicates`) on a previous save.
+    alias_of = {
+        str(alias): fp for fp, entry in merged.items() for alias in entry.get("aliases") or []
+    }
     for finding in findings:
         fp = str(finding.get("finding_fingerprint") or history.fingerprint(finding))
+        fp = alias_of.get(fp, fp)
         old = merged.get(fp, {})
         owner = owner_ref(finding, refs)
         sha = str(owner["sha"]) if owner else None
         merged[fp] = {
             **finding,
+            **({"aliases": old["aliases"]} if old.get("aliases") else {}),
             "finding_fingerprint": fp,
             "repo_id": owner["repo_id"] if owner else None,
             "first_seen_run": old.get("first_seen_run") or run,
@@ -415,11 +422,75 @@ def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, 
         if source.is_file():
             (dest / "vulnerabilities").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest / "vulnerabilities" / f"{fp}.md")
+    folded = _fold_duplicates(merged, dest / "vulnerabilities")
     fixed = _mark_remediated(merged, run_dir, record, refs)
-    if findings or fixed or len(merged) != len(stored):
+    if findings or fixed or folded or len(merged) != len(stored):
         atomic_write_text(
             index, json.dumps(list(merged.values()), ensure_ascii=False, indent=2, default=str)
         )
+
+
+_FIRST_SEEN = ("first_seen_run", "first_seen_commit", "first_seen_commits")
+
+
+def _title_keywords(finding: dict[str, Any]) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+", str(finding.get("title") or "").lower()))
+
+
+def _same_finding(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether two consolidated entries filed by different runs are one finding.
+
+    The fingerprint hashes the CWE and endpoint, which a run re-filing a prior
+    finding can word differently (CWE-538 then CWE-200, an endpoint then none),
+    so the same finding came back under a new fingerprint. Two entries one run
+    filed are never merged here: that run's own dedupe kept them apart.
+    """
+    if set(a.get("runs") or []) & set(b.get("runs") or []):
+        return False
+    if a.get("repo_id") != b.get("repo_id"):
+        return False
+    if "dependency_cve" in (a.get("finding_class"), b.get("finding_class")):
+        return bool(a.get("cve")) and a.get("cve") == b.get("cve")
+    same_title = _title_keywords(a) == _title_keywords(b) and bool(_title_keywords(a))
+    return same_title or same_defect(a, b)
+
+
+def _fold_duplicates(merged: dict[str, dict[str, Any]], write_ups: Path) -> bool:
+    """Merge entries that are one finding filed under drifted fingerprints. True if any.
+
+    The entry seen first keeps its fingerprint (dispositions and re-test leads
+    name it); the later report's content wins, the runs are joined, and the
+    later fingerprint is kept in ``aliases``.
+    """
+    entries = sorted(merged.values(), key=lambda e: str(e.get("timestamp") or ""))
+    kept: list[dict[str, Any]] = []
+    for entry in entries:
+        older = next((k for k in kept if _same_finding(k, entry)), None)
+        if older is None:
+            kept.append(entry)
+            continue
+        fp, alias = str(older["finding_fingerprint"]), str(entry["finding_fingerprint"])
+        aliases = [*(older.get("aliases") or []), alias, *(entry.get("aliases") or [])]
+        first = {k: older.get(k) for k in _FIRST_SEEN}
+        runs = list(dict.fromkeys([*(older.get("runs") or []), *(entry.get("runs") or [])]))
+        older.clear()
+        older.update(
+            {
+                **entry,
+                **first,
+                "finding_fingerprint": fp,
+                "aliases": [a for a in dict.fromkeys(aliases) if a != fp],
+                "runs": runs,
+            }
+        )
+        source = write_ups / f"{alias}.md"
+        if source.is_file():
+            source.replace(write_ups / f"{fp}.md")
+    if len(kept) == len(merged):
+        return False
+    merged.clear()
+    merged.update({str(e["finding_fingerprint"]): e for e in kept})
+    return True
 
 
 def branch_knowledge(
@@ -496,11 +567,22 @@ def seed_endpoints(run_dir: Path, known_dir: Path, label: str, changed: set[str]
     if dest.exists() or not isinstance(prior, list):
         return 0
     carried: dict[str, dict[str, Any]] = {}
-    for endpoint in prior:
-        if not isinstance(endpoint, dict) or endpoint.get("removed"):
+    keys: set[str] = set()
+    for record in prior:
+        if not isinstance(record, dict) or record.get("removed"):
             continue
-        if not endpoint.get("method") or not endpoint.get("path"):
+        if not record.get("method") or not record.get("path"):
             continue
+        origin = record.get("origin") or record.get("source")
+        endpoint = record
+        if origin == "observed":
+            # Folds the payload paths an older inventory recorded as endpoints.
+            path = endpoint_inventory.normalize_observed_path(str(record["path"]))
+            endpoint = {**record, "path": path}
+        key = endpoint_inventory.endpoint_key(str(endpoint["method"]), str(endpoint["path"]))
+        if key in keys:
+            continue
+        keys.add(key)
         handler_file = str(endpoint.get("handler") or "").rsplit(":", 1)[0]
         if changed is None:
             trusted = False
@@ -519,8 +601,9 @@ def seed_endpoints(run_dir: Path, known_dir: Path, label: str, changed: set[str]
         carried[endpoint_id] = {
             **kept,
             "id": endpoint_id,
-            "key": endpoint_inventory.endpoint_key(str(kept["method"]), str(kept["path"])),
+            "key": key,
             "source": "knowledge",
+            **({"origin": origin} if origin else {}),
             "verified": bool(endpoint.get("verified")) and trusted,
             "carried_from": label,
         }
@@ -676,9 +759,26 @@ def _stamp_not_reproduced(record: dict[str, Any], findings: list[dict[str, Any]]
     if not isinstance(retest, dict):
         return
     seen = {f.get("finding_fingerprint") or history.fingerprint(f) for f in findings}
+    refs = _refs(record)
+    index = findings_dir(refs, _record_project(record)) / "vulnerabilities.json" if refs else None
+    prior = {
+        str(entry.get("finding_fingerprint")): entry
+        for entry in (_load(index, []) if index else [])
+        if isinstance(entry, dict)
+    }
     for fp, sha in retest.items():
-        if fp not in seen:
-            history.mark_not_reproduced(fp, str(record.get("run_name") or ""), str(sha))
+        entry = prior.get(fp)
+        # Filed again under a drifted fingerprint is still filed again.
+        if fp in seen or (entry and any(_refiled(entry, f) for f in findings)):
+            continue
+        history.mark_not_reproduced(fp, str(record.get("run_name") or ""), str(sha))
+
+
+def _refiled(prior: dict[str, Any], finding: dict[str, Any]) -> bool:
+    fp = str(finding.get("finding_fingerprint") or history.fingerprint(finding))
+    if fp in (prior.get("aliases") or []):
+        return True
+    return _same_finding({**prior, "runs": []}, {**finding, "repo_id": prior.get("repo_id")})
 
 
 def project_snapshots(project: str) -> list[dict[str, Any]]:
@@ -832,8 +932,14 @@ def _threat_model_markdown(src: Path, label: str) -> str:
     for model in _load(src / "threat_models.json", {}).values():
         if not isinstance(model, dict):
             continue
-        parts.append(f"# Threat model: {model.get('target')} (from {label})\n")
-        parts.append(str(model.get("content") or ""))
+        content = str(model.get("content") or "").lstrip()
+        heading, _, body = content.partition("\n")
+        if heading.startswith("# "):
+            # The agent titled it itself (the tool asks for ``# Threat model:``).
+            parts.append(f"{heading}\n\n_From {label}._\n{body}")
+        else:
+            parts.append(f"# Threat model: {model.get('target')} (from {label})\n")
+            parts.append(content)
         amendments = model.get("amendments")
         parts.extend(
             f"\n## Amendment\n\n{item.get('content')}"

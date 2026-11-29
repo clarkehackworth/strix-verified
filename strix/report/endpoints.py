@@ -113,7 +113,13 @@ _WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE", "A
 _CLEARED_OUTCOMES: frozenset[str] = frozenset({"no_issue_found", "ruled_out"})
 #: A path segment that is an identifier value rather than a route word — so
 #: observed traffic to ``/api/Products/42`` collapses onto one endpoint.
-_ID_SEGMENT = re.compile(r"^(\d+|[0-9a-f]{8,}|[0-9a-fA-F-]{16,}|[A-Za-z0-9_-]{20,})$")
+#: A long token needs a digit: ``authentication-details`` is a route word.
+_ID_SEGMENT = re.compile(
+    r"^(\d+|[0-9a-f]{8,}|[0-9a-fA-F-]{16,}|(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,})$"
+)
+#: A segment carrying a test payload (an encoded byte, a quote, a traversal):
+#: ``/rest/track-order/1%27%20%7c%7c...`` is the order route, not an endpoint.
+_PAYLOAD_SEGMENT = re.compile(r"%[0-9a-fA-F]{2}|\.\.|['\"<>;`\s]")
 
 
 def _flat(text: str) -> str:
@@ -146,15 +152,18 @@ def normalize_observed_path(path: str) -> str:
 
     Observed traffic names a value (``/api/Products/42``); the inventory names
     a template (``/api/Products/:id``). Each segment that is plainly an id
-    value — all digits, a UUID, a long hex or token — becomes ``:id`` so the
-    two collapse onto one endpoint instead of flooding it with a row per id.
+    value — all digits, a UUID, a long hex or token — or carries a test
+    payload becomes ``:id`` so they collapse onto one endpoint instead of
+    flooding it with a row per id or per payload tried.
     """
     if not is_route(path):
         return path
     normal = normalize_path(path)
     prefix = "#" if normal.startswith("#") else ""
     segments = [seg for seg in normal.lstrip("#").split("/") if seg]
-    rebuilt = "/".join(":id" if _ID_SEGMENT.match(seg) else seg for seg in segments)
+    rebuilt = "/".join(
+        ":id" if _ID_SEGMENT.match(seg) or _PAYLOAD_SEGMENT.search(seg) else seg for seg in segments
+    )
     return f"{prefix}/{rebuilt}"
 
 
@@ -260,25 +269,37 @@ def links(
             path_key = endpoint_key("", endpoint["path"])
             methods_on.setdefault(path_key, set()).add(endpoint["method"])
 
+    routes = [e for e in inventory if is_route(e["path"])]
     linked: dict[str, list[dict[str, Any]]] = {str(e["id"]): [] for e in inventory}
     for entry in entries:
         texts = _row_texts(entry)
-        refs = [ref for text in texts for ref in references(text)]
         flat = f" {' '.join(_flat(t) for t in texts)} "
-        for endpoint in inventory:
-            method, path = endpoint["method"], endpoint["path"]
-            if not is_route(path):
-                hit = f" {' '.join(_flat(path).split())} " in flat
-            else:
-                alone = len(methods_on[endpoint_key("", path)]) == 1
-                hit = any(
-                    ("ANY" in (m, method) or m == method or (m is None and alone))
-                    and _path_matches(path, p)
-                    for m, p in refs
+        hits = {
+            str(e["id"])
+            for e in inventory
+            if not is_route(e["path"]) and f" {' '.join(_flat(e['path']).split())} " in flat
+        }
+        for m, p in (ref for text in texts for ref in references(text)):
+            matched = [
+                e
+                for e in routes
+                if (
+                    "ANY" in (m, e["method"])
+                    or m == e["method"]
+                    or (m is None and len(methods_on[endpoint_key("", e["path"])]) == 1)
                 )
-            if hit:
-                linked[str(endpoint["id"])].append(entry)
+                and _path_matches(e["path"], p)
+            ]
+            # ``GET /metrics`` is the /metrics route, not also the ``/:id`` catch-all.
+            fewest = min((_param_count(e["path"]) for e in matched), default=0)
+            hits.update(str(e["id"]) for e in matched if _param_count(e["path"]) == fewest)
+        for endpoint_id in hits:
+            linked[endpoint_id].append(entry)
     return linked
+
+
+def _param_count(path: str) -> int:
+    return sum(1 for seg in _segments(path) if _PARAM_SEGMENT.match(seg))
 
 
 def _risk(entry: dict[str, Any]) -> str:
@@ -334,7 +355,8 @@ def unlinked_hints(endpoints: list[dict[str, Any]], entry: dict[str, Any]) -> li
 #: What each gap kind means, for the endpoint it names.
 _GAP_DETAIL: dict[str, str] = {
     "endpoint_untested": (
-        "is in the endpoint inventory, but no coverage entry names it: it was never tested."
+        "is in the endpoint inventory, but no coverage entry with a result names it: it was "
+        "never tested (a needs_follow_up entry is work still to do, not a result)."
     ),
     "endpoint_access_control_unchecked": (
         "was tested, but no coverage entry records an authentication or authorization check on "
@@ -349,7 +371,13 @@ _GAP_DETAIL: dict[str, str] = {
 
 
 def _endpoint_gap_kinds(endpoint: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
-    """The gap kinds open on one endpoint, in report order. Pure."""
+    """The gap kinds open on one endpoint, in report order. Pure.
+
+    A ``needs_follow_up`` row is not a result: "not probed, siblings cover it"
+    must not pass for a test of the endpoint. A ``blocked`` row is one, the
+    reason it cannot be tested here.
+    """
+    rows = [row for row in rows if row.get("outcome") != "needs_follow_up"]
     if not rows:
         return ["endpoint_untested"]
     # A client-side SPA route is a view, not a server surface: "was it looked
@@ -498,7 +526,7 @@ def not_applicable_contradiction(risk_area: str, endpoints: list[dict[str, Any]]
                     f"{what} ({label(endpoint)}) is in the endpoint inventory, so this class "
                     "cannot be recorded not_applicable. Test that endpoint and record the "
                     "result; if the feature is disabled in this deployment, say so in the "
-                    "evidence of a no_issue_found or needs_follow_up row, not not_applicable."
+                    "evidence of a no_issue_found or blocked row, not not_applicable."
                 )
     return None
 
@@ -531,6 +559,18 @@ def _cell(value: Any) -> str:
     return " ".join(str(value or "").split()).replace("|", "\\|") or "-"
 
 
+def _tested_for(rows: list[dict[str, Any]]) -> str:
+    """One ``risk: outcome[/outcome]`` per risk area, in the order first tested."""
+    outcomes: dict[str, dict[str, None]] = {}
+    names: dict[str, str] = {}
+    for row in rows:
+        risk = " ".join(str(row.get("risk_area") or "").split())
+        key = risk.lower()
+        names.setdefault(key, risk)
+        outcomes.setdefault(key, {})[str(row.get("outcome"))] = None
+    return "; ".join(f"{names[key]}: {'/'.join(found)}" for key, found in outcomes.items())
+
+
 def render_markdown(
     endpoints: list[dict[str, Any]], entries: list[dict[str, Any]], source: str = ""
 ) -> str:
@@ -538,6 +578,11 @@ def render_markdown(
     inventory = sorted(live(endpoints), key=lambda e: (e["path"].lower(), e["method"]))
     linked = links(endpoints, entries)
     counts = summary(endpoints, entries)
+    open_only = sum(
+        1
+        for rows in linked.values()
+        if rows and all(row.get("outcome") == "needs_follow_up" for row in rows)
+    )
     lines = [
         "# Endpoints",
         "",
@@ -547,6 +592,7 @@ def render_markdown(
         + "; edit it through `record_endpoints`, not by hand.",
         "",
         f"{counts['total']} endpoint(s): {counts['untested']} never tested, "
+        f"{open_only} tested only as needs_follow_up, "
         f"{counts['access_control_unchecked']} with no access-control check, "
         f"{counts['unverified']} not yet verified by an agent.",
         "",
@@ -554,12 +600,7 @@ def render_markdown(
         "|---|---|---|---|---|---|---|",
     ]
     for endpoint in inventory:
-        tested = "; ".join(
-            dict.fromkeys(
-                f"{row.get('risk_area')}: {row.get('outcome')}"
-                for row in linked[str(endpoint["id"])]
-            )
-        )
+        tested = _tested_for(linked[str(endpoint["id"])])
         notes = _cell(endpoint.get("notes"))
         if not endpoint.get("verified"):
             origin = "static analysis" if endpoint.get("source") == "static" else "an earlier run"

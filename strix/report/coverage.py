@@ -52,6 +52,7 @@ OUTCOME_LABELS: dict[str, str] = {
     "ruled_out": "Ruled out",
     "not_applicable": "Not applicable",
     "needs_follow_up": "Requires further review",
+    "blocked": "Could not be tested here",
 }
 
 #: Statuses that mean the agent stopped early rather than finishing its task.
@@ -569,16 +570,16 @@ def _silent_agent_gaps(
 
 
 def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ledger rows the agents themselves left open."""
+    """Ledger rows the agents left open, or closed as untestable here."""
     return [
         {
-            "kind": "needs_follow_up",
+            "kind": entry["outcome"],
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
             "detail": str(entry.get("evidence") or "Left open without a stated reason."),
         }
         for entry in entries
-        if entry.get("outcome") == "needs_follow_up"
+        if entry.get("outcome") in {"needs_follow_up", "blocked"}
     ]
 
 

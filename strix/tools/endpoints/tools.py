@@ -374,7 +374,7 @@ async def remove_endpoints(ctx: RunContextWrapper, ids: list[str], reason: str) 
     HTTP call or test fixture the static extraction mistook for a route, a
     route that no longer exists in the code, a duplicate under another
     spelling. Not for an endpoint that exists but cannot be reached or was
-    not tested: that one stays, with a ``needs_follow_up`` or
+    not tested: that one stays, with a ``blocked`` or
     ``not_applicable`` coverage entry saying why. Removed entries are kept in
     the record with the reason. To fix a path or method, record the right
     one and remove the wrong one.

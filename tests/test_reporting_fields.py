@@ -2006,6 +2006,37 @@ def test_update_re_rates_a_dependency_finding_through_its_contextual_cvss(
     assert set(history[-1]["fields"]) == {"cvss", "dependency_metadata", "severity"}
 
 
+async def test_update_accepts_the_create_tools_name_for_the_contextual_breakdown(
+    report_state: ReportState,
+) -> None:
+    """``create_dependency_report`` calls it ``contextual_cvss_breakdown``. An update
+    passing that name re-rates the finding instead of dropping it and reporting
+    success."""
+    dependency_report = _seed_dependency_report(report_state)
+    ctx = ToolContext(
+        context={"agent_id": "root"},
+        tool_name="update_vulnerability_report",
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+    raw = await update_vulnerability_report.on_invoke_tool(
+        ctx,
+        json.dumps(
+            {
+                "report_id": "vuln-0009",
+                "update_reason": "Only availability is affected here.",
+                "contextual_cvss_breakdown": _DEP_CONTEXT,
+                "contextual_cvss_reasoning": _DEP_REASONING,
+            }
+        ),
+    )
+
+    assert json.loads(raw)["success"] is True
+    assert dependency_report["dependency_metadata"]["contextual_cvss_breakdown"] == _DEP_CONTEXT
+    assert dependency_report["cvss"] == pytest.approx(7.5, abs=0.05)
+    assert dependency_report["severity"] == "high"
+
+
 def test_update_wants_the_reasoning_behind_a_dependency_re_rating(
     report_state: ReportState,
 ) -> None:

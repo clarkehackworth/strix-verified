@@ -676,6 +676,7 @@ _OUTCOME_TO_KIND = {
     "ruled_out": "pass",
     "not_applicable": "notApplicable",
     "needs_follow_up": "open",
+    "blocked": "open",
 }
 
 

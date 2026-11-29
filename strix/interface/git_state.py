@@ -480,8 +480,10 @@ def load_context(  # noqa: PLR0912
                 "reproduces. In evidence, name the changed file, say what the code does now "
                 "that stops the attack, and say how you re-tested. This marks the finding "
                 "remediated for later runs, and is checked against the files that changed.",
-                "- Otherwise leave it needs_follow_up and say what you saw: not reproducing "
-                "is not the same as fixed.",
+                "- no_issue_found: it no longer reproduces but no code change explains it. "
+                "Say what you tried. Not reproducing is not the same as fixed, so the finding "
+                "stays open for later runs.",
+                "- blocked: it cannot be re-tested here (say what stops it).",
             ]
         )
     lines.extend(

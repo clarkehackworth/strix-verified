@@ -826,3 +826,43 @@ def test_gate_refusal_samples_endpoint_lists_and_names_the_filter() -> None:
     (message,) = phases.coverage_failures({"input_unchecked_endpoints": ["POST /a"]})
     assert "no_input_check" in message
     assert "no_input_check" in endpoint_tools._FILTERS
+
+
+def test_observed_payload_paths_fold_onto_the_route() -> None:
+    assert (
+        inventory.normalize_observed_path("/rest/track-order/1%27%20%7c%7c%20sleep%285000%29")
+        == "/rest/track-order/:id"
+    )
+    assert inventory.normalize_observed_path("/ftp/legal.md%00") == "/ftp/:id"
+    assert inventory.normalize_observed_path("/.well-known/../etc") == "/.well-known/:id/etc"
+    # A long route word is not an id; a long token with a digit is.
+    assert (
+        inventory.normalize_observed_path("/rest/user/authentication-details")
+        == "/rest/user/authentication-details"
+    )
+    assert inventory.normalize_observed_path("/r/abcdefghij0123456789") == "/r/:id"
+
+
+def test_a_row_counts_for_the_most_specific_route_only() -> None:
+    endpoints = [
+        {"id": "EP-1", "method": "GET", "path": "/metrics"},
+        {"id": "EP-2", "method": "GET", "path": "/:id"},
+    ]
+    rows = [{"surface": "GET /metrics", "risk_area": "information disclosure"}]
+    linked = inventory.links(endpoints, rows)
+    assert (len(linked["EP-1"]), len(linked["EP-2"])) == (1, 0)
+    rows = [{"surface": "GET /other", "risk_area": "information disclosure"}]
+    assert len(inventory.links(endpoints, rows)["EP-2"]) == 1
+
+
+def test_endpoints_doc_lists_each_risk_area_once() -> None:
+    endpoints = [{"id": "EP-1", "method": "GET", "path": "/a", "verified": True}]
+    rows = [
+        {"surface": "GET /a", "risk_area": "information disclosure", "outcome": "no_issue_found"},
+        {"surface": "GET /a", "risk_area": "Information  disclosure", "outcome": "ruled_out"},
+        {"surface": "GET /a", "risk_area": "authorization", "outcome": "needs_follow_up"},
+    ]
+    doc = inventory.render_markdown(endpoints, rows)
+    assert "information disclosure: no_issue_found/ruled_out; authorization: needs_follow_up" in doc
+    open_only = [{**rows[2]}]
+    assert "1 tested only as needs_follow_up" in inventory.render_markdown(endpoints, open_only)

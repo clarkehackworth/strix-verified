@@ -8,7 +8,7 @@ from strix.agents.prompt import render_system_prompt
 
 
 _FOLLOW_UP = 'calls `list_coverage(outcome="needs_follow_up")` and follows up every row it returns'
-_KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
+_KEEP_GENUINE_GAPS = "genuinely cannot be tested here is closed `blocked`"
 
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])

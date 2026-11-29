@@ -204,8 +204,9 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
             f"entry names them): {_listed(untested, _MAX_ENDPOINTS_LISTED)}. "
             "Assign them (list_endpoints(show="
             "'untested')). An entry counts for an endpoint when its surface or operations "
-            "names the method and path. One that cannot be tested gets a needs_follow_up "
-            "entry saying why; one that is not an endpoint of the target is removed with "
+            "names the method and path, and a needs_follow_up entry does not count: it is "
+            "work still to do. One that cannot be tested here gets a blocked entry saying "
+            "what stops it; one that is not an endpoint of the target is removed with "
             "remove_endpoints."
         )
     unchecked = facts.get("access_unchecked_endpoints") or []
@@ -245,6 +246,25 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
             "source, so these classes are accounted for per artifact, not cleared by one row. "
             "Review each and move it with update_coverage (reported / ruled_out / "
             "not_applicable with the reason)."
+        )
+    salvage = facts.get("open_salvage_rows") or []
+    if salvage:
+        failures.append(
+            f"{len(salvage)} stopped agent(s) left unfiled evidence that nobody has read: "
+            f"{_listed(salvage)}. Read each with list_coverage, re-run the tests it "
+            "describes, then resolve it with update_coverage: reported once you file the "
+            "finding, ruled_out naming why the evidence does not hold, or blocked naming "
+            "what stops the test here."
+        )
+    follow_ups = facts.get("open_follow_ups") or []
+    if follow_ups:
+        failures.append(
+            f"{len(follow_ups)} coverage entr(y/ies) are still needs_follow_up: "
+            f"{_listed(follow_ups)}. A deep scan resolves its open work before it finishes "
+            "(list_coverage(outcome='needs_follow_up')). Test each and move it with "
+            "update_coverage. One that cannot be tested in this environment is closed "
+            "blocked, with evidence saying what you tried and what stops it; a reviewer "
+            "reads every blocked entry."
         )
     return failures
 

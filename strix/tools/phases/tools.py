@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
 from strix.core import phases
 from strix.core.agents import ACTIVE_STATUSES, coordinator_from_context
+
+
+logger = logging.getLogger(__name__)
 
 
 def _validation_pending(validation: dict[str, Any]) -> bool:
@@ -97,6 +101,7 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         "unrecorded_risk_classes": [
             str(gap["risk_area"]) for gap in skill_coverage_gaps(entries, agents)
         ],
+        **_open_work(entries, scan_mode, record),
     }
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
@@ -132,6 +137,60 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         unresolved_class_seeds=class_seeds.unresolved_seeds(entries),
     )
     return facts
+
+
+def _open_work(
+    entries: list[dict[str, Any]], scan_mode: str, record: dict[str, Any] | None = None
+) -> dict[str, list[str]]:
+    """Open rows the gate refuses to finish over.
+
+    A stopped agent's unread evidence, in every breadth scan; every other
+    ``needs_follow_up`` too in a deep one. ``blocked`` is the way out for work
+    that cannot be done here, and the budget running out still ends the scan.
+    A deep scan stalled on them (:func:`note_refusal`) may finish over them.
+    """
+    open_rows = [e for e in entries if e.get("outcome") == "needs_follow_up"]
+    label = [f"{e.get('surface')} / {e.get('risk_area')} [{e.get('entry_id')}]" for e in open_rows]
+    salvage = [text for e, text in zip(open_rows, label, strict=True) if e.get("salvage_of")]
+    facts = {"open_salvage_rows": salvage}
+    if scan_mode == "deep" and not (record or {}).get("follow_up_cap_reached"):
+        facts["open_follow_ups"] = [
+            text for e, text in zip(open_rows, label, strict=True) if not e.get("salvage_of")
+        ]
+    return facts
+
+
+def note_refusal(facts: dict[str, Any], unmet: list[str]) -> None:
+    """Count a refused finish or phase advance that open follow-ups held up.
+
+    Only a refusal with no fewer of them open than at the one before counts:
+    a scan still closing them keeps being held. Once the count reaches
+    ``STRIX_DEEP_FOLLOW_UP_REFUSALS`` the run is marked, the gate stops holding
+    it, and the report says it finished over open work.
+    """
+    from strix.config import load_settings
+    from strix.report.state import get_global_report_state
+
+    open_now = len(facts.get("open_follow_ups") or [])
+    cap = load_settings().verification.deep_follow_up_refusals
+    state = get_global_report_state()
+    if not open_now or not unmet or not cap or state is None:
+        return
+    record = state.run_record
+    previous = record.get("follow_up_open_at_refusal")
+    stalled = previous is None or open_now >= int(previous)
+    count = int(record.get("follow_up_refusals") or 0) + (1 if stalled else 0)
+    record["follow_up_refusals"] = count
+    record["follow_up_open_at_refusal"] = open_now
+    if count >= cap:
+        record["follow_up_cap_reached"] = {"refusals": count, "open": open_now}
+        logger.warning(
+            "deep scan refused %d time(s) over %d open follow-up(s) without progress; "
+            "it may now finish over them",
+            count,
+            open_now,
+        )
+    state.save_run_data()
 
 
 async def _reconcile_observed_endpoints(inner: dict[str, Any]) -> None:
@@ -191,4 +250,6 @@ async def advance_phase(ctx: RunContextWrapper, summary: str) -> str:
     if not (summary or "").strip():
         return json.dumps({"success": False, "error": "summary cannot be empty"})
     facts, cost = await gather_facts(inner)
-    return json.dumps(phases.advance(facts, summary.strip(), cost), ensure_ascii=False)
+    result = phases.advance(facts, summary.strip(), cost)
+    note_refusal(facts, list(result.get("unmet") or []))
+    return json.dumps(result, ensure_ascii=False)

@@ -11,7 +11,7 @@ from agents import RunContextWrapper, function_tool
 
 from strix.core import phases
 from strix.core.agents import coordinator_from_context
-from strix.tools.phases.tools import gather_facts
+from strix.tools.phases.tools import gather_facts, note_refusal
 
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,8 @@ async def _blockers(inner: dict[str, Any], *, advance: bool) -> dict[str, Any] |
         error = "The scan cannot finish: coverage is incomplete. Resolve each item below."
     if not unmet:
         return None
+    if advance:  # a refused finish_scan; check_finish changes nothing
+        note_refusal(facts, unmet)
     return {"success": False, "scan_completed": False, "error": error, "unmet": unmet}
 
 
@@ -233,6 +235,20 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")}
             for e in unresolved
         ]
+    state_now = get_global_report_state()
+    capped = (getattr(state_now, "run_record", None) or {}).get("follow_up_cap_reached")
+    if unresolved and capped:
+        summary["follow_up_cap_warning"] = (
+            "The scan finished over these open follow-ups after repeated refusals without "
+            "progress. The report must say plainly that they were not resolved."
+        )
+    blocked = [e for e in entries if e.get("outcome") == "blocked"]
+    if blocked:
+        summary["blocked_warning"] = (
+            f"{len(blocked)} surface(s) were closed as 'blocked' (could not be tested in this "
+            "environment). The report must list each with its reason, as coverage the scan "
+            "does not vouch for."
+        )
 
     agents = agents_from_graph(agent_graph)
 

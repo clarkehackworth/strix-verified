@@ -44,9 +44,14 @@ VALID_OUTCOMES: tuple[str, ...] = (
     "ruled_out",
     "not_applicable",
     "needs_follow_up",
+    "blocked",
 )
 
-_OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
+_OUTCOMES_REQUIRING_EVIDENCE = frozenset(
+    {"ruled_out", "not_applicable", "needs_follow_up", "blocked"}
+)
+#: ``blocked`` closes a row without a result, so it must say what stops the test.
+_MIN_BLOCKED_EVIDENCE_CHARS = 40
 
 #: Outcomes that claim a surface is clean. On a surface naming several
 #: operations they must say which operations were actually exercised.
@@ -201,6 +206,12 @@ def _validate(
         errors.append(
             f"evidence is required for outcome '{normalized}' - name the specific control, "
             "the reason it does not apply, or what is still missing"
+        )
+    elif normalized == "blocked" and len(evidence.strip()) < _MIN_BLOCKED_EVIDENCE_CHARS:
+        errors.append(
+            "blocked needs evidence a reviewer can check: what you tried and what stops the "
+            "test here (service unreachable, feature disabled in this deployment, out of "
+            "scope, credentials unavailable). Work you did not get to is needs_follow_up"
         )
     if normalized in _CLEARING_OUTCOMES and not operations and is_grouped_surface(surface):
         errors.append(
@@ -605,7 +616,14 @@ async def record_coverage(
       confirm it and could not name a control that rules it out. This is
       a legitimate outcome. Use it rather than quietly dropping a
       candidate, and name the gap in ``evidence`` (missing credentials,
-      service you could not start, unconfirmed reachability).
+      service you could not start, unconfirmed reachability). It is open
+      work: a deep scan cannot finish while one is open.
+    - ``blocked`` — it cannot be tested in this environment: the service
+      it needs is unreachable, the feature is disabled in this
+      deployment, it is out of scope, or the credentials it needs do not
+      exist. ``evidence`` says what you tried and what stops it. A
+      reviewer reads every blocked row, so "not probed" or "covered by
+      siblings" is not blocked; that is work still to do.
 
     Never use ``no_issue_found`` or ``ruled_out`` to close something you
     were simply unsure about — that is ``needs_follow_up``. Missing
@@ -623,9 +641,10 @@ async def record_coverage(
             object-level authorization"``, ``"SQL injection"``,
             ``"SSRF"``).
         outcome: One of ``reported`` / ``no_issue_found`` /
-            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
+            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up`` /
+            ``blocked``.
         evidence: How you know. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``; recommended
+            ``not_applicable``, ``needs_follow_up`` and ``blocked``; recommended
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
         operations: Comma- or newline-separated operations you actually
@@ -692,9 +711,10 @@ async def update_coverage(
     Args:
         entry_id: The id of the entry to update, from ``list_coverage``.
         outcome: The new outcome — ``reported`` / ``no_issue_found`` /
-            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up``.
+            ``ruled_out`` / ``not_applicable`` / ``needs_follow_up`` /
+            ``blocked``.
         evidence: How you know, now. Required for ``ruled_out``,
-            ``not_applicable``, and ``needs_follow_up``. Say what
+            ``not_applicable``, ``needs_follow_up`` and ``blocked``. Say what
             changed, not just what you concluded — the reader needs to
             know why this closed differently the second time.
         operations: The operations you exercised, as for
@@ -751,7 +771,7 @@ async def list_coverage(
     Args:
         outcome: Optional filter — one of ``reported`` /
             ``no_issue_found`` / ``ruled_out`` / ``not_applicable`` /
-            ``needs_follow_up``. Filter on ``needs_follow_up`` before
+            ``needs_follow_up`` / ``blocked``. Filter on ``needs_follow_up`` before
             finishing the scan to see what is still open.
         surface: Optional case-insensitive substring filter on the
             surface name.

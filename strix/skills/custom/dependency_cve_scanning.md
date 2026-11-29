@@ -353,3 +353,9 @@ hallucinate a CVE id.
   `contextual_cvss_reasoning` — the reader rates and ranks the finding with them.
 - Do not use the contextual breakdown to quietly de-rate a CVE you could not
   analyze. State the limit of the analysis in the reasoning instead.
+- Do not rate a CVE up because the application has its own bug in code that
+  calls the package. A raw query the app builds by string concatenation is the
+  app's SQL injection, filed as its own finding; it does not show the
+  library's advisory path is reached. The contextual rating is about the
+  advisory's vulnerable function, and `reachability_evidence` must name a call
+  into it.

@@ -209,6 +209,10 @@ class VerificationSettings(BaseSettings):
     # risk class or an inventoried endpoint has no disposition in the coverage
     # ledger. Applies to interactive scans too. Off: the gaps are only reported.
     coverage_gate: bool = Field(default=True, alias="STRIX_COVERAGE_GATE")
+    # Deep scans: refused finishes, with no fewer needs_follow_up rows open than at
+    # the refusal before, after which the scan may finish over them. The budget
+    # cannot end a scan on a free (local) model, so this is what does. 0: no cap.
+    deep_follow_up_refusals: int = Field(default=3, ge=0, alias="STRIX_DEEP_FOLLOW_UP_REFUSALS")
     # How many cleared write-endpoint negatives a standard/deep scan must have a
     # second agent re-test before testing closes. 0 disables negative spot-checks.
     negative_recheck_sample: int = Field(default=5, ge=0, alias="STRIX_NEGATIVE_RECHECK_SAMPLE")
