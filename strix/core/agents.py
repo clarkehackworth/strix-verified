@@ -833,7 +833,8 @@ class AgentCoordinator:
             self._budget_stopped = bool(snap.get("budget_stopped", False))
             self._reserve_stopped = bool(snap.get("reserve_stopped", False))
             self._budget_paused = bool(snap.get("budget_paused", False))
-            self._operator_paused = bool(snap.get("operator_paused", False))
+            # ponytail: a manual pause doesn't survive a restart; relaunching is the resume
+            self._operator_paused = False
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
 

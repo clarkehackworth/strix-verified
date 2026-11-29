@@ -665,7 +665,7 @@ async def test_a_user_message_lifts_only_the_limit_pause(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_snapshot_and_reset_keep_an_operator_pause() -> None:
+async def test_restore_drops_an_operator_pause() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.pause_budget()
@@ -673,11 +673,8 @@ async def test_snapshot_and_reset_keep_an_operator_pause() -> None:
 
     restored = AgentCoordinator()
     await restored.restore(snap)
-    assert _pause_flags(restored) == (True, True)
-    await restored.reset_budget_stops(budget_stopped=False, reserve_stopped=False)
-    assert _pause_flags(restored) == (True, True)
+    assert _pause_flags(restored) == (True, False)
 
-    await restored.resume_budget()
     await restored.pause_for_budget("root")
     await restored.reset_budget_stops(budget_stopped=False, reserve_stopped=False)
     assert _pause_flags(restored) == (False, False)
