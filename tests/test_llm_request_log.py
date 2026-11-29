@@ -24,7 +24,12 @@ from litellm.exceptions import AuthenticationError as LiteLlmAuthenticationError
 from litellm.exceptions import Timeout as LiteLlmTimeout
 from litellm.llms.anthropic.common_utils import AnthropicError
 from openai import APIStatusError, APITimeoutError, PermissionDeniedError
-from openai.types.responses import Response, ResponseCompletedEvent, ResponseCreatedEvent
+from openai.types.responses import (
+    Response,
+    ResponseCompletedEvent,
+    ResponseCreatedEvent,
+    ResponseTextDeltaEvent,
+)
 from openai.types.responses.response import IncompleteDetails
 
 from strix.config import codex, models
@@ -1096,6 +1101,18 @@ async def test_openai_route_streaming_success_reads_request_id_from_the_wire(
     assert captured[0].response_headers == {"x-request-id": "req_wire_stream"}
 
 
+def _text_delta() -> ResponseTextDeltaEvent:
+    return ResponseTextDeltaEvent(
+        content_index=0,
+        delta="hi",
+        item_id="msg",
+        logprobs=[],
+        output_index=0,
+        sequence_number=1,
+        type="response.output_text.delta",
+    )
+
+
 @pytest.mark.asyncio
 async def test_openai_route_cancel_midstream_keeps_the_wire_status_and_request_id(
     captured: list[LlmRequestEvent],
@@ -1107,7 +1124,7 @@ async def test_openai_route_cancel_midstream_keeps_the_wire_status_and_request_i
     model = request_log.RequestLoggingModel(
         _ReplyingInner(
             reply=reply,
-            stream_events=[created, created],
+            stream_events=[_text_delta(), created],
             exc=asyncio.CancelledError(),
             fail_after=1,
         ),
@@ -1287,7 +1304,7 @@ async def test_openai_route_streaming_failure_midstream(captured: list[LlmReques
         response=_completed_event("resp_x").response, sequence_number=0, type="response.created"
     )
     model = request_log.RequestLoggingModel(
-        _Inner(stream_events=[created, created], exc=exc, fail_after=1),
+        _Inner(stream_events=[_text_delta(), created], exc=exc, fail_after=1),
         model_name="gpt-5",
         provider="openai",
         base_url=None,
@@ -1411,7 +1428,7 @@ async def test_openai_route_streaming_ttft_and_finish_reason(
     completed.response.status = "incomplete"
     completed.response.incomplete_details = IncompleteDetails(reason="max_output_tokens")
     model = request_log.RequestLoggingModel(
-        _Inner(stream_events=[created, completed]),
+        _Inner(stream_events=[created, _text_delta(), completed]),
         model_name="gpt-5",
         provider="openai",
         base_url=None,
@@ -1499,3 +1516,25 @@ def test_codex_client_is_observed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codex, "get_valid_token", lambda: ("access", "acct"))
     client = codex.build_openai_client()
     assert request_log.record_http_reply in client._client.event_hooks["response"]
+
+
+@pytest.mark.asyncio
+async def test_openai_route_ttft_waits_for_first_token(captured: list[LlmRequestEvent]) -> None:
+    created = ResponseCreatedEvent(
+        response=_completed_event("resp_t").response, sequence_number=0, type="response.created"
+    )
+
+    class _SlowPrompt(_Inner):
+        async def stream_response(self, *_a: Any, **_k: Any):  # type: ignore[override]
+            yield created
+            await asyncio.sleep(0.05)  # the server reads the prompt after the role chunk
+            yield _text_delta()
+            yield _completed_event("resp_t")
+
+    model = request_log.RequestLoggingModel(
+        _SlowPrompt(), model_name="gpt-5", provider="openai", base_url=None
+    )
+    async for _ in model.stream_response(*_CALL_ARGS, **_CALL_KWARGS):
+        pass
+    assert captured[0].time_to_first_token_ms is not None
+    assert captured[0].time_to_first_token_ms >= 40

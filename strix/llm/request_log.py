@@ -1303,7 +1303,10 @@ class RequestLoggingModel(Model):
                 conversation_id=conversation_id,
                 prompt=prompt,
             ):
-                if first_event_mono is None:
+                # The first generated token, not the first event: servers send a
+                # role chunk (ResponseCreated) before reading the prompt, which
+                # would count the prompt read as decode time.
+                if first_event_mono is None and str(getattr(event, "type", "")).endswith(".delta"):
                     first_event_mono = time.monotonic()
                 if isinstance(event, ResponseCompletedEvent):
                     finish_reason = _openai_finish_reason(event)
