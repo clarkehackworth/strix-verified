@@ -112,6 +112,7 @@ Strix are autonomous AI penetration testing agents that act just like real hacke
 
 **Prerequisites:**
 - Docker (running)
+- Go 1.24+ (source installs run the TUI with `go run`; wheels bundle it)
 - An LLM API key from any [supported provider](docs/llm-providers/overview.mdx) (OpenAI, Anthropic, Google, etc.)
 
 ### Installation & First Scan
@@ -120,6 +121,8 @@ Strix are autonomous AI penetration testing agents that act just like real hacke
 # Install from source (Python 3.12+, uv)
 git clone https://github.com/clarkehackworth/strix-verified.git && cd strix-verified
 make dev-install
+# Only if Go isn't on PATH at runtime: prebuild the TUI sidecar instead
+# (cd strix/interface/tui && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../bin/strix-tui ./cmd/strix-tui)
 
 # Configure your AI provider
 export STRIX_LLM="vercel_ai_gateway/zai/glm-5.3"   # Vercel AI Gateway
