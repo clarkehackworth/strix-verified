@@ -1320,6 +1320,9 @@ def litellm_cost_callback(
             if value is not None and value > 0:
                 cost = value
 
+    if cost is None and _provider_reported_zero(kwargs, completion_response):
+        return  # provider said the call was free (local/self-hosted); don't price-map it
+
     if cost is None:
         cost = _usage_reported_cost(completion_response)
 
@@ -1340,6 +1343,24 @@ def litellm_cost_callback(
         report_state.record_observed_llm_cost(cost)
     except Exception:
         logger.exception("Failed to record observed LiteLLM cost")
+
+
+def _provider_reported_zero(kwargs: Any, completion_response: Any) -> bool:
+    """True when the provider/proxy explicitly reported a cost of exactly 0."""
+    values: list[Any] = [kwargs.get("response_cost") if isinstance(kwargs, dict) else None]
+    hidden = getattr(completion_response, "_hidden_params", None) or {}
+    if isinstance(hidden, dict):
+        values.append(hidden.get("response_cost"))
+        headers = hidden.get("additional_headers") or {}
+        if isinstance(headers, dict):
+            values.append(headers.get("llm_provider-x-litellm-response-cost"))
+    for raw in values:
+        try:
+            if raw is not None and float(raw) == 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _usage_reported_cost(completion_response: Any) -> float | None:
