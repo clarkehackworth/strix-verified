@@ -55,6 +55,9 @@ class AgentRuntime:
     user_wake_required: bool = False
 
 
+_ADMIT_POLL_SECONDS = 1.0
+
+
 class _LlmSlot:
     """Hold a global LLM slot, flagging the agent as blocked while it waits for one.
 
@@ -64,21 +67,34 @@ class _LlmSlot:
 
     __slots__ = ("_agent_id", "_coord", "_sem")
 
-    def __init__(self, coord: AgentCoordinator, agent_id: str, sem: asyncio.Semaphore) -> None:
+    def __init__(
+        self, coord: AgentCoordinator, agent_id: str, sem: asyncio.Semaphore | None
+    ) -> None:
         self._coord = coord
         self._agent_id = agent_id
         self._sem = sem
 
     async def __aenter__(self) -> None:
-        if self._sem.locked():
-            self._coord._llm_blocked.add(self._agent_id)
+        coord, aid = self._coord, self._agent_id
         try:
-            await self._sem.acquire()
+            if not coord._try_admit(aid):
+                coord._llm_blocked.add(aid)
+                # ponytail: 1s poll instead of hooking every status write; turns take
+                # tens of seconds, so the lag is noise.
+                while not coord._try_admit(aid):
+                    await asyncio.sleep(_ADMIT_POLL_SECONDS)
+            if self._sem is not None:
+                if self._sem.locked():
+                    coord._llm_blocked.add(aid)
+                await self._sem.acquire()
         finally:
-            self._coord._llm_blocked.discard(self._agent_id)
+            coord._llm_blocked.discard(aid)
+            if aid in coord._admit_queue:
+                coord._admit_queue.remove(aid)
 
     async def __aexit__(self, *_exc: object) -> None:
-        self._sem.release()
+        if self._sem is not None:
+            self._sem.release()
 
 
 class AgentCoordinator:
@@ -112,10 +128,37 @@ class AgentCoordinator:
         self._set_budget_limit: Callable[[float | None], None] | None = None
         self._llm_semaphore: asyncio.Semaphore | None = None
         self._llm_blocked: set[str] = set()
+        self._admit_cap = 0
+        self._admitted: set[str] = set()
+        self._admit_queue: list[str] = []
 
     def set_llm_concurrency(self, limit: int) -> None:
         """Install the global LLM-turn throttle (0 = unlimited). Call on the run loop."""
         self._llm_semaphore = asyncio.Semaphore(limit) if limit > 0 else None
+
+    def set_active_agent_cap(self, cap: int) -> None:
+        """Cap how many non-root agents (workers AND validators) may be working.
+
+        An agent is admitted at its first model call and keeps its place until it
+        stops running (finishes, parks, waits); others queue first-come first-served.
+        So the same ``cap`` agents take turns until one of them is done. 0 = off."""
+        self._admit_cap = max(0, cap)
+
+    def _try_admit(self, agent_id: str) -> bool:
+        """Admit ``agent_id`` if it holds a place or is next in line for a free one."""
+        if not self._admit_cap or agent_id in self._admitted:
+            return True
+        # Free the places of agents that stopped running since their last turn.
+        self._admitted = {a for a in self._admitted if self.statuses.get(a) == "running"}
+        if agent_id not in self._admit_queue:
+            self._admit_queue.append(agent_id)
+        self._admit_queue = [a for a in self._admit_queue if self.statuses.get(a) == "running"]
+        free = self._admit_cap - len(self._admitted)
+        if agent_id in self._admit_queue[: max(free, 0)]:
+            self._admit_queue.remove(agent_id)
+            self._admitted.add(agent_id)
+            return True
+        return False
 
     def llm_slot(self, agent_id: str) -> contextlib.AbstractAsyncContextManager[Any]:
         """A slot the agent must hold while its model turn runs; the root is exempt.
@@ -124,7 +167,7 @@ class AgentCoordinator:
         so workers and validators share one cap and validators queue behind workers.
         A no-op when the throttle is off or for the root (``parent_of`` is ``None``)."""
         sem = self._llm_semaphore
-        if sem is None or self.parent_of.get(agent_id) is None:
+        if (sem is None and not self._admit_cap) or self.parent_of.get(agent_id) is None:
             return contextlib.nullcontext()
         return _LlmSlot(self, agent_id, sem)
 
@@ -400,6 +443,7 @@ class AgentCoordinator:
                 if self.statuses.get(aid) == "running"
                 and (parent := self.parent_of.get(aid))
                 and aid not in self._silent_notified
+                and aid not in self._llm_blocked  # queued for its turn, not stuck
                 and now - t >= threshold
             ]
             self._silent_notified.update(aid for aid, *_ in due)

@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from typing import TYPE_CHECKING
 
 from agents import ModelSettings
 
+import strix.core.agents as agents_mod
 from strix.config.models import _TurnGuardModel
 from strix.core.agents import AgentCoordinator
 from strix.llm import request_log
+
+
+if TYPE_CHECKING:
+    import pytest
 
 
 async def test_llm_slot_caps_non_root_and_exempts_root() -> None:
@@ -84,3 +90,31 @@ async def test_slot_is_held_per_model_call_not_per_run() -> None:
     finally:
         request_log.reset_model_call_gate(token)
     assert held == [True, True]
+
+
+async def test_active_agent_cap_keeps_the_same_agents_until_one_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agents_mod, "_ADMIT_POLL_SECONDS", 0.01)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    for aid in ("w1", "v1", "w2"):
+        await coordinator.register(
+            aid, aid, parent_id="root", role="validator" if aid == "v1" else "worker"
+        )
+    coordinator.set_active_agent_cap(2)
+
+    async with coordinator.llm_slot("w1"):
+        pass
+    async with coordinator.llm_slot("v1"):  # validators count toward the cap
+        pass
+    turn = asyncio.create_task(coordinator.llm_slot("w2").__aenter__())
+    await asyncio.sleep(0.05)
+    assert not turn.done()  # w2 queues while w1 and v1 hold both places
+    assert coordinator.llm_blocked_snapshot() == {"w2"}
+    async with coordinator.llm_slot("w1"):  # admitted agents keep taking turns
+        pass
+    await coordinator.set_status("v1", "completed")
+    await asyncio.wait_for(turn, timeout=1)  # v1's place goes to w2
+    assert coordinator.llm_blocked_snapshot() == set()
+    assert isinstance(coordinator.llm_slot("root"), contextlib.nullcontext)

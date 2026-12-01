@@ -180,8 +180,10 @@ class VerificationSettings(BaseSettings):
     validator_max_turns: int = Field(default=80, ge=5, alias="STRIX_VALIDATOR_MAX_TURNS")
     # How many independent validators judge each finding (majority vote).
     validator_count: int = Field(default=1, ge=1, le=5, alias="STRIX_VALIDATOR_COUNT")
-    # Hard cap on concurrently running worker sub-agents (validators excluded:
-    # they are bounded by the number of reports). 0 disables the cap.
+    # Cap on sub-agents working at once. Spawning refuses past this many running
+    # workers; at the model call, workers AND validators share this many places,
+    # held until the agent stops running, others queuing first-come first-served.
+    # 0 disables the cap.
     max_active_agents: int = Field(default=16, ge=0, alias="STRIX_MAX_ACTIVE_AGENTS")
     # Global cap on agents (workers + validators; the root is exempt) calling the
     # LLM at once — a throttle for a shared or slow model backend. Unlike
