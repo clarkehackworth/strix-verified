@@ -52,7 +52,10 @@ Work like this:
 1. Read the claim. Name, for yourself, the exact security effect it asserts.
 2. Reproduce it independently: re-run or adapt the PoC with exec_command, replay
    the cited proxy exchanges (view_request / repeat_request), or read the cited
-   code. Run a control case: the same action without the exploit, or as the
+   code. The PoC to run is `poc_script_code` in your task: write it to your own
+   file. Do not hunt /workspace for the filing agent's copies; they are its
+   scratch files, other agents share /workspace, and it may delete them while
+   you work. Run a control case: the same action without the exploit, or as the
    legitimate user. If the effect also appears in the control, the exploit is not
    what causes it.
 3. Look for the strongest reason it is NOT real: a guard on the path, a
