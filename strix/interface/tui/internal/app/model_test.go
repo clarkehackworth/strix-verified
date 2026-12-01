@@ -839,7 +839,7 @@ func TestAgentClickUsesRenderedWindowAfterResize(t *testing.T) {
 	model.height = 60
 	model.ensureAgentVisible()
 	_, _, chatWidth, _ := model.layout()
-	updated, _ := model.updateMouse(tea.MouseMsg{X: chatWidth + 1, Y: model.viewerHeight() + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	updated, _ := model.updateMouse(tea.MouseMsg{X: chatWidth + 1, Y: model.panelTop(panelAgents) + panelBodyTop, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	result := updated.(Model)
 	if result.selectedAgent != 0 {
 		t.Fatalf("click selected snapshot index %d instead of first rendered agent", result.selectedAgent)
@@ -1512,7 +1512,7 @@ func TestAgentTreeMarksActiveCapHolders(t *testing.T) {
 		{ID: "b", Name: "Queued", Status: "waiting"},
 	}
 	view := ansi.Strip(model.agentsView(40, 5))
-	if !strings.Contains(view, "◆⚪ Admitted") || strings.Contains(view, "◆⏸ Queued") {
+	if !strings.Contains(view, "⚪◆Admitted") || !strings.Contains(view, "⏸ Queued") {
 		t.Fatalf("active marker wrong: %s", view)
 	}
 }

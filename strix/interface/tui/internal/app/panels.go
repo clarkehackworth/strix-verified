@@ -140,6 +140,10 @@ func (m Model) collapsedPanelRow(panel sidebarPanel, width int) string {
 	return " " + truncate(label, max(1, width-1))
 }
 
+// panelBodyTop is the panel-relative row of a panel's first body line: the top
+// border, the header, then the blank line panelBox puts under the header.
+const panelBodyTop = 3
+
 func (m Model) panelBox(panel sidebarPanel, body string, width, height int, focused bool) string {
 	if height <= 1 {
 		return m.collapsedPanelRow(panel, width)

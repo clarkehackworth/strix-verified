@@ -180,11 +180,13 @@ func (m Model) agentsView(width, height int) string {
 		if agent.Compacting {
 			compacting = " ⟳ compacting"
 		}
-		// ◆ marks the agents holding a STRIX_MAX_ACTIVE_AGENTS place.
+		// ◆ (in place of the gap after the icon) marks the agents holding a
+		// STRIX_MAX_ACTIVE_AGENTS place.
+		gap := " "
 		if agent.Active {
-			icon = "◆" + icon
+			gap = "◆"
 		}
-		label := disclosure + icon + " " + agent.Name + vulnSuffix + compacting
+		label := disclosure + icon + gap + agent.Name + vulnSuffix + compacting
 		// The guides are dim and stay outside the cursor; the cursor is a filled
 		// block behind the label alone.
 		labelStyle := lipgloss.NewStyle().Foreground(treeLabel)

@@ -216,14 +216,14 @@ func TestScrollbarHitTestFollowsPanelState(t *testing.T) {
 	at := func(y int) scrollbarTarget {
 		return m.scrollbarAt(tea.MouseMsg{X: m.width - 3, Y: y}, showSidebar, chatWidth, chatHeight)
 	}
-	if at(agents.top+2) != scrollbarAgents {
+	if at(agents.top+panelBodyTop) != scrollbarAgents {
 		t.Fatalf("overflowing agent tree should expose its scrollbar")
 	}
-	if at(agents.top+1) != scrollbarNone {
+	if at(agents.top+1) != scrollbarNone || at(agents.top+2) != scrollbarNone {
 		t.Fatalf("the header row is a control, not a scrollbar")
 	}
 	findings := panelRectOf(t, m, panelFindings)
-	if at(findings.top+2) != scrollbarNone {
+	if at(findings.top+panelBodyTop) != scrollbarNone {
 		t.Fatalf("a findings list that fits has no scrollbar to grab")
 	}
 
@@ -427,5 +427,40 @@ func TestTargetsViewCountsTheTargetsItCannotShow(t *testing.T) {
 		if got := ansi.Strip(m.targetsView(20, rows)); got != want {
 			t.Fatalf("%d rows:\n%s\nwant:\n%s", rows, got, want)
 		}
+	}
+}
+
+// A click lands on the row drawn under the pointer, in every sidebar list.
+func TestSidebarClickHitsRenderedRow(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 130, 40
+	m.ready = true
+	m.showSplash = false
+	for i := range 6 {
+		m.snapshot.Agents = append(m.snapshot.Agents, protocol.Agent{
+			ID: fmt.Sprintf("a%d", i), Name: fmt.Sprintf("Agent %02d", i), Status: "running",
+		})
+	}
+	m.snapshot.Vulnerabilities = []map[string]any{
+		{"id": "v0", "title": "Vuln Zero", "severity": "high"},
+		{"id": "v1", "title": "Vuln One", "severity": "high"},
+	}
+	click := func(text string) Model {
+		for y, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+			if i := strings.Index(line, text); i >= 0 {
+				updated, _ := m.updateMouse(tea.MouseMsg{
+					X: ansi.StringWidth(line[:i]), Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress,
+				})
+				return updated.(Model)
+			}
+		}
+		t.Fatalf("%q not rendered", text)
+		return m
+	}
+	if got := click("Agent 03").selectedAgent; got != 3 {
+		t.Fatalf("clicking Agent 03 selected %d", got)
+	}
+	if got := click("Vuln One").selectedVuln; got != 1 {
+		t.Fatalf("clicking Vuln One selected %d", got)
 	}
 }
