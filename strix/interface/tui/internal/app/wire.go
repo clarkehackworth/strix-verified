@@ -54,7 +54,7 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			m.closeModal()
 		}
 		m.syncMountPrompt()
-		m.ensureAgentVisible()
+		m.clampAgentOffset()
 		m.ensureVulnerabilityVisible()
 		m.ready = true
 		// resize (not just refresh): status-row visibility changes the chat height.
@@ -462,7 +462,7 @@ func collectionItemID(item map[string]any) string {
 
 func (m *Model) refreshAfterCollection(name string) tea.Cmd {
 	if name == "agents" {
-		m.ensureAgentVisible()
+		m.clampAgentOffset()
 		m.refreshViewport()
 		return m.notifyBudgetPause()
 	}

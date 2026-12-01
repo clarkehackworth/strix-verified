@@ -286,6 +286,7 @@ class TuiController:
                         "context_window",
                         "compactions",
                         "compacting",
+                        "active",
                         "tokens_per_second",
                         "created_at",
                         "updated_at",

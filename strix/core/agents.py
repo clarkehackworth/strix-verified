@@ -175,6 +175,12 @@ class AgentCoordinator:
         """Agents currently queued on the LLM slot — display-only (see ``_LlmSlot``)."""
         return set(self._llm_blocked)
 
+    def admitted_snapshot(self) -> set[str] | None:
+        """Agents holding one of the STRIX_MAX_ACTIVE_AGENTS places; None when uncapped."""
+        if not self._admit_cap:
+            return None
+        return {a for a in self._admitted if self.statuses.get(a) == "running"}
+
     def set_snapshot_path(self, path: Path) -> None:
         self._snapshot_path = path
 

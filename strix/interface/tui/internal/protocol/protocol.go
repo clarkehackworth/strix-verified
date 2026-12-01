@@ -39,6 +39,8 @@ type Agent struct {
 	Compacting bool `json:"compacting"`
 	// Output tokens per second of decode time across the agent's calls; 0 until known.
 	TokensPerSecond float64 `json:"tokens_per_second"`
+	// True while the agent holds one of the STRIX_MAX_ACTIVE_AGENTS places.
+	Active bool `json:"active"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects

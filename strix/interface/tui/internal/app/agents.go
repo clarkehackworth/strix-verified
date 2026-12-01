@@ -180,6 +180,10 @@ func (m Model) agentsView(width, height int) string {
 		if agent.Compacting {
 			compacting = " ⟳ compacting"
 		}
+		// ◆ marks the agents holding a STRIX_MAX_ACTIVE_AGENTS place.
+		if agent.Active {
+			icon = "◆" + icon
+		}
 		label := disclosure + icon + " " + agent.Name + vulnSuffix + compacting
 		// The guides are dim and stay outside the cursor; the cursor is a filled
 		// block behind the label alone.
@@ -228,18 +232,11 @@ func (m Model) agentPageSize() int {
 	return max(1, agentHeight-4)
 }
 
-func (m *Model) keepAgentSelectionInWindow() {
-	entries := agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)
-	if len(entries) == 0 {
-		return
-	}
-	rows := m.agentPageSize()
-	row := selectedAgentRow(entries, m.selectedAgent)
-	if row < m.agentOffset {
-		m.selectedAgent = entries[m.agentOffset].index
-	} else if row >= m.agentOffset+rows {
-		m.selectedAgent = entries[min(len(entries)-1, m.agentOffset+rows-1)].index
-	}
+// clampAgentOffset keeps a manual scroll position valid without moving it to the
+// selection: scrolling and data refreshes must not change which agent is shown.
+func (m *Model) clampAgentOffset() {
+	total := len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents))
+	m.agentOffset = min(max(0, m.agentOffset), max(0, total-m.agentPageSize()))
 }
 
 func (m Model) agentHasEvents(agentID string) bool {

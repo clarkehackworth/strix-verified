@@ -284,6 +284,7 @@ class GoTuiRuntime:
     async def _sync_agent_state(self) -> bool:
         parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
         blocked = self.coordinator.llm_blocked_snapshot()
+        admitted = self.coordinator.admitted_snapshot()
         changed = False
         for agent_id, status in statuses.items():
             error = errors.get(agent_id)
@@ -299,6 +300,7 @@ class GoTuiRuntime:
                     parent_id=parent_of.get(agent_id),
                     status=display_status,
                     error_message=error,
+                    active=None if admitted is None else agent_id in admitted,
                 )
                 or changed
             )

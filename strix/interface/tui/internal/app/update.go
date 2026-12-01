@@ -393,7 +393,6 @@ func (m *Model) scrollFromMouse(target scrollbarTarget, y, chatHeight int) {
 		m.focus = focusAgents
 		m.input.Blur()
 		m.agentOffset = scrollbarOffset(y-m.panelTop(panelAgents)-2, height, total, height)
-		m.keepAgentSelectionInWindow()
 		m.refreshViewport()
 	case scrollbarFindings:
 		height := m.vulnerabilityPageSize()

@@ -281,7 +281,7 @@ func (m *Model) panelsChanged() {
 			m.input.Focus()
 		}
 	}
-	m.ensureAgentVisible()
+	m.clampAgentOffset()
 	totalRows, _ := m.vulnerabilityScrollRows()
 	m.vulnOffset = clampVulnerabilityOffset(m.vulnOffset, totalRows, m.vulnerabilityPageSize())
 	m.mcpOffset = m.clampMcpOffset(m.mcpOffset)
@@ -295,7 +295,6 @@ func (m *Model) scrollPanel(panel sidebarPanel, delta int) {
 		rows := m.agentPageSize()
 		total := len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents))
 		m.agentOffset = min(max(0, total-rows), max(0, m.agentOffset+delta))
-		m.keepAgentSelectionInWindow()
 		m.refreshViewport()
 	case panelFindings:
 		m.focus = focusVulnerabilities

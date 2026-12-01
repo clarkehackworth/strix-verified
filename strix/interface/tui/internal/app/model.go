@@ -339,7 +339,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.resizeViewport()
 		m.resizeVulnerabilityViewport()
-		m.ensureAgentVisible()
+		m.clampAgentOffset()
 		m.ensureVulnerabilityVisible()
 	case wireErrMsg:
 		if !m.quitting {

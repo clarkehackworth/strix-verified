@@ -714,12 +714,12 @@ func TestAgentTreeWheelScrollSurvivesSnapshot(t *testing.T) {
 		X: chatWidth + 2, Y: model.viewerHeight() + 2, Button: tea.MouseButtonWheelDown,
 	})
 	model = updated.(Model)
-	if model.focus != focusAgents || model.agentOffset != 3 || model.selectedAgent != 3 {
+	if model.focus != focusAgents || model.agentOffset != 3 || model.selectedAgent != 0 {
 		t.Fatalf("wheel scroll did not advance tree: focus=%v offset=%d selected=%d", model.focus, model.agentOffset, model.selectedAgent)
 	}
 
 	model.handleEnvelope(stateEnvelope(t, 1, model.snapshot))
-	if model.agentOffset != 3 || model.selectedAgent != 3 {
+	if model.agentOffset != 3 || model.selectedAgent != 0 {
 		t.Fatalf("snapshot reset manual tree scroll: offset=%d selected=%d", model.agentOffset, model.selectedAgent)
 	}
 }
@@ -1502,5 +1502,17 @@ func TestFormatClock(t *testing.T) {
 		if got := formatClock(d); got != want {
 			t.Errorf("formatClock(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestAgentTreeMarksActiveCapHolders(t *testing.T) {
+	model := New(nil)
+	model.snapshot.Agents = []protocol.Agent{
+		{ID: "a", Name: "Admitted", Status: "running", Active: true},
+		{ID: "b", Name: "Queued", Status: "waiting"},
+	}
+	view := ansi.Strip(model.agentsView(40, 5))
+	if !strings.Contains(view, "◆⚪ Admitted") || strings.Contains(view, "◆⏸ Queued") {
+		t.Fatalf("active marker wrong: %s", view)
 	}
 }
