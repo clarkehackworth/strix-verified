@@ -66,6 +66,7 @@ _OVERFLOW_MARKERS = (
     "request entity too large",
     "contextwindowexceeded",  # LiteLLM proxy relays this as a raw openai.BadRequestError
     "exceeds the available context size",  # llama.cpp
+    "prompt does not fit",  # Halogen
 )
 
 

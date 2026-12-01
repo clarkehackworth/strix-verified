@@ -97,6 +97,18 @@ def test_is_context_overflow_matches_untyped_openrouter_400() -> None:
     assert compaction.is_context_overflow(openrouter)
 
 
+def test_is_context_overflow_matches_prompt_does_not_fit_400() -> None:
+    exc = BadRequestError(
+        message=(
+            "litellm.BadRequestError: OpenAIException - the prompt does not fit: it is "
+            "264715 tokens and the context is 262144, 2571 tokens over."
+        ),
+        model="Halogen-Qwen3.8-Flash-Next",
+        llm_provider="openai",
+    )
+    assert compaction.is_context_overflow(exc)
+
+
 def test_is_context_overflow_ignores_rate_limit_shaped_bad_request() -> None:
     # A 400 that is really throttling must never be treated as an overflow.
     throttled = BadRequestError(
