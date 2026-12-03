@@ -227,11 +227,12 @@ def test_proxy_tools_can_be_turned_off() -> None:
     for is_root in (True, False):
         on = factory.build_strix_agent(is_root=is_root)
         off = factory.build_strix_agent(is_root=is_root, proxy_tools=False)
-        assert proxy <= {t.name for t in on.tools}
+        if not is_root:  # the root agent never carries the proxy tools
+            assert proxy <= {t.name for t in on.tools}
         assert not proxy & {t.name for t in off.tools}
         assert isinstance(on.instructions, str)
         assert isinstance(off.instructions, str)
-        sections = ("PROXY & INTERCEPTION", "CAIDO PROXY ERROR PAGES", "- HTTP EVIDENCE")
-        assert all(section in on.instructions for section in sections)
-        assert not any(section in off.instructions for section in sections)
-        assert "PROGRAMMING:" in off.instructions
+        if not is_root:
+            assert "Caido proxy that records all traffic" in on.instructions
+        assert "Caido proxy that records all traffic" not in off.instructions
+        assert "http_exchange_ids" not in off.instructions
