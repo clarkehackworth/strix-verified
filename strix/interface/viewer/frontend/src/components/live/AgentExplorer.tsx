@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { AgentTranscript, buildGraphAgents } from "./AgentTranscript";
 import { ScanPromptComposer } from "./ScanPromptComposer";
+import { PlanList, formatClock, type ScanProgressData } from "./ScanProgress";
 import type { TranscriptAgent, TranscriptEvent } from "@/data/serverSource";
 import type { AgentNode } from "@/types/events";
 
@@ -76,11 +77,15 @@ export default function AgentExplorer({
   agents,
   events,
   steerable,
+  progress,
 }: {
   agents: TranscriptAgent[];
   events: TranscriptEvent[];
   steerable: boolean;
+  progress: ScanProgressData | null;
 }) {
+  const [tab, setTab] = useState<"agents" | "plan">("agents");
+  const todosDone = progress?.todos.filter((t) => t.status === "done").length ?? 0;
   const nodes = useMemo(() => buildGraphAgents(agents, events), [agents, events]);
   // Roots: no parent, or a parent that is not part of this run's agent list.
   const roots = useMemo(
@@ -157,6 +162,9 @@ export default function AgentExplorer({
               <RefreshCw className="h-3 w-3 flex-shrink-0 animate-spin text-amber-500" aria-label="Compacting" />
             )}
             <span className="ml-auto flex-shrink-0 pl-2 text-[11px] tabular-nums text-[#555]">
+              {progress?.agent_seconds[node.id] !== undefined && (
+                <span className="mr-2">{formatClock(progress.agent_seconds[node.id])}</span>
+              )}
               {node.toolCount}
             </span>
           </button>
@@ -171,11 +179,34 @@ export default function AgentExplorer({
       <div className="flex max-h-64 min-h-0 flex-col border-b border-[#222] lg:max-h-none lg:border-b-0 lg:border-r">
         <div className="flex items-center gap-2 border-b border-[#222] px-4 py-3">
           <Bot className="h-4 w-4 text-[#888]" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-white">Agents</h2>
-          <span className="text-xs text-[#666]">{agents.length}</span>
-          <span className="ml-auto text-[11px] text-[#555]">tool calls</span>
+          <button
+            type="button"
+            onClick={() => setTab("agents")}
+            aria-pressed={tab === "agents"}
+            className={`cursor-pointer text-sm font-semibold ${tab === "agents" ? "text-white" : "text-[#666] hover:text-white"}`}
+          >
+            Agents <span className="text-xs font-normal text-[#666]">{agents.length}</span>
+          </button>
+          {progress && (
+            <button
+              type="button"
+              onClick={() => setTab("plan")}
+              aria-pressed={tab === "plan"}
+              className={`cursor-pointer text-sm font-semibold ${tab === "plan" ? "text-white" : "text-[#666] hover:text-white"}`}
+            >
+              Plan{" "}
+              {progress.todos.length > 0 && (
+                <span className="text-xs font-normal text-[#666]">
+                  {todosDone}/{progress.todos.length}
+                </span>
+              )}
+            </button>
+          )}
+          {tab === "agents" && <span className="ml-auto text-[11px] text-[#555]">time · tool calls</span>}
         </div>
-        {roots.length === 0 ? (
+        {tab === "plan" && progress ? (
+          <PlanList progress={progress} />
+        ) : roots.length === 0 ? (
           <p className="p-4 text-sm text-[#666]">No agents yet.</p>
         ) : (
           <ul role="tree" aria-label="Agents" className="min-h-0 flex-1 overflow-y-auto p-2">

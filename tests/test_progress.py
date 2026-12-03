@@ -1,0 +1,114 @@
+"""The progress estimate: pure arithmetic over recorded facts, and the run/agent timers."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from strix.core import progress
+from strix.core.agents import RUN_TIMER, AgentCoordinator
+
+
+def _percent(**facts: Any) -> float:
+    return float(progress.estimate(facts)["percent"])
+
+
+def test_nothing_recorded_is_indeterminate() -> None:
+    doc = progress.estimate({})
+    assert doc["percent"] == 0
+    assert doc["indeterminate"]
+
+
+def test_finished_is_one_hundred() -> None:
+    assert _percent(finished=True) == 100
+
+
+def test_half_tested_endpoint_earns_partial_credit() -> None:
+    base = {"workers_total": 1, "checks_total": 30}
+    untested = _percent(**base, checks_open=30)
+    half = _percent(**base, checks_open=15)
+    done = _percent(**base, checks_open=0)
+    assert untested < half < done < 100
+
+
+def test_running_agent_holds_testing_below_done() -> None:
+    idle = progress.stage_fractions({"workers_total": 4, "checks_total": 500})
+    busy = progress.stage_fractions({"workers_total": 4, "workers_active": 1, "checks_total": 500})
+    assert idle["testing"] == 1.0
+    assert busy["testing"] <= 0.95
+
+
+def test_new_work_moves_the_estimate_back_and_says_why() -> None:
+    tracker = progress.Tracker()
+    before = {"workers_total": 2, "endpoints_total": 10, "checks_total": 20, "checks_open": 2}
+    after = {"workers_total": 2, "endpoints_total": 24, "checks_total": 48, "checks_open": 30}
+    high = tracker.update(before, [], run_seconds=600)
+    low = tracker.update(after, [], run_seconds=605)
+    assert low["percent"] < high["percent"]
+    assert "14 new endpoint(s)" in low["notice"]["text"]
+
+
+def test_unfiled_findings_do_not_stall_validation() -> None:
+    fractions = progress.stage_fractions({"workers_total": 1, "checks_total": 10})
+    assert fractions["validation"] == 1.0
+    pending = progress.stage_fractions(
+        {"workers_total": 1, "checks_total": 10, "findings": 4, "verdicts": 1}
+    )
+    assert pending["validation"] == 0.25
+
+
+def test_phases_left_behind_are_complete_and_skipped_ones_carry_no_weight() -> None:
+    fractions = progress.stage_fractions({"phase": "testing"})
+    assert fractions["recon"] == fractions["threat_model"] == 1.0
+    doc = progress.estimate({"phase": "testing", "skipped_phases": ["validation"]})
+    assert [s["name"] for s in doc["stages"]] == ["recon", "threat_model", "testing", "report"]
+    assert doc["label"] == "testing"
+
+
+def test_todos_measure_a_scan_with_nothing_else_to_count() -> None:
+    assert progress.stage_fractions({"todos_total": 4, "todos_done": 1})["testing"] == 0.25
+
+
+def test_eta_uses_the_recent_rate_and_the_budget_caps_it() -> None:
+    assert progress.eta_seconds([(60.0, 5.0)]) is None  # too early to extrapolate
+    samples = [(0.0, 0.0), (600.0, 40.0), (900.0, 50.0)]
+    # 10 points in the last 300s -> 50 points left takes 1500s.
+    assert progress.eta_seconds(samples) == 1500
+    # Half the budget gone in 900s: at most 900s more.
+    assert progress.eta_seconds(samples, cost=5.0, max_budget=10.0) == 900
+    # No movement in the window: fall back to the whole-run rate.
+    assert progress.eta_seconds([(1000.0, 50.0), (1200.0, 50.0)]) == 1200
+
+
+def test_timers_only_run_while_working_and_carry_over_a_resume(monkeypatch: Any) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("strix.core.agents.time.time", lambda: clock[0])
+
+    async def scenario() -> None:
+        first = AgentCoordinator()
+        first.start_clock()
+        first.statuses["root"] = "running"
+        first.statuses["child"] = "running"
+        first._sync_timers()
+        clock[0] += 100
+        first._set_status_locked("child", "completed")
+        clock[0] += 50
+        snap = await first.snapshot()
+        assert snap["timers"] == {"root": 150.0, "child": 100.0, RUN_TIMER: 150.0}
+
+        clock[0] += 5000  # the scan is down: nothing counts
+        resumed = AgentCoordinator()
+        resumed.start_clock()
+        await resumed.restore(snap)
+        clock[0] += 10
+        await resumed.pause_budget()  # an operator pause stops the run timer
+        resumed._set_status_locked("root", "budget_paused")
+        clock[0] += 300
+        assert (await resumed.snapshot())["timers"] == {
+            "root": 160.0,
+            "child": 100.0,
+            RUN_TIMER: 160.0,
+        }
+        assert AgentCoordinator().timers() == {}  # a new run starts from zero
+
+    asyncio.run(scenario())

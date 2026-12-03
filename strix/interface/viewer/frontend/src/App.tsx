@@ -17,6 +17,7 @@ import VulnerabilityDetail from "@/components/vulnerability/VulnerabilityDetail"
 import { ContentSection } from "@/components/vulnerability/ContentSection";
 import { IssueSeveritySummary } from "@/components/IssueSeveritySummary";
 import AgentExplorer from "@/components/live/AgentExplorer";
+import { ProgressBar, parseProgress } from "@/components/live/ScanProgress";
 import { severityCounts, type ParsedRunSummary } from "@/lib/local-run-parser";
 import {
   fetchAll,
@@ -362,6 +363,10 @@ export default function App() {
           ) : run && counts ? (
             <>
               <SummaryHeader summary={run.summary} />
+              {(() => {
+                const progress = parseProgress(run.raw);
+                return progress ? <ProgressBar progress={progress} /> : null;
+              })()}
 
               {/* Tab strip: shown on small screens where the sidebar is hidden. */}
               <div className="flex gap-5 border-b border-[#2a2a2a] lg:hidden">
@@ -772,7 +777,7 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
 
   return (
     <div className="space-y-5">
-      <AgentExplorer agents={agents} events={events} steerable={steerable} />
+      <AgentExplorer agents={agents} events={events} steerable={steerable} progress={parseProgress(run.raw)} />
 
       {/* Paid: re-run always routes to Strix Cloud. Hidden until reimplemented locally.
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 from strix.config import load_settings, persist_current
-from strix.core.agents import AgentCoordinator
+from strix.core.agents import RUN_TIMER, AgentCoordinator
 from strix.core.hooks import BudgetExceededError
 from strix.core.runner import run_strix_scan
 from strix.interface.scan_setup import (
@@ -76,6 +76,7 @@ class GoTuiRuntime:
         self.scan_task: asyncio.Task[None] | None = None
         self.scan_error: BaseException | None = None
         self._last_sync_fingerprint = ""
+        self._last_progress_notice: str | None = None
         self._error_noted_agents: set[str] = set()
         self._output_syncs: set[asyncio.Task[None]] = set()
         self.model_verified = False
@@ -312,6 +313,8 @@ class GoTuiRuntime:
             else:
                 self._error_noted_agents.discard(agent_id)
 
+        changed = self._sync_timers_and_progress() or changed
+
         contexts = (
             self.report_state.run_record.get("agent_context")
             if self.report_state is not None
@@ -350,6 +353,32 @@ class GoTuiRuntime:
             changed = True
         return changed
 
+    def _sync_timers_and_progress(self) -> bool:
+        changed = False
+        # Timers: a (seconds, since) pair changes only with the agent's status,
+        # so the terminal ticks them itself and nothing is re-sent each second.
+        timers = self.coordinator.timers()
+        self.controller.run_timer = timers.get(RUN_TIMER)
+        for agent_id, timer in timers.items():
+            agent = self.live_view.agents.get(agent_id)
+            if agent is None:
+                continue
+            pair = {"active_seconds": timer["seconds"], "active_since": timer["since"]}
+            if any(agent.get(key) != value for key, value in pair.items()):
+                agent.update(pair)
+                changed = True
+
+        notice = self._progress().get("notice")
+        text = notice.get("text") if isinstance(notice, dict) else None
+        if text and text != self._last_progress_notice:
+            self.controller.add_message(str(text))
+        self._last_progress_notice = text
+        return changed
+
+    def _progress(self) -> dict[str, Any]:
+        progress = (getattr(self.report_state, "run_record", None) or {}).get("progress")
+        return progress if isinstance(progress, dict) else {}
+
     def _runtime_sync_fingerprint(self) -> str:
         usage: dict[str, Any] = {}
         vulnerabilities: list[object] = []
@@ -366,6 +395,7 @@ class GoTuiRuntime:
                 "scan_state": self.controller.scan_state,
                 "usage": usage,
                 "vulnerabilities": vulnerabilities,
+                "progress": self._progress().get("updated_at"),
             },
             default=str,
             sort_keys=True,

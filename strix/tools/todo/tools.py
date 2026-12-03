@@ -259,6 +259,8 @@ def _apply_single_update(
             }
         todo["status"] = status_candidate
         todo["completed_at"] = datetime.now(UTC).isoformat() if status_candidate == "done" else None
+        if status_candidate == "in_progress" and not todo.get("started_at"):
+            todo["started_at"] = datetime.now(UTC).isoformat()
     todo["updated_at"] = datetime.now(UTC).isoformat()
     return None
 

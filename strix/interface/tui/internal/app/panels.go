@@ -120,15 +120,30 @@ func (m Model) panelTitle(panel sidebarPanel) string {
 func (m Model) panelHeader(panel sidebarPanel, width int) string {
 	style := lipgloss.NewStyle().Foreground(dim)
 	if !m.panelControls() {
-		return truncate(style.Render(m.panelTitle(panel)), max(1, width))
+		return truncate(m.panelTabs(panel), max(1, width))
 	}
 	glyph := panelZoomGlyph
 	if m.zoomedPanel == panel {
 		glyph = panelUnzoomGlyph
 	}
-	label := truncate(style.Render(panelOpenGlyph+" "+m.panelTitle(panel)), max(1, width-2))
+	label := truncate(style.Render(panelOpenGlyph+" ")+m.panelTabs(panel), max(1, width-2))
 	gap := max(1, width-lipgloss.Width(label)-1)
 	return label + strings.Repeat(" ", gap) + style.Render(glyph)
+}
+
+// panelTabs is the header's title. The Agents panel carries two, Agents and
+// Plan, with the one being shown in white.
+func (m Model) panelTabs(panel sidebarPanel) string {
+	style := lipgloss.NewStyle().Foreground(dim)
+	if panel != panelAgents || !m.planAvailable() {
+		return style.Render(m.panelTitle(panel))
+	}
+	on := lipgloss.NewStyle().Foreground(white)
+	agents, plan := on, style
+	if m.planTab {
+		agents, plan = style, on
+	}
+	return agents.Render(m.panelTitle(panel)) + style.Render(" │ ") + plan.Render(m.planTabLabel())
 }
 
 func (m Model) collapsedPanelRow(panel sidebarPanel, width int) string {
@@ -256,6 +271,14 @@ func (m *Model) revealPanel(panel sidebarPanel) {
 }
 
 func (m *Model) clickPanel(rect panelRect, x, y int) bool {
+	if rect.panel == panelAgents && rect.height > 1 && y-rect.top == 1 {
+		if tab := m.agentsTabAt(x); tab >= 0 && (tab == 1) != m.planTab {
+			m.planTab = tab == 1
+			m.focus = focusAgents
+			m.input.Blur()
+			return true
+		}
+	}
 	switch {
 	case rect.panel == panelStats || !m.panelControls():
 		return false
@@ -296,6 +319,10 @@ func (m *Model) scrollPanel(panel sidebarPanel, delta int) {
 	case panelAgents:
 		m.focus = focusAgents
 		m.input.Blur()
+		if m.showingPlan() {
+			m.scrollPlan(delta)
+			return
+		}
 		rows := m.agentPageSize()
 		total := len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents))
 		m.agentOffset = min(max(0, total-rows), max(0, m.agentOffset+delta))

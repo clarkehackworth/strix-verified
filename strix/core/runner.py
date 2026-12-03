@@ -28,7 +28,7 @@ from strix.config.models import (
     uses_chat_completions_tool_schema,
 )
 from strix.config.settings import DEFAULT_MAX_TURNS
-from strix.core import phases
+from strix.core import phases, progress
 from strix.core.agents import AgentCoordinator, BudgetPolicy
 from strix.core.execution import (
     respawn_subagents,
@@ -354,6 +354,7 @@ async def run_strix_scan(
     coordinator.set_llm_concurrency(load_settings().verification.llm_max_concurrency)
     coordinator.set_active_agent_cap(load_settings().verification.max_active_agents)
     coordinator.root_finish_tool = root_finish_tool.name
+    coordinator.start_clock()
 
     from strix.tools.coverage.tools import hydrate_coverage_from_disk
     from strix.tools.notes.tools import hydrate_notes_from_disk
@@ -449,6 +450,9 @@ async def run_strix_scan(
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
     watchdog: asyncio.Task[None] | None = None
+    progress_task: asyncio.Task[None] | None = None
+    progress_tracker = progress.Tracker()
+    progress_targets = build_scan_targets(scan_config)
 
     try:
         targets = scan_config.get("targets") or []
@@ -807,6 +811,11 @@ async def run_strix_scan(
         silent_s = settings.verification.worker_silent_seconds
         if interactive and silent_s:
             watchdog = asyncio.create_task(_watch_silent_workers(coordinator, silent_s))
+        progress_task = asyncio.create_task(
+            progress.track(
+                progress_tracker, coordinator, get_global_report_state(), progress_targets
+            )
+        )
         result = await run_agent_loop(
             agent=root_agent,
             initial_input=initial_input,
@@ -872,6 +881,13 @@ async def run_strix_scan(
     finally:
         if watchdog is not None:
             watchdog.cancel()
+        if progress_task is not None:
+            progress_task.cancel()
+            # Leave the final picture on disk (a finished scan reads 100%).
+            with contextlib.suppress(Exception):
+                await progress.refresh(
+                    progress_tracker, coordinator, get_global_report_state(), progress_targets
+                )
         configure_spill_writer(None)
         configure_audit_log(None)
         # Settle descendants before closing sessions: on a clean finish a child

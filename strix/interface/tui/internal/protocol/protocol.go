@@ -41,6 +41,41 @@ type Agent struct {
 	TokensPerSecond float64 `json:"tokens_per_second"`
 	// True while the agent holds one of the STRIX_MAX_ACTIVE_AGENTS places.
 	Active bool `json:"active"`
+	// The agent's timer: seconds banked, and the epoch its current stint began
+	// (0 while the timer stands still). The pair changes only with its status.
+	ActiveSeconds float64 `json:"active_seconds"`
+	ActiveSince   float64 `json:"active_since"`
+}
+
+// ProgressStage is one stage of the scan and how much of it is done (0..1).
+type ProgressStage struct {
+	Name     string  `json:"name"`
+	Fraction float64 `json:"fraction"`
+	Detail   string  `json:"detail"`
+}
+
+// ProgressTodo is one item of the root agent's plan.
+type ProgressTodo struct {
+	Title   string  `json:"title"`
+	Status  string  `json:"status"`
+	Seconds float64 `json:"seconds"`
+}
+
+// ProgressNotice says why the estimate just dropped.
+type ProgressNotice struct {
+	Text string `json:"text"`
+}
+
+// Progress is the run's computed progress. The percentage can go down when new
+// work is found; Notice then explains the drop.
+type Progress struct {
+	Percent       float64         `json:"percent"`
+	Indeterminate bool            `json:"indeterminate"`
+	Label         string          `json:"label"`
+	EtaSeconds    *float64        `json:"eta_seconds"`
+	Notice        *ProgressNotice `json:"notice"`
+	Stages        []ProgressStage `json:"stages"`
+	Todos         []ProgressTodo  `json:"todos"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects
@@ -125,6 +160,8 @@ type Snapshot struct {
 	// Operator pause, and the scan's active seconds (pauses excluded) at send time.
 	Paused         bool    `json:"paused"`
 	ElapsedSeconds float64 `json:"elapsed_seconds"`
+	// Nil until the scan has computed its first estimate.
+	Progress *Progress `json:"progress"`
 }
 
 type StateUpdate struct {

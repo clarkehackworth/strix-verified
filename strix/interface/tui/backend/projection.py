@@ -154,6 +154,8 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
     state["error"] = terminal_projection(state["error"], max_string=512)
     state["caido_url"] = terminal_projection(state["caido_url"], max_string=256)
     state["viewer_url"] = terminal_projection(state["viewer_url"], max_string=256)
+    if isinstance(state.get("progress"), dict):
+        state["progress"] = {**state["progress"], "todos": state["progress"].get("todos", [])[:10]}
     if encoded_size(state) <= STATE_TARGET_BYTES:
         return state
 
@@ -187,4 +189,9 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
         "viewer_url": None,
         "error": terminal_projection(state["error"], max_string=256),
         "projection_truncated": True,
+        "paused": state.get("paused", False),
+        "elapsed_seconds": state.get("elapsed_seconds", 0.0),
+        "progress": {**state["progress"], "todos": [], "notice": None}
+        if isinstance(state.get("progress"), dict)
+        else None,
     }

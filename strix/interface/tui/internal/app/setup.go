@@ -463,6 +463,12 @@ func (m Model) targetsView(width, maxRows int) string {
 	if len(m.snapshot.Targets) == 0 || maxRows < 2 {
 		return ""
 	}
+	// The run's progress closes the box when there is room under the targets.
+	progress := m.progressRows(width)
+	if maxRows-len(progress) < 2 {
+		progress = nil
+	}
+	maxRows -= len(progress)
 	total := max(m.snapshot.TargetCount, len(m.snapshot.Targets))
 	visible := min(len(m.snapshot.Targets), maxTargetRows-2, maxRows-1)
 	if visible < total {
@@ -475,6 +481,7 @@ func (m Model) targetsView(width, maxRows int) string {
 	if hidden := total - visible; hidden > 0 {
 		rows = append(rows, render.Dim().Render(fmt.Sprintf("+%d more", hidden)))
 	}
+	rows = append(rows, progress...)
 	return strings.Join(rows, "\n")
 }
 

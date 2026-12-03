@@ -258,6 +258,7 @@ ignore = [
 "strix/tools/endpoints/tools.py" = ["PLC0415"]
 "strix/tools/endpoints/prepass.py" = ["PLC0415"]
 "strix/tools/phases/tools.py" = ["PLC0415"]
+"strix/core/progress.py" = ["PLC0415"]
 "strix/core/source_analysis.py" = ["PLC0415"]
 "strix/tools/static_candidates/prepass.py" = ["PLC0415"]
 # Disposition CLI is a CLI: print is its output, multiple returns are fine.

@@ -125,8 +125,16 @@ class TuiController:
         self._paused_since: float | None = None
         self._paused_total = 0.0
         self._clock_end: float | None = None
+        # The coordinator's persisted run timer ({"seconds", "since"}), once the
+        # scan has agents; it carries over a resume, which this process's clock cannot.
+        self.run_timer: dict[str, float] | None = None
 
     def elapsed_seconds(self) -> float:
+        if self.run_timer is not None:
+            since = self.run_timer.get("since") or 0.0
+            return self.run_timer.get("seconds", 0.0) + (
+                max(0.0, time.time() - since) if since else 0.0
+            )
         if self._clock_start is None:
             return 0.0
         end = self._paused_since or time.monotonic()
@@ -267,8 +275,20 @@ class TuiController:
             "error": terminal_projection(self.error, max_string=2 * 1024),
             "paused": self.paused,
             "elapsed_seconds": round(self.elapsed_seconds(), 1),
+            "progress": self._progress_projection(),
         }
         return bounded_state_projection(state)
+
+    def _progress_projection(self) -> dict[str, Any] | None:
+        """The scan's progress document for the sidebar, without the per-agent tables."""
+        progress = (getattr(self.report_state, "run_record", None) or {}).get("progress")
+        if not isinstance(progress, dict):
+            return None
+        keys = ("percent", "indeterminate", "label", "eta_seconds", "notice", "stages", "todos")
+        return {
+            key: terminal_projection(progress.get(key), max_string=200, max_items=50)
+            for key in keys
+        }
 
     def collection(self, name: str) -> list[dict[str, Any]]:
         """Return one bounded terminal projection with stable item identities."""
@@ -290,6 +310,8 @@ class TuiController:
                         "tokens_per_second",
                         "created_at",
                         "updated_at",
+                        "active_seconds",
+                        "active_since",
                     )
                     if key in agent
                 }

@@ -555,15 +555,27 @@ func (m Model) sidebarView(width, height int) string {
 	agents := ""
 	if agentHeight > 1 {
 		agentRows := max(1, agentHeight-4)
-		agents = withVerticalScrollbar(
-			m.agentsView(max(1, width-5), agentRows),
-			width-4,
-			agentRows,
-			len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)),
-			agentRows,
-			m.agentOffset,
-			m.scrollbarThumb(scrollbarAgents),
-		)
+		if m.showingPlan() {
+			agents = withVerticalScrollbar(
+				m.planView(max(1, width-5), agentRows),
+				width-4,
+				agentRows,
+				len(m.planRows(max(1, width-5))),
+				agentRows,
+				m.planOffset,
+				m.scrollbarThumb(scrollbarAgents),
+			)
+		} else {
+			agents = withVerticalScrollbar(
+				m.agentsView(max(1, width-5), agentRows),
+				width-4,
+				agentRows,
+				len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)),
+				agentRows,
+				m.agentOffset,
+				m.scrollbarThumb(scrollbarAgents),
+			)
+		}
 	}
 	parts = append(parts, m.panelBox(panelAgents, agents, width, agentHeight, m.focus == focusAgents))
 	if vulnHeight > 0 {
@@ -647,7 +659,7 @@ func (m Model) sidebarLayout() (targetsHeight, statsHeight, vulnHeight, mcpHeigh
 	spare := max(0, m.height-m.viewerHeight()-statsHeight-vulnHeight-mcpHeight-agentHeight)
 	// The box needs its border and two rows: the header and a target or the
 	// count of hidden ones. A zoomed panel keeps the whole sidebar.
-	if targets := m.targetsView(m.sidebarInnerWidth(), maxTargetRows); targets != "" && m.zoomedPanel == panelNone {
+	if targets := m.targetsView(m.sidebarInnerWidth(), maxTargetRows+progressBoxRows); targets != "" && m.zoomedPanel == panelNone {
 		if fit := min(lipgloss.Height(targets)+2, spare); fit >= 4 {
 			targetsHeight = fit
 			spare -= fit
@@ -1137,17 +1149,21 @@ func truncateToWidth(value string, width int) string {
 
 // scanClock renders the scan's active time, ticking locally between snapshots
 // while the scan runs, e.g. "⏱ 1:02:03" or "⏸ 12:34".
+// scanClock is the status row's timers: the selected agent's own, and, when the
+// targets box is not showing the run's progress, the run's percentage and timer.
 func (m Model) scanClock() string {
-	elapsed := time.Duration(m.snapshot.ElapsedSeconds * float64(time.Second))
-	running := m.snapshot.ScanState == "running" && !m.snapshot.Paused
-	if running && !m.snapshotAt.IsZero() {
-		elapsed += time.Since(m.snapshotAt)
-	}
 	icon, color := "⏱ ", mid
 	if m.snapshot.Paused {
 		icon, color = "⏸ ", amber
 	}
+	elapsed := m.runElapsed()
+	if m.selectedAgent < len(m.snapshot.Agents) {
+		elapsed = agentElapsed(m.snapshot.Agents[m.selectedAgent], time.Now())
+	}
 	clock := lipgloss.NewStyle().Foreground(color).Render(icon + formatClock(elapsed))
+	if p := m.snapshot.Progress; p != nil && !m.progressInBox() {
+		clock = lipgloss.NewStyle().Foreground(dim).Render("run "+percentText(p)+" "+formatClock(m.runElapsed())) + "  " + clock
+	}
 	if m.snapshot.ScanState != "running" {
 		return clock
 	}

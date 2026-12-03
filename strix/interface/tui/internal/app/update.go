@@ -51,11 +51,21 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.openModal(modalStop)
 		}
 		return m, nil
+	case "p":
+		// With the Agents panel focused, p flips between the agent tree and the plan.
+		if m.focus == focusAgents && m.planAvailable() {
+			m.planTab = !m.planTab
+			return m, nil
+		}
 	case "up", "down":
 		if m.focus == focusAgents && len(m.snapshot.Agents) > 0 {
 			delta := 1
 			if key.String() == "up" {
 				delta = -1
+			}
+			if m.showingPlan() {
+				m.scrollPlan(delta)
+				return m, nil
 			}
 			entries := agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)
 			row := selectedAgentRow(entries, m.selectedAgent)
@@ -288,6 +298,9 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case panelAgents:
 		m.focus = focusAgents
 		m.input.Blur()
+		if m.showingPlan() {
+			return m, nil
+		}
 		entries := agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)
 		start := windowStart(m.agentOffset, len(entries), m.agentPageSize())
 		if row := start + localY - panelBodyTop; localY >= panelBodyTop && localY < rect.height-1 && row < len(entries) {
@@ -363,7 +376,8 @@ func (m Model) scrollbarAt(msg tea.MouseMsg, showSidebar bool, chatWidth, chatHe
 	}
 	switch rect.panel {
 	case panelAgents:
-		if len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)) > m.agentPageSize() {
+		// The plan scrolls by wheel and arrows; its bar is not draggable.
+		if !m.showingPlan() && len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents)) > m.agentPageSize() {
 			return scrollbarAgents
 		}
 	case panelFindings:

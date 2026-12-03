@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+RUN_TIMER = "__run__"
+
 Status = Literal["running", "waiting", "completed", "stopped", "crashed", "failed", "budget_paused"]
 
 BudgetPolicy = Literal["stop", "pause"]
@@ -33,6 +35,10 @@ TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "stopped", "crashed"
 # Agents that still have work to do or to wake up for. A parked agent is mid-task:
 # a scan is not finished while one exists, and it can be stopped like any other.
 ACTIVE_STATUSES: frozenset[str] = frozenset({"running", "waiting", "budget_paused"})
+
+# Statuses an agent's timer runs in: working, or waiting on its subagents or the
+# user. A paused or finished agent's timer stands still.
+TIMED_STATUSES: frozenset[str] = frozenset({"running", "waiting"})
 
 # Why an agent parked. The user can message any agent, so this - not the agent's
 # position in the tree - decides whether waiting is bounded: only an agent waiting
@@ -131,6 +137,60 @@ class AgentCoordinator:
         self._admit_cap = 0
         self._admitted: set[str] = set()
         self._admit_queue: list[str] = []
+        # Timers: seconds banked per agent, and the epoch its current stint began
+        # (absent while its timer stands still). RUN_TIMER holds the whole run's.
+        self._timer_banked: dict[str, float] = {}
+        self._timer_since: dict[str, float] = {}
+        self._clock_started = False
+
+    def start_clock(self) -> None:
+        """Start (or, on resume, continue) the run timer."""
+        self._clock_started = True
+        self._sync_timers()
+
+    def _sync_timers(self) -> None:
+        """Start or bank each timer to match the current statuses. Idempotent.
+
+        Called after every status change and before every read, so a timer only
+        ever covers time its agent spent in a timed status.
+        """
+        now = time.time()
+        timed = {aid for aid, status in self.statuses.items() if status in TIMED_STATUSES}
+        if self._clock_started and not self._operator_paused and (timed or not self.statuses):
+            timed.add(RUN_TIMER)
+        for aid in timed - self._timer_since.keys():
+            self._timer_since[aid] = now
+        for aid in self._timer_since.keys() - timed:
+            self._timer_banked[aid] = self._timer_banked.get(aid, 0.0) + max(
+                0.0, now - self._timer_since.pop(aid)
+            )
+
+    def timers(self) -> dict[str, dict[str, float]]:
+        """``{agent_id: {"seconds": banked, "since": epoch or 0}}``, RUN_TIMER included.
+
+        A running timer reads ``seconds + (now - since)``; the pair only changes
+        when the agent's status does, so a display can tick without being re-sent.
+        Call on the run loop.
+        """
+        self._sync_timers()
+        return {
+            aid: {
+                "seconds": round(self._timer_banked.get(aid, 0.0), 1),
+                "since": round(self._timer_since.get(aid, 0.0), 1),
+            }
+            for aid in {*self._timer_banked, *self._timer_since}
+        }
+
+    def _timer_totals(self) -> dict[str, float]:
+        now = time.time()
+        return {
+            aid: round(
+                self._timer_banked.get(aid, 0.0)
+                + (now - self._timer_since[aid] if aid in self._timer_since else 0.0),
+                1,
+            )
+            for aid in {*self._timer_banked, *self._timer_since}
+        }
 
     def set_llm_concurrency(self, limit: int) -> None:
         """Install the global LLM-turn throttle (0 = unlimited). Call on the run loop."""
@@ -550,6 +610,7 @@ class AgentCoordinator:
             self._parent_notified.discard(agent_id)
         runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
         runtime.user_wake_required = status in {"failed", "crashed"}
+        self._sync_timers()
         runtime.wake.set()
 
     async def claim_parent_notice(self, agent_id: str) -> bool:
@@ -842,7 +903,9 @@ class AgentCoordinator:
 
     async def snapshot(self) -> dict[str, Any]:
         async with self._lock:
+            self._sync_timers()
             return {
+                "timers": self._timer_totals(),
                 "statuses": dict(self.statuses),
                 "parent_of": dict(self.parent_of),
                 "names": dict(self.names),
@@ -887,6 +950,15 @@ class AgentCoordinator:
             self._operator_paused = False
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
+            # Timers carry over a resume; the time the scan was down is not counted.
+            timers = snap.get("timers")
+            self._timer_banked = {
+                str(aid): float(seconds)
+                for aid, seconds in (timers if isinstance(timers, dict) else {}).items()
+                if isinstance(seconds, int | float)
+            }
+            self._timer_since = {}
+            self._sync_timers()
 
     async def _maybe_snapshot(self) -> None:
         path = self._snapshot_path

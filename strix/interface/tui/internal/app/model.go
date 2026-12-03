@@ -88,34 +88,37 @@ const (
 )
 
 type Model struct {
-	client                 *Client
-	width, height          int
-	snapshot               protocol.Snapshot
-	snapshotAt             time.Time
-	windowTitle            string
-	input                  textarea.Model
-	viewport               viewport.Model
-	viewportContent        string
-	vulnViewport           viewport.Model
-	modal                  modalMode
-	focus                  focusMode
-	options                []string
-	filtered               []string
-	cursor                 int
-	collapsedAgents        map[string]bool
-	collapsedPanels        map[sidebarPanel]bool
-	zoomedPanel            sidebarPanel
-	sidebarHidden          bool
-	expandedEvents         map[string]bool
-	blockCache             map[string]renderedBlock
-	eventSpans             []eventSpan
-	setupLog               []string
-	pendingPrompt          string
-	errorText              string
-	fatalError             error
-	selectedAgent          int
-	selectedVuln           int
-	agentOffset            int
+	client          *Client
+	width, height   int
+	snapshot        protocol.Snapshot
+	snapshotAt      time.Time
+	windowTitle     string
+	input           textarea.Model
+	viewport        viewport.Model
+	viewportContent string
+	vulnViewport    viewport.Model
+	modal           modalMode
+	focus           focusMode
+	options         []string
+	filtered        []string
+	cursor          int
+	collapsedAgents map[string]bool
+	collapsedPanels map[sidebarPanel]bool
+	zoomedPanel     sidebarPanel
+	sidebarHidden   bool
+	expandedEvents  map[string]bool
+	blockCache      map[string]renderedBlock
+	eventSpans      []eventSpan
+	setupLog        []string
+	pendingPrompt   string
+	errorText       string
+	fatalError      error
+	selectedAgent   int
+	selectedVuln    int
+	agentOffset     int
+	// The Agents panel's second tab: the scan's stages and the root agent's todos.
+	planTab                bool
+	planOffset             int
 	vulnOffset             int
 	mcpOffset              int
 	modalChoice            int

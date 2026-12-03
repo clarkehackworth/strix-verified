@@ -63,6 +63,10 @@ def read_run_summary(run_dir: Path) -> dict[str, Any]:
         record = {}
     status = record.get("status")
     finished = status in _TERMINAL_STATUSES and bool(record.get("end_time"))
+    # run.json is only rewritten at scan events; the progress file every few seconds.
+    progress = _load_json(run_dir / "progress.json", default=None)
+    if isinstance(progress, dict):
+        record = {**record, "progress": progress}
     return {**record, "finished": finished}
 
 

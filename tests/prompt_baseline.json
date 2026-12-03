@@ -1,6 +1,6 @@
 {
-  "fingerprint": "4f8ec781c59a8c77",
-  "chars": 854015,
-  "benchmark": "Review of juice-shop branch documents from run docker-lan-3001_b033 (239 needs_follow_up rows at finish, most 'not probed; siblings cover it'; 14 unread stopped-agent salvage rows). Adds 'blocked' coverage outcome (environment-limited, reviewable evidence); needs_follow_up no longer satisfies endpoint gates; salvage rows gate standard/deep finish; deep finish blocks on any open needs_follow_up; prior-finding re-test closes no_issue_found when not reproduced. Also dependency_cve_scanning/vulnerable_components guidance and update_vulnerability_report contextual_cvss_breakdown alias. Not yet re-measured with a scan.",
+  "fingerprint": "584c9e16e4342b43",
+  "chars": 854949,
+  "benchmark": "Adds 'Keep the Plan as Todos' to the root_agent skill: the root's todo list is shown as the scan's plan beside a system-computed progress bar, so it writes one todo per workstream after recon and moves each as its agent is spawned and reports. No change to what is tested or gated. Not yet re-measured with a scan.",
   "growth_reason": null
 }
