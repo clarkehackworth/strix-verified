@@ -17,6 +17,7 @@ import VulnerabilityDetail from "@/components/vulnerability/VulnerabilityDetail"
 import { ContentSection } from "@/components/vulnerability/ContentSection";
 import { IssueSeveritySummary } from "@/components/IssueSeveritySummary";
 import AgentExplorer from "@/components/live/AgentExplorer";
+import { ActionApprovalsProvider, ActionApprovalBanner } from "@/components/live/ActionApprovals";
 import { ProgressBar, parseProgress } from "@/components/live/ScanProgress";
 import { severityCounts, type ParsedRunSummary } from "@/lib/local-run-parser";
 import {
@@ -259,6 +260,7 @@ export default function App() {
   }, [refreshAuth, refreshRuns]);
 
   return (
+    <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!!run && !run.finished} transcript={run?.transcript}>
     <div className="min-h-screen bg-black text-white flex">
       <Sidebar
         view={view}
@@ -363,6 +365,7 @@ export default function App() {
           ) : run && counts ? (
             <>
               <SummaryHeader summary={run.summary} />
+              <ActionApprovalBanner />
               {(() => {
                 const progress = parseProgress(run.raw);
                 return progress ? <ProgressBar progress={progress} /> : null;
@@ -424,6 +427,7 @@ export default function App() {
       </div>
       <TrustToast message={TRUST_BANNER} />
     </div>
+    </ActionApprovalsProvider>
   );
 }
 
@@ -777,7 +781,7 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
 
   return (
     <div className="space-y-5">
-      <AgentExplorer agents={agents} events={events} steerable={steerable} progress={parseProgress(run.raw)} />
+      <AgentExplorer agents={agents} events={events} approvalHistory={run.transcript.approval_history} steerable={steerable} progress={parseProgress(run.raw)} />
 
       {/* Paid: re-run always routes to Strix Cloud. Hidden until reimplemented locally.
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">

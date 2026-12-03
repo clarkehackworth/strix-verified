@@ -3,7 +3,8 @@ import { Bot, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { AgentTranscript, buildGraphAgents } from "./AgentTranscript";
 import { ScanPromptComposer } from "./ScanPromptComposer";
 import { PlanList, formatClock, type ScanProgressData } from "./ScanProgress";
-import type { TranscriptAgent, TranscriptEvent } from "@/data/serverSource";
+import { AgentApprovalStatus } from "./ActionApprovals";
+import type { ApprovalHistoryEntry, TranscriptAgent, TranscriptEvent } from "@/data/serverSource";
 import type { AgentNode } from "@/types/events";
 
 const STATUS_DOT: Record<string, string> = {
@@ -76,11 +77,13 @@ function ContextMeter({ agent }: { agent: TranscriptAgent }) {
 export default function AgentExplorer({
   agents,
   events,
+  approvalHistory = [],
   steerable,
   progress,
 }: {
   agents: TranscriptAgent[];
   events: TranscriptEvent[];
+  approvalHistory?: ApprovalHistoryEntry[];
   steerable: boolean;
   progress: ScanProgressData | null;
 }) {
@@ -158,6 +161,7 @@ export default function AgentExplorer({
           >
             <span className={`h-2 w-2 flex-shrink-0 rounded-full ${STATUS_DOT[node.status] ?? "bg-[#888]"}`} />
             <span className="truncate">{node.name}</span>
+            <AgentApprovalStatus agentId={node.id} />
             {agents.find((a) => a.id === node.id)?.compacting && (
               <RefreshCw className="h-3 w-3 flex-shrink-0 animate-spin text-amber-500" aria-label="Compacting" />
             )}
@@ -226,6 +230,25 @@ export default function AgentExplorer({
                 </p>
               )}
               <AgentTranscript key={selected.id} agent={selected} events={events} />
+            {approvalHistory.some((entry) => entry.agent_id === selected.id) && (
+              <section aria-label="Action approval history" className="mt-4 space-y-2 border-t border-white/10 pt-4 text-sm">
+                <h3 className="font-semibold">Action approvals</h3>
+                <ol className="space-y-3">
+                  {approvalHistory
+                    .filter((entry) => entry.agent_id === selected.id)
+                    .map((entry, index) => (
+                      <li key={`${entry.timestamp}-${index}`} className="space-y-1 text-white/70">
+                        <p>{entry.content}</p>
+                        {entry.summary && (
+                          <pre className="whitespace-pre-wrap break-words font-mono text-xs [overflow-wrap:anywhere]">
+                            <code translate="no">{entry.summary}</code>
+                          </pre>
+                        )}
+                      </li>
+                    ))}
+                </ol>
+              </section>
+            )}
             </div>
             {steerable && (
               <div className="border-t border-[#222] px-5 py-3">
