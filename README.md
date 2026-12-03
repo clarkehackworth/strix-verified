@@ -26,7 +26,7 @@
 
 ## How This Fork Differs From Upstream
 
-**Strix Verified is a more deterministic vulnerability scanner.** It is a fork of [usestrix/strix](https://github.com/usestrix/strix) (forked at `a1ccf777`, synced through upstream `95686be7`) that keeps the autonomous-agent approach but makes the outcome less dependent on model judgment: findings are proven by re-running their PoCs, scan coverage is gated, and results are reproducible across runs. Upstream relies on prompts to ask agents to validate findings, stay in scope, and cover the attack surface. **This fork moves those checks into code**, so a finding counts only when the system observed it, and a scan cannot finish quietly with whole vulnerability classes untested. Full details: [Scanning & Verification Architecture](docs/advanced/architecture.mdx).
+**Strix Verified is a more deterministic vulnerability scanner.** It is a fork of [usestrix/strix](https://github.com/usestrix/strix) that keeps the autonomous-agent approach but makes the outcome less dependent on model judgment: findings are proven by re-running their PoCs, scan coverage is gated, and results are reproducible across runs. Upstream relies on prompts to ask agents to validate findings, stay in scope, and cover the attack surface. **This fork moves those checks into code**, so a finding counts only when the system observed it, and a scan cannot finish quietly with whole vulnerability classes untested. Full details: [Scanning & Verification Architecture](docs/advanced/architecture.mdx).
 
 **Finding verification**
 - **PoC oracle** - every filed `poc_script_code` is re-run in the sandbox under a marker + exit-code contract (`STRIX_POC_START` / `STRIX_POC_CONTROL` / `STRIX_POC_EVIDENCE`, exit `0`/`3`/`4`). In `enforce` mode (default) a PoC that doesn't demonstrate the finding is refused, and `confidence: high` requires a verified PoC.
@@ -364,6 +364,10 @@ See the [LLM Providers documentation](docs/llm-providers/overview.mdx) for all s
 Documentation lives in [`docs/`](docs/) - including detailed guides for usage, CI/CD integrations, skills, and advanced configuration.
 
 Fork-specific docs live in this repo: [Scanning & Verification Architecture](docs/advanced/architecture.mdx), [configuration reference](docs/advanced/configuration.mdx), and [CLI reference](docs/usage/cli.mdx).
+
+## Upstream Sync
+
+Forked from [usestrix/strix](https://github.com/usestrix/strix) at `a1ccf777`; synced through upstream `95686be7` (v1.8.0 and later).
 
 ## Contributing
 
