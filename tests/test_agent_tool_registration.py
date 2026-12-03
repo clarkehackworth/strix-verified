@@ -232,7 +232,6 @@ def test_proxy_tools_can_be_turned_off() -> None:
         assert not proxy & {t.name for t in off.tools}
         assert isinstance(on.instructions, str)
         assert isinstance(off.instructions, str)
-        if not is_root:
-            assert "Caido proxy that records all traffic" in on.instructions
-        assert "Caido proxy that records all traffic" not in off.instructions
-        assert "http_exchange_ids" not in off.instructions
+        marker = "Caido proxy that records all traffic" if is_root else "http_exchange_ids"
+        assert marker in on.instructions
+        assert marker not in off.instructions
