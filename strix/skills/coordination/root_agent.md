@@ -95,7 +95,7 @@ A class is owned only where its surface exists: no proxy/CDN in front → `not_a
 Your todo list is shown to the person watching the scan as its plan, next to a progress bar the system computes from the inventory and the coverage ledger. Keep it true:
 
 - **Write it once you know the target**: after recon and the threat model, `create_todo` one item per workstream you intend to dispatch (a risk class, a slice of the inventory, a composition pass), 15 at most. Titles say what will be tested, not how.
-- **Move each item as its work moves**: `update_todo` it to `in_progress` when you spawn the agent that owns it, `mark_todo_done` when that agent has reported and you have read the result.
+- **Tie each agent to its item**: pass the item's `todo_id` to `create_agent`. The system then moves the item to `in_progress` and to `done` when its agents complete. Items you work yourself, with no agent, you move with `update_todo` and `mark_todo_done`.
 - **Change it when the plan changes**: add an item when new surface or a new lead turns up, and re-title one whose scope moved. Do not delete finished items; they are the record of what was done.
 
 The todos do not replace coverage entries, and closing one does not close anything in the ledger.

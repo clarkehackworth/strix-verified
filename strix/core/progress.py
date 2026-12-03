@@ -487,6 +487,10 @@ async def refresh(
 
     graph = await coordinator.snapshot()
     timers: dict[str, float] = graph.get("timers") or {}
+    from strix.tools.todo.tools import sync_with_agents
+
+    # The plan follows the agents its items were dispatched to, not the root's memory.
+    sync_with_agents(graph.get("statuses") or {})
     # The ledger walk is linear in endpoints x rows: keep it off the event loop.
     facts, todos = await asyncio.to_thread(gather, graph, state, scan_targets)
     doc = tracker.update(

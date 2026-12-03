@@ -20,6 +20,7 @@ from strix.core.hooks import LLM_TURN_KEY
 from strix.report.coverage import risk_skill_limit_error
 from strix.report.state import get_global_report_state
 from strix.skills import validate_requested_skills
+from strix.tools.todo import tools as todos
 
 
 logger = logging.getLogger(__name__)
@@ -522,6 +523,7 @@ async def create_agent(  # noqa: PLR0911
     task: str,
     inherit_context: bool = False,
     skills: list[str] | None = None,
+    todo_id: str | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -567,6 +569,10 @@ async def create_agent(  # noqa: PLR0911
             into the child's context.
         skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
             Max 5; prefer 1-3.
+        todo_id: The todo of yours this agent is working (from
+            ``create_todo`` / ``list_todos``). The system then moves that
+            todo to in_progress now and to done when the agent completes,
+            so the plan stays current without you updating it.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -644,11 +650,33 @@ async def create_agent(  # noqa: PLR0911
         len(task or ""),
     )
 
+    _link_todo(result, str(parent_id), todo_id, is_root=inner.get("parent_id") is None)
     return json.dumps(
         result,
         ensure_ascii=False,
         default=str,
     )
+
+
+def _link_todo(
+    result: dict[str, Any], parent_id: str, todo_id: str | None, *, is_root: bool
+) -> None:
+    """Tie the spawned agent to the parent's todo, or say which todos it could be tied to."""
+    child_id = result.get("agent_id")
+    if not child_id or result.get("success") is False:
+        return
+    if todo_id:
+        error = todos.link_agent(parent_id, todo_id, str(child_id))
+        if error:
+            result["todo_warning"] = error
+    elif is_root and (open_items := todos.open_todos(parent_id)):
+        result["plan_hint"] = {
+            "message": (
+                "This agent is not linked to a todo, so your plan will not show its work. "
+                "Next time pass todo_id; for this one, update_todo the item it belongs to."
+            ),
+            "open_todos": open_items[:15],
+        }
 
 
 @function_tool(timeout=30)

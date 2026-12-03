@@ -1,6 +1,6 @@
 {
-  "fingerprint": "1f085bc5fd24a348",
-  "chars": 875914,
-  "benchmark": "upstream sync to v1.8.0 (internal-network skill, proxy_tools prompt conditionals, test-object tool); not benchmarked",
-  "growth_reason": "upstream sync: new internal_network skill and proxy-off conditionals"
+  "fingerprint": "7750d55fcb404ed3",
+  "chars": 875982,
+  "benchmark": "Not yet re-measured with a scan: plan todos are tied to agents via create_agent todo_id",
+  "growth_reason": null
 }

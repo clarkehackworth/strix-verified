@@ -34,6 +34,9 @@ def _todo_sort_key(todo: dict[str, Any]) -> tuple[int, int, str]:
 
 _todos_storage: dict[str, dict[str, dict[str, Any]]] = {}
 
+# Agent statuses that mean "still working" (strix.core.agents.ACTIVE_STATUSES).
+_ACTIVE = frozenset({"running", "waiting", "budget_paused"})
+
 _todos_path: Path | None = None
 _todos_io_lock = threading.RLock()
 
@@ -263,6 +266,63 @@ def _apply_single_update(
             todo["started_at"] = datetime.now(UTC).isoformat()
     todo["updated_at"] = datetime.now(UTC).isoformat()
     return None
+
+
+def link_agent(owner_id: str, todo_id: str, agent_id: str) -> str | None:
+    """Record that ``agent_id`` was dispatched for ``owner_id``'s todo. Returns an error or None."""
+    with _todos_io_lock:
+        todos = _todos_storage.get(owner_id) or {}
+        # Agents quote ids loosely: accept a unique prefix as well as the id.
+        matches = [tid for tid in todos if tid == todo_id.strip()] or [
+            tid for tid in todos if todo_id.strip() and tid.startswith(todo_id.strip())
+        ]
+        if len(matches) != 1:
+            return f"todo '{todo_id}' not found; the agent was spawned but is not linked to a todo"
+        todo = todos[matches[0]]
+        todo.setdefault("agents", []).append(agent_id)
+        _apply_single_update(todos, matches[0], status="in_progress")
+    _persist()
+    return None
+
+
+def open_todos(owner_id: str) -> list[dict[str, str]]:
+    with _todos_io_lock:
+        return [
+            {"todo_id": tid, "title": str(todo.get("title") or "")}
+            for tid, todo in (_todos_storage.get(owner_id) or {}).items()
+            if todo.get("status") != "done"
+        ]
+
+
+def sync_with_agents(statuses: dict[str, str]) -> bool:
+    """Move each todo that names agents to match what those agents are doing.
+
+    In progress while any of them is active; done once all have ended and at
+    least one completed. A todo the owner reopened after that stays reopened
+    until another agent is linked to it. Agents that only failed or were
+    stopped leave the todo for its owner to decide.
+    """
+    changed = False
+    with _todos_io_lock:
+        for todos in _todos_storage.values():
+            for todo_id, todo in todos.items():
+                agents = [a for a in todo.get("agents") or [] if a in statuses]
+                if not agents:
+                    continue
+                states = [statuses[a] for a in agents]
+                if any(state in _ACTIVE for state in states):
+                    want = "in_progress"
+                elif "completed" in states and todo.get("auto_closed") != agents:
+                    want = "done"
+                    todo["auto_closed"] = agents
+                else:
+                    continue
+                if todo.get("status") != want:
+                    _apply_single_update(todos, todo_id, status=want)
+                    changed = True
+    if changed:
+        _persist()
+    return changed
 
 
 @function_tool(timeout=30)

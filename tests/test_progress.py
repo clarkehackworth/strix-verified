@@ -128,3 +128,30 @@ def test_inventory_facts_are_reused_until_the_ledger_changes(monkeypatch) -> Non
     row = {"entry_id": "c1", "surface": "GET /a", "risk_area": "xss", "outcome": "ruled_out"}
     progress._inventory_facts(endpoints, [row], 5, 0.0)
     assert len(calls) == 2
+
+
+def test_linked_todo_follows_its_agents() -> None:
+    from strix.tools.todo import tools as todos  # noqa: PLC0415
+
+    todos._todos_storage.clear()
+    todos._todos_storage["root"] = {"t1": {"title": "XSS", "status": "pending"}}
+    assert todos.link_agent("root", "t1", "a1") is None
+    assert todos.link_agent("root", "nope", "a1")
+    todo = todos._todos_storage["root"]["t1"]
+    assert todo["status"] == "in_progress"
+    todos.link_agent("root", "t1", "a2")
+
+    assert not todos.sync_with_agents({"a1": "completed", "a2": "running"})
+    assert todo["status"] == "in_progress"
+    assert todos.sync_with_agents({"a1": "completed", "a2": "stopped"})
+    assert todo["status"] == "done"
+    # The owner reopening it is respected until a new agent takes it up.
+    todo["status"] = "pending"
+    assert not todos.sync_with_agents({"a1": "completed", "a2": "stopped"})
+    todos.link_agent("root", "t1", "a3")
+    assert todos.sync_with_agents({"a1": "completed", "a2": "stopped", "a3": "completed"})
+    assert todo["status"] == "done"
+    # Agents that only failed leave the todo to its owner.
+    todos._todos_storage["root"]["t2"] = {"title": "SSRF", "status": "in_progress", "agents": ["b"]}
+    assert not todos.sync_with_agents({"b": "failed"})
+    todos._todos_storage.clear()
