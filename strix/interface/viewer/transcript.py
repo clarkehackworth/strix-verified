@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from strix.core.paths import run_record_path
+from strix.interface.tui.approval_history import read_approval_history
 from strix.interface.tui.live_view import TuiLiveView
 from strix.report import knowledge
 
@@ -53,7 +54,11 @@ def build_run_state(run_dir: Path) -> dict[str, Any]:
         if agent is not None:
             agent["input_tokens"] = entry.get("input_tokens")
             agent["output_tokens"] = entry.get("output_tokens")
-    return {"agents": list(view.agents.values()), "events": view.events}
+    return {
+        "agents": list(view.agents.values()),
+        "events": view.events,
+        "approval_history": read_approval_history(run_dir),
+    }
 
 
 def read_run_summary(run_dir: Path) -> dict[str, Any]:

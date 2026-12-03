@@ -1,6 +1,6 @@
 {
-  "fingerprint": "584c9e16e4342b43",
-  "chars": 854949,
-  "benchmark": "Adds 'Keep the Plan as Todos' to the root_agent skill: the root's todo list is shown as the scan's plan beside a system-computed progress bar, so it writes one todo per workstream after recon and moves each as its agent is spawned and reports. No change to what is tested or gated. Not yet re-measured with a scan.",
-  "growth_reason": null
+  "fingerprint": "1f085bc5fd24a348",
+  "chars": 875914,
+  "benchmark": "upstream sync to v1.8.0 (internal-network skill, proxy_tools prompt conditionals, test-object tool); not benchmarked",
+  "growth_reason": "upstream sync: new internal_network skill and proxy-off conditionals"
 }

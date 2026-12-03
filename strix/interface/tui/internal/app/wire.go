@@ -55,6 +55,7 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 		}
 		m.syncMountPrompt()
 		m.clampAgentOffset()
+		approvalCmd := m.syncApprovalPrompt()
 		m.ensureVulnerabilityVisible()
 		m.ready = true
 		// resize (not just refresh): status-row visibility changes the chat height.
@@ -62,8 +63,9 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 		m.resizeVulnerabilityViewport()
 		if title := windowTitle(m.snapshot.Targets); title != m.windowTitle {
 			m.windowTitle = title
-			return setTerminalTitle(title)
+			return tea.Batch(approvalCmd, setTerminalTitle(title))
 		}
+		return approvalCmd
 	case "collection_bootstrap":
 		return m.handleCollectionBootstrap(envelope.Payload)
 	case "collection_delta":
@@ -85,6 +87,9 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			return nil
 		}
 		if !result.OK {
+			if result.Command == "approval.decide" {
+				m.approvalSending = false
+			}
 			if result.Command == "collection.resync" {
 				if collection := m.resyncRequests[envelope.RequestID]; collection != "" {
 					m.resyncRequested[collection] = false

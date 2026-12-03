@@ -73,13 +73,18 @@ async def test_two_salvage_rows_do_not_deadlock(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(coverage, "_coverage_storage", {})
     monkeypatch.setattr(coverage, "_coverage_path", None)
     a = coverage.record_salvage("f83a9c63", "Authz-Hunter", "GET /api/Feedbacks/:id authz untested")
-    b = coverage.record_salvage("0ee48e85", "Authz Sweep", "PATCH /rest/products/:id authz untested")
+    b = coverage.record_salvage(
+        "0ee48e85", "Authz Sweep", "PATCH /rest/products/:id authz untested"
+    )
     assert a and b
 
     # Each resolves to ruled_out despite the other open sibling sharing "authz".
     for sid, name in ((a, "Authz-Hunter"), (b, "Authz Sweep")):
         r = coverage._update_impl(
-            entry_id=sid, outcome="ruled_out", evidence="re-tested, gated",
-            agent_id="w9", agent_name=name,
+            entry_id=sid,
+            outcome="ruled_out",
+            evidence="re-tested, gated",
+            agent_id="w9",
+            agent_name=name,
         )
         assert r["success"], r

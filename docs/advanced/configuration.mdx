@@ -137,6 +137,10 @@ When an agent's history nears its model's input window, older turns are summaris
   Extra request body for the context-compaction summary call only, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}` so a local reasoning model spends its tokens on the summary rather than on thinking.
 </ParamField>
 
+<ParamField path="STRIX_ACTION_APPROVALS" default="false" type="boolean">
+  Check risky agent actions (shell commands, file edits, proxy replays) before they run and hold them for approval. Off by default. Related settings: `STRIX_ACTION_APPROVAL_MODE` (`ask` or `auto`, default `ask`), `STRIX_ACTION_APPROVAL_MODEL`, `STRIX_ACTION_APPROVAL_TIMEOUT_SECONDS` (default `300`), `STRIX_ACTION_APPROVAL_ON_TIMEOUT` (`block` or `allow`, default `block`), `ACTION_APPROVAL_API_KEY` and `ACTION_APPROVAL_API_BASE`.
+</ParamField>
+
 <ParamField path="STRIX_PAUSE_ON_PROVIDER_QUOTA" default="false" type="boolean">
   Pause the scan when the LLM provider reports that the account has no quota or credits left, instead of letting the scan fail. All agents wait, and findings and agent progress are kept. After you restore the quota, send a message in the TUI to continue. For a headless run (`-n`), stop it and continue it with `strix -n --resume <run-name>`. A paused headless run waits until you stop it, so set a job timeout in CI. Rate limits are retried as usual, and an invalid API key still fails the scan.
 </ParamField>

@@ -16,6 +16,7 @@ import pytest
 
 from strix.config import loader
 from strix.config.settings import TierSettings, VerificationSettings
+from strix.interface.tui import approval_history
 
 
 @pytest.fixture(autouse=True)
@@ -110,3 +111,13 @@ def _no_read_stubbing(monkeypatch: pytest.MonkeyPatch) -> None:
     or check the filter chain when nothing is enabled, so it is off for the
     suite; the tests that cover it turn it back on."""
     monkeypatch.setenv("STRIX_STUB_REPEATED_READS", "0")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_approval_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Keep approval history out of the developer's real ``~/.strix``."""
+    monkeypatch.setattr(
+        approval_history, "HISTORY_DIR", tmp_path_factory.mktemp("approval-history")
+    )

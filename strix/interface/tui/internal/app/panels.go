@@ -324,7 +324,7 @@ func (m *Model) scrollPanel(panel sidebarPanel, delta int) {
 			return
 		}
 		rows := m.agentPageSize()
-		total := len(agentTreeEntries(m.snapshot.Agents, m.collapsedAgents))
+		total := len(m.agentDisplayEntries())
 		m.agentOffset = min(max(0, total-rows), max(0, m.agentOffset+delta))
 		m.refreshViewport()
 	case panelFindings:
