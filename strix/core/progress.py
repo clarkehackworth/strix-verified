@@ -280,10 +280,59 @@ def _verdict_pending(validation: dict[str, Any]) -> bool:
     return validation.get("verdict") == "pending"
 
 
+_inventory_memo: tuple[int, dict[str, Any]] | None = None
+
+
+def _inventory_facts(
+    endpoints: list[dict[str, Any]], entries: list[dict[str, Any]], sample: int, fraction: float
+) -> dict[str, Any]:
+    """Endpoint check counts. Recomputed only when the inventory or the ledger changed.
+
+    The walk is endpoints x rows (seconds on a 700-endpoint scan), and this runs
+    every few seconds for the whole scan, so an unchanged input reuses the answer.
+    """
+    from strix.report import endpoints as inventory
+
+    global _inventory_memo  # noqa: PLW0603
+    key = hash(json.dumps([endpoints, entries, sample, fraction], sort_keys=True, default=str))
+    if _inventory_memo is not None and _inventory_memo[0] == key:
+        return dict(_inventory_memo[1])
+    live = inventory.live(endpoints)
+    # Every endpoint owes a test and an access-control check; a write owes an
+    # input check too. An untested endpoint owes all of its checks.
+    owed = {
+        str(e["id"]): 1
+        if e["method"] == "SPA"
+        else 3
+        if e["method"] in inventory._WRITE_METHODS
+        else 2
+        for e in live
+    }
+    open_checks = 0
+    for gap in inventory.endpoint_gaps(endpoints, entries):
+        untested = gap["kind"] == "endpoint_untested"
+        open_checks += owed.get(str(gap["endpoint_id"]), 1) if untested else 1
+    result = {
+        "endpoints_total": len(live),
+        "endpoints_verified": sum(1 for e in live if e.get("verified")),
+        "checks_total": sum(owed.values()),
+        "checks_open": open_checks,
+        "rechecks": len(
+            inventory.negative_recheck_gaps(
+                endpoints,
+                entries,
+                sample=sample,
+                fraction=fraction,
+            )
+        ),
+    }
+    _inventory_memo = (key, result)
+    return dict(result)
+
+
 def _coverage_facts(record: dict[str, Any], graph: dict[str, Any]) -> dict[str, Any]:
     """Ledger and inventory counts. Reads only: the gate's proxy reconcile is not run."""
     from strix.config import load_settings
-    from strix.report import endpoints as inventory
     from strix.report.coverage import (
         agents_from_graph,
         core_classes_for,
@@ -313,35 +362,13 @@ def _coverage_facts(record: dict[str, Any], graph: dict[str, Any]) -> dict[str, 
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
         return facts
-    endpoints = get_endpoints()
-    live = inventory.live(endpoints)
-    # Every endpoint owes a test and an access-control check; a write owes an
-    # input check too. An untested endpoint owes all of its checks.
-    owed = {
-        str(e["id"]): 1
-        if e["method"] == "SPA"
-        else 3
-        if e["method"] in inventory._WRITE_METHODS
-        else 2
-        for e in live
-    }
-    open_checks = 0
-    for gap in inventory.endpoint_gaps(endpoints, entries):
-        untested = gap["kind"] == "endpoint_untested"
-        open_checks += owed.get(str(gap["endpoint_id"]), 1) if untested else 1
     facts.update(
-        endpoints_total=len(live),
-        endpoints_verified=sum(1 for e in live if e.get("verified")),
-        checks_total=sum(owed.values()),
-        checks_open=open_checks,
-        rechecks=len(
-            inventory.negative_recheck_gaps(
-                endpoints,
-                entries,
-                sample=settings.negative_recheck_sample,
-                fraction=settings.negative_recheck_fraction,
-            )
-        ),
+        _inventory_facts(
+            get_endpoints(),
+            entries,
+            settings.negative_recheck_sample,
+            settings.negative_recheck_fraction,
+        )
     )
     return facts
 
@@ -483,14 +510,14 @@ async def refresh(
 
 async def track(tracker: Tracker, coordinator: Any, state: Any, scan_targets: list[str]) -> None:
     """Keep the progress document current until cancelled."""
-    ticks = 0
+    saved = time.monotonic()
     while True:
         try:
             await refresh(tracker, coordinator, state, scan_targets)
-            ticks += 1
             # ponytail: timers reach disk with the agent graph; a hard kill loses
             # at most a minute of them. Persist per tick if that ever matters.
-            if ticks % 12 == 0:
+            if time.monotonic() - saved >= 60:
+                saved = time.monotonic()
                 await coordinator._maybe_snapshot()
         except Exception:
             logger.exception("progress refresh failed")

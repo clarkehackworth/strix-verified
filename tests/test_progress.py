@@ -7,6 +7,7 @@ from typing import Any
 
 from strix.core import progress
 from strix.core.agents import RUN_TIMER, AgentCoordinator
+from strix.report import endpoints as inventory
 
 
 def _percent(**facts: Any) -> float:
@@ -112,3 +113,18 @@ def test_timers_only_run_while_working_and_carry_over_a_resume(monkeypatch: Any)
         assert AgentCoordinator().timers() == {}  # a new run starts from zero
 
     asyncio.run(scenario())
+
+
+def test_inventory_facts_are_reused_until_the_ledger_changes(monkeypatch) -> None:
+    calls = []
+    real = inventory.endpoint_gaps
+    monkeypatch.setattr(
+        inventory, "endpoint_gaps", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    endpoints = [{"id": "e1", "method": "GET", "path": "/a", "verified": True}]
+    first = progress._inventory_facts(endpoints, [], 5, 0.0)
+    assert progress._inventory_facts(endpoints, [], 5, 0.0) == first
+    assert len(calls) == 1
+    row = {"entry_id": "c1", "surface": "GET /a", "risk_area": "xss", "outcome": "ruled_out"}
+    progress._inventory_facts(endpoints, [row], 5, 0.0)
+    assert len(calls) == 2

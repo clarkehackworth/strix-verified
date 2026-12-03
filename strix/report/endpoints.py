@@ -14,6 +14,8 @@ tools are in :mod:`strix.tools.endpoints.tools`.
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 from typing import Any
 
@@ -138,8 +140,10 @@ def normalize_path(path: str) -> str:
     return path
 
 
-def _segments(path: str) -> list[str]:
-    return [seg for seg in normalize_path(path).split("/") if seg]
+@functools.lru_cache(maxsize=16384)
+def _segments(path: str) -> tuple[str, ...]:
+    # Cached: links() asks for the same few thousand paths once per endpoint x row.
+    return tuple(seg for seg in normalize_path(path).split("/") if seg)
 
 
 def is_route(path: str) -> bool:
@@ -262,6 +266,26 @@ def links(
     endpoint only when the inventory has no other method on that path: "looked
     at ``/api/Products/:id``" does not say the ``PUT`` was tried.
     """
+    # Memoised on content: this is endpoints x rows (seconds on a 700-endpoint
+    # scan) and every save of the run record asks again with the same inputs.
+    key = hash(json.dumps([endpoints, entries], sort_keys=True, default=str))
+    indexes = _links_memo.get(key)
+    if indexes is None:
+        indexes = _link_indexes(endpoints, entries)
+        if len(_links_memo) >= _LINKS_MEMO_SIZE:
+            _links_memo.pop(next(iter(_links_memo)))
+        _links_memo[key] = indexes
+    return {eid: [entries[i] for i in rows] for eid, rows in indexes.items()}
+
+
+_LINKS_MEMO_SIZE = 8
+_links_memo: dict[int, dict[str, list[int]]] = {}
+
+
+def _link_indexes(
+    endpoints: list[dict[str, Any]], entries: list[dict[str, Any]]
+) -> dict[str, list[int]]:
+    """:func:`links`, as positions in ``entries``."""
     inventory = live(endpoints)
     methods_on: dict[str, set[str]] = {}
     for endpoint in inventory:
@@ -270,8 +294,8 @@ def links(
             methods_on.setdefault(path_key, set()).add(endpoint["method"])
 
     routes = [e for e in inventory if is_route(e["path"])]
-    linked: dict[str, list[dict[str, Any]]] = {str(e["id"]): [] for e in inventory}
-    for entry in entries:
+    linked: dict[str, list[int]] = {str(e["id"]): [] for e in inventory}
+    for index, entry in enumerate(entries):
         texts = _row_texts(entry)
         flat = f" {' '.join(_flat(t) for t in texts)} "
         hits = {
@@ -294,7 +318,7 @@ def links(
             fewest = min((_param_count(e["path"]) for e in matched), default=0)
             hits.update(str(e["id"]) for e in matched if _param_count(e["path"]) == fewest)
         for endpoint_id in hits:
-            linked[endpoint_id].append(entry)
+            linked[endpoint_id].append(index)
     return linked
 
 
