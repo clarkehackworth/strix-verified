@@ -57,9 +57,17 @@ async def gather_facts(inner: dict[str, Any]) -> tuple[dict[str, Any], float]:
             1 for r in reports if _validation_pending(r.get("validation") or {})
         ),
         "budget_ended": budget_ended,
+        "free_worker_slots": _free_worker_slots(workers),
         **await _coverage_facts(inner, coordinator, state),
     }
     return facts, (state.get_total_llm_cost() if state is not None else 0.0)
+
+
+def _free_worker_slots(workers: int) -> int:
+    from strix.config import load_settings
+
+    cap = load_settings().verification.max_active_agents
+    return max(0, cap - workers) if cap else 0
 
 
 async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -> dict[str, Any]:

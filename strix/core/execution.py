@@ -891,7 +891,9 @@ async def _plain_waiting_timeout(
         return None
     if wait_kind != "agents" or idle_resumes >= _MAX_IDLE_AUTO_RESUMES:
         return None
-    return _WAITING_AUTO_RESUME_TIMEOUT_S
+    # Each resume that heard nothing doubles the wait: a wake-up costs a model
+    # turn on the agent's whole context, and a real message wakes it at once.
+    return _WAITING_AUTO_RESUME_TIMEOUT_S * float(2**idle_resumes)
 
 
 async def _run_cycle_parked(

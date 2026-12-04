@@ -934,6 +934,10 @@ async def run_strix_scan(
                 await progress.refresh(
                     progress_tracker, coordinator, get_global_report_state(), progress_targets
                 )
+                # run.json was last written inside finish_scan, before the root's
+                # status flipped: write the finished picture into it too.
+                if (state := get_global_report_state()) is not None:
+                    state.save_run_data()
         coordinator.action_approvals.block_pending()
         configure_spill_writer(None)
         configure_audit_log(None)

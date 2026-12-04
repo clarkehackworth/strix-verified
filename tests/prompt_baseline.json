@@ -1,6 +1,6 @@
 {
-  "fingerprint": "7750d55fcb404ed3",
-  "chars": 875982,
-  "benchmark": "Not yet re-measured with a scan: plan todos are tied to agents via create_agent todo_id",
+  "fingerprint": "7683db0e95538f8b",
+  "chars": 876208,
+  "benchmark": "Not yet re-measured with a scan: root prompt tells it to split the remaining endpoint tail across free worker slots",
   "growth_reason": null
 }

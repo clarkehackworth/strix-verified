@@ -3,6 +3,7 @@ import logging
 import re
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -199,6 +200,9 @@ def set_global_report_state(report_state: Optional["ReportState"]) -> None:
     streamed_openrouter_costs.clear()
 
 
+USAGE_SAVE_INTERVAL_S = 30.0
+
+
 class ReportState:
     """Per-scan product artifact state plus artifact writer.
 
@@ -215,6 +219,7 @@ class ReportState:
         self.start_time = datetime.now(UTC).isoformat()
         self.process_start_time = self.start_time
         self.end_time: str | None = None
+        self._usage_saved_at = 0.0
 
         self.vulnerability_reports: list[dict[str, Any]] = []
         self.final_scan_result: str | None = None
@@ -703,7 +708,14 @@ class ReportState:
             model=model,
             usage=usage,
         ):
-            self.save_run_data()
+            # Every save rewrites the whole record and its artifacts (seconds of
+            # event-loop time on a large scan), so usage alone saves at most
+            # every USAGE_SAVE_INTERVAL_S. It stays in memory and rides the next
+            # save; a hard kill loses at most that long of usage.
+            now = time.monotonic()
+            if now - self._usage_saved_at >= USAGE_SAVE_INTERVAL_S:
+                self._usage_saved_at = now
+                self.save_run_data()
 
     def record_observed_llm_cost(self, cost: float) -> None:
         self._llm_usage.record_observed_cost(cost)
@@ -862,11 +874,30 @@ class ReportState:
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
 
+    def _validation_note(self) -> str:
+        """A system-written line when validators refuted findings the summary may count."""
+        from strix.report.verification import disposition
+
+        refuted = [
+            str(r.get("id"))
+            for r in self.vulnerability_reports
+            if disposition(r) in {"needs_review", "dormant"}
+            and (r.get("validation") or {}).get("verdict") == "refuted"
+        ]
+        if not refuted:
+            return ""
+        return (
+            f"\n> **Validation note (system):** {len(refuted)} of "
+            f"{len(self.vulnerability_reports)} filed finding(s) were refuted by their "
+            f"validator and are not confirmed: {', '.join(refuted)}. "
+            "Counts in the summary above may include them.\n"
+        )
+
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
         return f"""# Executive Summary
 
 {str(scan_results.get("executive_summary", "")).strip()}
-
+{self._validation_note()}
 # Methodology
 
 {str(scan_results.get("methodology", "")).strip()}

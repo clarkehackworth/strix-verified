@@ -117,10 +117,13 @@ _CLEARED_OUTCOMES: frozenset[str] = frozenset({"no_issue_found", "ruled_out"})
 #: observed traffic to ``/api/Products/42`` collapses onto one endpoint.
 #: A long token needs a digit: ``authentication-details`` is a route word.
 _ID_SEGMENT = re.compile(
-    r"^(\d+|[0-9a-f]{8,}|[0-9a-fA-F-]{16,}|(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,})$"
+    r"^(-?\d+(?:[.eE][+-]?\d+)?|[0-9a-f]{8,}|[0-9a-fA-F-]{16,}|(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,})$"
 )
 #: A segment carrying a test payload (an encoded byte, a quote, a traversal):
 #: ``/rest/track-order/1%27%20%7c%7c...`` is the order route, not an endpoint.
+#: A traversal or encoded-separator probe: not a route with a payload in it but an
+#: attack on the file server, so it must not become an endpoint to test.
+_PROBE_PATH = re.compile(r"\.\.|%2e|%2f|%5c|%00|/etc/(?:passwd|shadow|hosts)\b", re.IGNORECASE)
 _PAYLOAD_SEGMENT = re.compile(r"%[0-9a-fA-F]{2}|\.\.|['\"<>;`\s]")
 
 
@@ -149,6 +152,11 @@ def _segments(path: str) -> tuple[str, ...]:
 def is_route(path: str) -> bool:
     """True for a URL path, false for an operation, command or topic name."""
     return path.strip().startswith(("/", "#/", "http://", "https://"))
+
+
+def is_probe_path(path: str) -> bool:
+    """True for an observed path that is a traversal probe, not a route."""
+    return _PROBE_PATH.search(path.split("?", 1)[0]) is not None
 
 
 def normalize_observed_path(path: str) -> str:

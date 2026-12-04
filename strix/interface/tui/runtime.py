@@ -432,7 +432,9 @@ class GoTuiRuntime:
         usage: dict[str, Any] = {}
         vulnerabilities: list[object] = []
         if self.report_state is not None:
-            usage = dict(self.report_state.get_total_llm_usage())
+            full = self.report_state.get_total_llm_usage()
+            # The record is megabytes on a long scan; these are the numbers shown.
+            usage = {k: full.get(k) for k in ("requests", "input_tokens", "output_tokens", "cost")}
             vulnerabilities = [
                 (report.get("id", index), _revision_count(report))
                 if isinstance(report, dict)

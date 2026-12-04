@@ -238,6 +238,23 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
             "different agent than recorded each one re-test it, then move the row with "
             "update_coverage (it holds) or file the finding (it does not)."
         )
+    open_endpoints = sum(
+        len(facts.get(key) or [])
+        for key in (
+            "untested_endpoints",
+            "access_unchecked_endpoints",
+            "input_unchecked_endpoints",
+            "negative_rechecks",
+        )
+    )
+    slots = int(facts.get("free_worker_slots") or 0)
+    if open_endpoints > 1 and slots > 1:
+        failures.append(
+            f"{slots} worker slot(s) are free and {open_endpoints} endpoint check(s) are open. "
+            f"Split them into {min(slots, open_endpoints)} slices and create_agent one hunter "
+            "per slice in the same turn, passing todo_id: one agent working a long list "
+            "alone is the slowest way to close it."
+        )
     seeds = facts.get("unresolved_class_seeds") or []
     if seeds:
         failures.append(

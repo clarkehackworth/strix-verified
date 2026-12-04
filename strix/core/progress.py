@@ -469,7 +469,8 @@ class Tracker:
             if doc["indeterminate"] or facts.get("finished")
             else eta_seconds(self._samples, cost=cost, max_budget=max_budget),
             notice=self._notice,
-            todos=todos,
+            # A finished scan has no open work: stale bookkeeping reads as done.
+            todos=[{**t, "status": "done"} for t in todos] if facts.get("finished") else todos,
             run_seconds=round(run_seconds, 1),
             updated_at=datetime.now(UTC).isoformat(),
         )

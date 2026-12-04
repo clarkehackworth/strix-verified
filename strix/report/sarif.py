@@ -514,6 +514,15 @@ def _build_result(
     # unchanged.
     class_fp = _class_fingerprint(rule_id, report)
     result["properties"] = _result_properties(report, class_fp, is_synthetic=is_synthetic)
+    if disposition(report) == "needs_review":
+        # Refuted by its validator: code scanning should not raise it as an open alert.
+        result["suppressions"] = [
+            {
+                "kind": "external",
+                "status": "underReview",
+                "justification": "A validator refuted this finding's claim; human review needed.",
+            }
+        ]
     return result
 
 

@@ -603,7 +603,15 @@ def _completeness(
             f"The scan ended with status '{status}' rather than completing, so coverage "
             "reflects only the work finished before it stopped."
         )
-    unfinished = [agent for agent in agents if agent["status"] in _INCOMPLETE_AGENT_STATUSES]
+    # The root is still running while finish_scan writes this record; that is the
+    # scan finishing, not an agent that did not.
+    finishing = exit_reason == "finished_by_tool"
+    unfinished = [
+        agent
+        for agent in agents
+        if agent["status"] in _INCOMPLETE_AGENT_STATUSES
+        and not (finishing and agent.get("is_root") and agent["status"] in {"running", "waiting"})
+    ]
     if unfinished:
         names = ", ".join(sorted(str(agent["agent_name"]) for agent in unfinished))
         caveats.append(

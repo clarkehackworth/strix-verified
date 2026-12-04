@@ -652,6 +652,8 @@ async def observed_endpoints(inner: dict[str, Any]) -> list[dict[str, str]] | No
                 path = str(getattr(req, "path", "") or "")
                 if not method or not path.startswith("/") or _is_asset_path(path):
                     continue
+                if inventory.is_probe_path(path):
+                    continue
                 if hosts and str(getattr(req, "host", "") or "").lower() not in hosts:
                     continue
                 seen.add((method, inventory.normalize_observed_path(path)))
