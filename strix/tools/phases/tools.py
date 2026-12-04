@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
@@ -147,6 +148,29 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
     return facts
 
 
+_INTENT_DISMISSAL = re.compile(
+    r"public by design|\bby design\b|intended behaviou?r"
+    r"|intentionally (?:public|unauthenticated|exposed|served)"
+    r"|seeded (?:training )?content|training content|the product'?s own|challenge target",
+    re.IGNORECASE,
+)
+_DISCLOSURE_SURFACE = re.compile(
+    r"disclos|expos|listing|backup|metrics|logs?\b|keys?\b|config|secret|leak|\.well-known|/ftp",
+    re.IGNORECASE,
+)
+
+
+def _dismissed_exposures(entries: list[dict[str, Any]]) -> list[str]:
+    """Disclosure rows cleared on the ground that the exposure is intended."""
+    return [
+        f"{e.get('surface')} / {e.get('risk_area')} [{e.get('entry_id')}]"
+        for e in entries
+        if e.get("outcome") in {"no_issue_found", "ruled_out"}
+        and _INTENT_DISMISSAL.search(str(e.get("evidence") or ""))
+        and _DISCLOSURE_SURFACE.search(f"{e.get('surface')} {e.get('risk_area')}")
+    ]
+
+
 def _open_work(
     entries: list[dict[str, Any]], scan_mode: str, record: dict[str, Any] | None = None
 ) -> dict[str, list[str]]:
@@ -161,6 +185,8 @@ def _open_work(
     label = [f"{e.get('surface')} / {e.get('risk_area')} [{e.get('entry_id')}]" for e in open_rows]
     salvage = [text for e, text in zip(open_rows, label, strict=True) if e.get("salvage_of")]
     facts = {"open_salvage_rows": salvage}
+    if not (record or {}).get("follow_up_cap_reached"):
+        facts["dismissed_exposures"] = _dismissed_exposures(entries)
     if scan_mode == "deep" and not (record or {}).get("follow_up_cap_reached"):
         facts["open_follow_ups"] = [
             text for e, text in zip(open_rows, label, strict=True) if not e.get("salvage_of")
@@ -182,7 +208,7 @@ def note_refusal(facts: dict[str, Any], unmet: list[str]) -> None:
     from strix.config import load_settings
     from strix.report.state import get_global_report_state
 
-    open_now = len(facts.get("open_follow_ups") or [])
+    open_now = len(facts.get("open_follow_ups") or []) + len(facts.get("dismissed_exposures") or [])
     settings = load_settings().verification
     cap = settings.deep_follow_up_refusals
     state = get_global_report_state()

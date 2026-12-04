@@ -164,3 +164,8 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 ## Summary
 
 Verification must bind the token to the correct issuer, audience, key, and client context on every acceptance path. Any missing binding enables forgery or confusion.
+
+## Account Lifecycle and Derived Credentials
+
+- Delete, erase (GDPR), deactivate and reset an account, then try each of: logging in with the old credentials, a token or cookie issued before the change, the reset and security-question flows, and registering the same email again. An identity that was removed and still authenticates, or a token that outlives its owner's erasure, is a finding.
+- Third-party sign-in (OAuth, social, passkeys): read how the app sets the local account's password or key for a user who signed in that way. A value derived from public profile data (email, id, a reversible encoding of either) logs in directly through the ordinary login route, with no access to the provider account.

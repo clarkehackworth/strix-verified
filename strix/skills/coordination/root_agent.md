@@ -65,11 +65,13 @@ Plan against the class list, not just the surface map. For a web target, every o
 - Race conditions on state-changing operations
 - RCE / command injection, path traversal / LFI, file-upload validation
 - XXE, insecure deserialization (file/XML/YAML processing surfaces)
+- Client bundle review — credentials, keys, source maps, hidden routes and unlinked files in the JavaScript and static assets the app ships (a read-only sweep; `not_applicable` only when nothing is shipped)
 - Client-side controls on a JS SPA — client-only validation, guessable routes, cookie/localStorage feature flags, UI-only actions (drive the rendered app, not just its API)
 - Information disclosure (errors, metrics, backups, source maps, JSONP)
 - Denial of service — application-layer amplification & algorithmic complexity (GraphQL batching/alias/depth, ReDoS, decompression bombs, blocking calls on an event loop); prove with a bounded safe probe showing super-linear cost, never an outage
 - CSRF, CORS misconfiguration, clickjacking (framable state-changing actions)
 - SSTI, prototype pollution (wherever the stack makes them reachable)
+- Web3 (not forced by the gate): when the inventory shows wallet, NFT or contract paths, or the source has contracts, dispatch a hunter with `web3_smart_contracts`
 - HTTP Host-header attacks, HTTP request smuggling (behind a proxy/CDN)
 - Web cache poisoning & web cache deception (when a cache fronts the origin)
 - Prompt injection on any LLM-backed feature; agentic/tool-invocation abuse (confused-deputy, MCP) where the app drives tools
@@ -99,6 +101,10 @@ Your todo list is shown to the person watching the scan as its plan, next to a p
 - **Change it when the plan changes**: add an item when new surface or a new lead turns up, and re-title one whose scope moved. Do not delete finished items; they are the record of what was done.
 
 The todos do not replace coverage entries, and closing one does not close anything in the ledger.
+
+## Exposures Are Findings
+
+Never close an unauthenticated listing, backup, key, log, metrics or configuration endpoint as "by design", "intended" or "seeded content". File it at its real severity (low or medium is fine for harmless content); the system lists any row closed on that ground before it lets the scan finish. Only an operator instruction in the scan brief waives an exposure, and then the row is `not_applicable` quoting it. Likewise a live test that could not run (no model backend, no wallet) is `blocked` with what you saw, and you still review the surface from source and file what holds without it.
 
 ## Compose Findings Before Finishing
 

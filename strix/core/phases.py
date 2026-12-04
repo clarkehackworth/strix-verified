@@ -283,6 +283,16 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
             "blocked, with evidence saying what you tried and what stops it; a reviewer "
             "reads every blocked entry."
         )
+    dismissed = facts.get("dismissed_exposures") or []
+    if dismissed:
+        failures.append(
+            f"{len(dismissed)} exposure(s) were cleared as intended or by design: "
+            f"{_listed(dismissed)}. Intent is not a defense: a listing, backup, key, log, "
+            "metrics or configuration endpoint exposes what it serves whoever meant it to. "
+            "For each, file the finding at its real severity (low or medium is fine for "
+            "harmless content) and update_coverage the row to reported. If the operator's "
+            "scan brief says the exposure is intended, close the row not_applicable quoting it."
+        )
     return failures
 
 

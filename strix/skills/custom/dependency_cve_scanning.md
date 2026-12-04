@@ -359,3 +359,5 @@ hallucinate a CVE id.
   library's advisory path is reached. The contextual rating is about the
   advisory's vulnerable function, and `reachability_evidence` must name a call
   into it.
+
+Container base images and runtime components are in scope for this pass too; see the container section of the vulnerable-components skill.

@@ -71,7 +71,7 @@ strix disposition list|set|clear # human dispositions on findings
 - Output moved from `strix_runs/` to `strix_data/runs/`, alongside `knowledge/` and `findings/`.
 - Per-agent context meter and compaction count in the TUI and web viewer (recorded in `run.json`'s `agent_context`).
 - Context controls: `STRIX_DROP_REASONING_HISTORY` stops replaying past reasoning; `STRIX_CONTEXT_SUMMARY_EXTRA_BODY` passes extra params (e.g. disable thinking) to the compaction call.
-- Prompts and skills pinned by `tests/prompt_baseline.json`; `strix.bench.variance` and `strix.bench.ground_truth` measure run-to-run variance and recall.
+- Prompts and skills pinned by `tests/prompt_baseline.json`; `strix.bench.variance`, `strix.bench.ground_truth` and `strix.bench.challenge_recall` (OWASP Juice Shop challenges found) measure run-to-run variance and recall.
 
 All new settings are documented in the [configuration reference](docs/advanced/configuration.mdx#finding-verification-and-guardrails).
 

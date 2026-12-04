@@ -112,14 +112,25 @@ def _validate_code_locations(locations: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
+# An advisory with no CVE id yet (npm and GitHub advisories often lack one) is
+# identified by its GHSA id, which is just as verifiable.
+_ADVISORY_ID = r"(?:CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4}){3})"
+
+
 def _extract_cve(cve: str) -> str:
-    match = re.search(r"CVE-\d{4}-\d{4,}", cve)
-    return match.group(0) if match else cve.strip()
+    match = re.search(_ADVISORY_ID, cve, re.IGNORECASE)
+    if match is None:
+        return cve.strip()
+    found = match.group(0)
+    return found.upper() if found.upper().startswith("CVE") else "GHSA" + found[4:].lower()
 
 
 def _validate_cve(cve: str) -> str | None:
-    if not re.match(r"^CVE-\d{4}-\d{4,}$", cve):
-        return f"invalid CVE format: '{cve}' (expected 'CVE-YYYY-NNNNN')"
+    if not re.fullmatch(_ADVISORY_ID, cve):
+        return (
+            f"invalid advisory id: '{cve}' (expected 'CVE-YYYY-NNNNN', or "
+            "'GHSA-xxxx-xxxx-xxxx' when the advisory has no CVE)"
+        )
     return None
 
 
@@ -2400,7 +2411,8 @@ async def create_dependency_report(
         title: e.g. ``"CVE-2024-1234 in lodash 4.17.20 (prototype pollution)"``.
         description: What the CVE is and why the pinned version is affected.
         target: Affected repository / project / manifest.
-        cve: ``CVE-YYYY-NNNNN`` — required and must be verified.
+        cve: ``CVE-YYYY-NNNNN`` — required and must be verified. When the
+            advisory has no CVE id yet, its ``GHSA-xxxx-xxxx-xxxx`` id.
         package_name: Affected package name (e.g. ``lodash``).
         installed_version: The version currently pinned/installed.
         impact: What the CVE enables; business risk in this context.

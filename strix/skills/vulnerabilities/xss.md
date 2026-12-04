@@ -77,6 +77,9 @@ Report a bypass only when normalization creates dangerous syntax that reaches an
 
 Follow stored values into previews, administrative pages, email, exports, and hydration. Record which stage transforms and parses the value.
 
+- Register or edit an account with an HTML/script payload in a field the signup form lets through — email, username, display name — then open every place staff or other users see it: the admin user list, order and feedback views, exports, notification emails. A field the UI treats as plain data is routinely rendered unescaped in a management view its author never loads. API-accepted values also skip the form's own escaping (see `input_validation` → Form Parity).
+- A resource that renders broken where its path carries `#`, `?`, `%`, a space, or non-ASCII — a 404 image, a mangled link — is a *missing-output-encoding* tell: the value was dropped into a URL/attribute/path without encoding. Chase it; the same gap is an injection point once the value is attacker-controlled, and the broken render is often the only visible marker of it.
+
 ### DOM XSS
 
 **Sources**

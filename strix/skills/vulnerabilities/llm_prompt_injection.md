@@ -185,3 +185,14 @@ When the system can invoke MCP servers, plugins, skills, delegated agents, or co
 ## Summary
 
 LLM prompt injection is a trust-boundary failure, not a contest for clever wording. Test every direct, indirect, stored, multimodal, memory, and tool-result instruction path, then prove the violated application invariant at the real data, action, decision, or output boundary.
+
+## When the Model Backend Is Unreachable
+
+If the chat endpoint cannot reach its model, live injection cannot be driven. Record the live test `blocked` with what you saw (the error, the configured backend) and do not stop there: review the integration from source and configuration and file what holds without a model.
+
+- The system prompt, and any secret, key, internal URL or policy text embedded in it.
+- The tool list, and each tool's schema, scope and bounds: can a tool mint a discount or credit with no server-side limit, read another user's records, or take its identity from an unverified client claim?
+- Debug or verbosity switches the client can set (cookies, query parameters, headers) that reveal tool calls or internal state to a non-admin.
+- Whether the endpoint is reachable unauthenticated and cross-origin, and what its logs and metrics record about prompts.
+
+Each of these is a finding on its own; none needs the model to be up.

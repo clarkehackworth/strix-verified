@@ -109,3 +109,41 @@ def test_finished_scan_reports_its_plan_done() -> None:
         {"finished": True}, todos, run_seconds=1.0, cost=0.0, max_budget=None
     )
     assert doc["percent"] == 100 and doc["todos"][0]["status"] == "done"
+
+
+def test_exposure_cleared_as_intended_blocks_finish_until_reworked() -> None:
+    from strix.tools.phases.tools import _dismissed_exposures  # noqa: PLC0415
+
+    row = {
+        "entry_id": "a1",
+        "surface": "GET /ftp",
+        "risk_area": "information disclosure via directory listing",
+        "outcome": "no_issue_found",
+        "evidence": "Public by design: the app's own directory listing.",
+    }
+    other = {**row, "entry_id": "a2", "surface": "GET /login", "risk_area": "xss"}
+    reported = {**row, "entry_id": "a3", "outcome": "reported"}
+    assert _dismissed_exposures([row, other, reported]) == [
+        "GET /ftp / information disclosure via directory listing [a1]"
+    ]
+    failures = phases.coverage_failures({"dismissed_exposures": ["GET /ftp / x [a1]"]})
+    assert any("Intent is not a defense" in f for f in failures)
+
+
+def test_advisory_ids_accept_ghsa_when_there_is_no_cve() -> None:
+    from strix.tools.reporting import tool  # noqa: PLC0415
+
+    assert tool._validate_cve(tool._extract_cve("see ghsa-5mrr-rgp6-x4gr")) is None
+    assert tool._extract_cve("cve-2022-23540 (jsonwebtoken)") == "CVE-2022-23540"
+    assert tool._validate_cve("GHSA-nope") is not None
+
+
+def test_challenge_recall_scores_findings_against_the_expected_patterns() -> None:
+    from strix.bench import challenge_recall  # noqa: PLC0415
+
+    findings = [{"title": "Login SQL injection yields admin", "description": "", "target": ""}]
+    result = challenge_recall.score(findings)
+    assert "loginAdminChallenge" in result["found"]
+    assert "csrfChallenge" in result["missing"]
+    assert "loginAmyChallenge" not in result["found"] + result["missing"]  # OSINT is not scored
+    assert 0 < result["recall"] < 1

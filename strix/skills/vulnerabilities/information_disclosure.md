@@ -197,3 +197,9 @@ Do not assign Confidentiality Low merely because information helps reconnaissanc
 ## Summary
 
 Information disclosure is an amplifier. Convert leaks into precise, minimal exploits or clear architectural risks.
+
+## Intent Is Not a Defense
+
+A surface that serves backups, keys, logs, metrics, configuration, source, credential stores or other users' data to a caller who should not have it is a finding whether or not its authors meant it. "Public by design", "seeded content", "the app's own training target" and "intended behavior" calibrate severity; they never justify skipping the report. File it (low or medium when the content is harmless, higher when it holds secrets or enables takeover), say what it exposes, and let the validator judge reach. Only the operator's instruction can waive an exposure, and then you close the row `not_applicable` quoting that instruction.
+
+Directory listings are the usual miss: open every file a listing names, read what is in it, and test each file filter with encoded variants (see path traversal). A listing that serves a backup, a key store or a password database is a finding for each.

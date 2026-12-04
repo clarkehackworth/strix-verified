@@ -114,6 +114,18 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
             "cookie tampering",
         ),
     ),
+    "client_bundle_review": (
+        True,
+        (
+            "client bundle",
+            "source map",
+            "exposed credential",
+            "leaked api key",
+            "hardcoded secret",
+            "secret in bundle",
+            "hidden asset",
+        ),
+    ),
     "ci_cd_pipeline_security": (
         False,
         (
@@ -232,6 +244,10 @@ _VULN_CLASSES: dict[str, tuple[bool, tuple[str, ...]]] = {
     "ssti": (True, ("ssti", "template injection")),
     "subdomain_takeover": (False, ("subdomain takeover",)),
     "weak_password_detection": (True, ("password", "credential", "brute force")),
+    "web3_smart_contracts": (
+        False,
+        ("web3", "smart contract", "nft", "blockchain", "wallet", "ethereum"),
+    ),
     "cryptographic_weakness": (
         True,
         (

@@ -91,3 +91,10 @@ created or stolen, a paid entitlement obtained for free, a quota or
 uniqueness guarantee that other security controls depend on. A purely
 cosmetic violation (zero-star rating with no downstream effect) is Low or
 Informational — report the boundary, rate it honestly.
+
+## Form Parity and Stored Fields
+
+- For every registration, login, profile and checkout form, list each client-side rule (required, repeat-password match, minimum length, pattern, maximum length) and send the request the form would block: empty and whitespace-only fields, a mismatched repeat, a duplicate email differing only in case, over-length values, fields omitted entirely. A server that accepts it is a finding even when the data is only the caller's own.
+- Values saved at registration or profile edit (email, username, address, display name) are rendered elsewhere: admin lists, feedback authors, exports, order pages. Store a harmless marker with HTML metacharacters and look at every place it renders; this is how persisted XSS through a field nobody thought of is found.
+- Re-POST a registration for an already-registered account directly to the API — the exact email, then a case variant, a trailing space, and a differently-encoded form of it. A uniqueness check enforced only on the signup form lets a second account through or silently overwrites the first; confirm the server rejects every variant, not just the one the UI blocks.
+- Names, URLs and paths containing `#`, `?`, `%`, spaces or emoji: request them back and compare. A mismatch between what is stored and what is served reaches the wrong file or truncates the name.

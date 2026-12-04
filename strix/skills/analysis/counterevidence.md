@@ -215,3 +215,12 @@ are non-findings.
 If you are unsure whether a candidate clears this bar: it clears it if
 you can name the input, the path, the missing or broken control, and the
 effect. It does not if any one of those is a guess.
+
+## Reasons That Never Close a Candidate
+
+None of these is counterevidence; a row closed on one of them is not closed:
+
+- **Intent.** "By design", "intended", "seeded", "the product's own content". Intent says who is to blame, not whether the exposure exists. File it, calibrated.
+- **A rejection by an earlier layer.** If the request fails before it reaches the control you are testing (a decoder, a router, a WAF), you have not tested the control. Send the form that survives that layer first.
+- **One encoding.** A negative from the raw form of an input says nothing about its encoded, double-encoded, case-folded or Unicode forms.
+- **No model, no wallet, no mail.** When a dependency of the test is missing, record the live test `blocked` with what you saw, then review the same surface statically and file what is true without it.

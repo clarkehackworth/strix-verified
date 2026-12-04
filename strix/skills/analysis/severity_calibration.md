@@ -73,6 +73,7 @@ or the impact spans all tenants rather than one.
 - Open redirect with no credential or token leakage.
 - Rate-limiting and enumeration issues without a demonstrated impact.
 - Defense-in-depth gaps with no reachable exploitation path.
+- Exposures that look intentional (a public directory listing, a metrics endpoint, a backup with no secrets in it) are still findings: file them low or medium. One that serves keys, credential stores or source rates by what it exposes.
 
 ## Usually NOT High or Critical
 

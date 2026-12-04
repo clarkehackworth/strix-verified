@@ -218,3 +218,7 @@ Test search order with candidate marker files or filesystem traces. Trigger the 
 ## Summary
 
 Eliminate user-controlled paths where possible. Otherwise, resolve to canonical paths and enforce allowlists, forbid remote schemes, and lock down interpreters and extractors. Normalize consistently at the boundary closest to IO.
+
+## Filters Are Tested Through Their Own Bypass
+
+When source or behavior shows an allowlist, extension check or sanitizer in front of a file read, a rejection by an earlier layer clears nothing: the input that matters survives the first decode and reaches the control. For each such filter try, and record, each form: the raw byte (`%00`), the double-encoded form (`%2500`, `%252e%252e%252f`), an extra extension the filter strips or ignores (`file.bak%2500.md`), a trailing dot, space or semicolon, mixed separators (`..\\`, `..%5c`), and Unicode or overlong forms. Read the sanitizer itself: if it cuts at a literal `%00` or decodes a second time, build the exact input the first layer passes through unchanged. A row closed `no_issue_found` after one encoding is not closed.

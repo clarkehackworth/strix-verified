@@ -193,3 +193,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 ## Summary
 
 Secure uploads are a pipeline property. Enforce strict type, size, and header controls; transform or strip active content; never execute or inline-render untrusted uploads; and keep storage private with controlled, signed access.
+
+## Download and Type Filters
+
+Apply the encoded-bypass matrix from the path traversal skill to every file filter you meet, uploads and downloads alike: an extension allowlist in front of a file-serving route (for example only `.md` and `.pdf`), a MIME check, a size cap. Test the double-encoded null byte, stripped extensions, case and trailing-character variants, and a size just over the documented limit enforced only in the client.

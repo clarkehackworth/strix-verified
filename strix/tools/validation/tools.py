@@ -75,6 +75,11 @@ Verdicts:
   showing the same behavior). Name it in the evidence.
 - inconclusive: you could neither reproduce nor refute it. Say what blocked you.
 
+A finding is not refuted because the behavior looks intended, seeded or "by
+design": refute only when the exposure or effect it claims is absent or cannot be
+reached. If the effect is real but the severity is overstated, confirm it and say
+so in the reasoning.
+
 Judge whether the weakness is real separately from whether an attacker can reach
 it. A finding filed with reachability "not_demonstrated" claims only the
 weakness: confirm it if the weakness is real, and report reach in `reached`.
