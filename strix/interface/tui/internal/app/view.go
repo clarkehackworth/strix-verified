@@ -914,6 +914,7 @@ func (m Model) statusView(width int) string {
 	if len(m.snapshot.Agents) > 0 && !m.snapshot.SetupMode {
 		agent := m.snapshot.Agents[m.selectedAgent]
 		quitHint := lipgloss.NewStyle().Foreground(white).Render("ctrl-q") + lipgloss.NewStyle().Foreground(dim).Render(" ") + lipgloss.NewStyle().Foreground(dim).Render("quit")
+		right = quitHint
 		switch agent.Status {
 		case "running":
 			if m.agentHasEvents(agent.ID) {

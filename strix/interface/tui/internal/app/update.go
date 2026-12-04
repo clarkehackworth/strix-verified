@@ -510,6 +510,10 @@ func (m Model) updateModalMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			cmd := m.answerApproval(false)
 			return m, cmd
 		}
+	case modalComplete:
+		if m.centeredLabelHit(view, "OK", msg.X, msg.Y) {
+			m.closeModal()
+		}
 	case modalQuit, modalStop:
 		if m.centeredLabelHit(view, "Yes", msg.X, msg.Y) {
 			m.modalChoice = 0
@@ -651,6 +655,13 @@ func (m Model) updateModal(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.vulnViewport.GotoTop()
 		case "end":
 			m.vulnViewport.GotoBottom()
+		}
+		return m, nil
+	}
+	if m.modal == modalComplete {
+		switch key.String() {
+		case "enter", "esc", " ", "o":
+			m.closeModal()
 		}
 		return m, nil
 	}

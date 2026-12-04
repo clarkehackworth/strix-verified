@@ -54,6 +54,12 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 			m.closeModal()
 		}
 		m.syncMountPrompt()
+		if m.snapshot.SetupMode || m.snapshot.ScanState != "completed" {
+			m.completeShown = false
+		} else if !m.completeShown && m.modal == modalNone {
+			m.completeShown = true
+			m.openModal(modalComplete)
+		}
 		m.clampAgentOffset()
 		approvalCmd := m.syncApprovalPrompt()
 		m.ensureVulnerabilityVisible()

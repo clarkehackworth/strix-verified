@@ -1535,3 +1535,46 @@ func TestAgentTreeMarksActiveCapHolders(t *testing.T) {
 		t.Fatalf("active marker wrong: %s", view)
 	}
 }
+
+func TestScanCompletePopupOpensOnceAndDismissesWithOK(t *testing.T) {
+	model := New(nil)
+	model.width, model.height = 100, 30
+	done := protocol.Snapshot{ScanState: "completed", ScanStarted: true}
+	model.handleEnvelope(stateEnvelope(t, 1, protocol.Snapshot{ScanState: "running", ScanStarted: true}))
+	if model.modal != modalNone {
+		t.Fatalf("popup opened while running: %v", model.modal)
+	}
+	model.handleEnvelope(stateEnvelope(t, 2, done))
+	if model.modal != modalComplete || !strings.Contains(ansi.Strip(model.modalView()), "Scan complete") {
+		t.Fatalf("popup did not open: modal=%v", model.modal)
+	}
+	updated, _ := model.updateModal(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	model.handleEnvelope(stateEnvelope(t, 3, done))
+	if model.modal != modalNone {
+		t.Fatalf("popup reopened for the same completion: %v", model.modal)
+	}
+
+	model.modal = modalComplete
+	view := model.modalView()
+	left, top, _, _ := model.centeredViewBounds(view)
+	for row, line := range strings.Split(view, "\n") {
+		if index := strings.Index(ansi.Strip(line), "OK"); index >= 0 {
+			x, y := left+ansi.StringWidth(ansi.Strip(line)[:index]), top+row
+			updated, _ := model.updateMouse(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			if updated.(Model).modal != modalNone {
+				t.Fatal("clicking OK did not dismiss the popup")
+			}
+			return
+		}
+	}
+	t.Fatal("OK button not found")
+}
+
+func TestStatusRowShowsQuitHintOnceTheScanIsOver(t *testing.T) {
+	model := New(nil)
+	model.snapshot = protocol.Snapshot{Agents: []protocol.Agent{{ID: "a", Status: "completed"}}}
+	if row := ansi.Strip(model.statusView(80)); !strings.Contains(row, "ctrl-q quit") {
+		t.Fatalf("no quit hint: %q", row)
+	}
+}

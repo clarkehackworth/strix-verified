@@ -66,6 +66,7 @@ const (
 	modalApproval
 	modalVulnerability
 	modalModels
+	modalComplete
 )
 
 type focusMode int
@@ -123,6 +124,7 @@ type Model struct {
 	vulnOffset             int
 	mcpOffset              int
 	modalChoice            int
+	completeShown          bool // the scan-complete popup was shown for this completion
 	approvalID             string
 	approvalSending        bool
 	approvalNow            time.Time

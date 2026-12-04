@@ -205,6 +205,8 @@ func (m Model) modalView() string {
 		}
 		// #stop_agent_dialog: width 30, border round #a3a3a3, title #a3a3a3.
 		return m.confirmView("🛑 Stop '"+name+"'?", 30, mid, mid)
+	case modalComplete:
+		return m.completeView()
 	case modalConfirmMount:
 		return m.mountConfirmView()
 	case modalApproval:
@@ -218,6 +220,15 @@ func (m Model) modalView() string {
 		return m.modelsView()
 	}
 	return ""
+}
+
+// completeView is the scan-complete notice: one OK button, always focused.
+func (m Model) completeView() string {
+	const width = 34
+	inner := lipgloss.NewStyle().Width(width - 4).Align(lipgloss.Center)
+	title := inner.Bold(true).Foreground(green).Render("✓ Scan complete")
+	ok := inner.Render(lipgloss.NewStyle().Bold(true).Background(green).Foreground(brightWhite).Render("  OK  "))
+	return lipgloss.NewStyle().Width(width - 2).Border(lipgloss.RoundedBorder()).BorderForeground(green).Background(black).Padding(1).Render(title + "\n\n" + ok)
 }
 
 func (m Model) confirmView(title string, width int, border, titleColor lipgloss.Color) string {
