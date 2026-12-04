@@ -85,13 +85,12 @@ def stage_fractions(facts: dict[str, Any]) -> dict[str, float]:
     """Each stage's completed fraction, 0..1. Pure."""
     started = bool(facts.get("workers_total"))
     modelled = _ratio(facts.get("threat_models") or 0, facts.get("targets") or 0)
+    # Recon is the share of the inventory verified; testing may start before it is done.
     if facts.get("endpoints_total"):
         recon = _ratio(facts.get("endpoints_verified") or 0, facts["endpoints_total"])
     else:
-        recon = 0.0
-    # Agents are out testing: mapping and modelling are behind the scan.
-    if started or modelled >= 1.0:
-        recon = 1.0
+        # No inventory to measure: agents out testing means mapping is behind the scan.
+        recon = 1.0 if started or modelled >= 1.0 else 0.0
     if started and not facts.get("targets"):
         modelled = 1.0
     open_units, total = _testing_units(facts)
@@ -112,7 +111,8 @@ def stage_fractions(facts: dict[str, Any]) -> dict[str, float]:
     current = facts.get("phase")
     if current in phases.PHASES:
         for name in phases.PHASES[: phases.PHASES.index(current)]:
-            fractions[name] = 1.0
+            if name != "recon" or not facts.get("endpoints_total"):
+                fractions[name] = 1.0
     if facts.get("finished"):
         fractions = dict.fromkeys(fractions, 1.0)
     return fractions
@@ -438,6 +438,8 @@ class Tracker:
         self._peak = 0.0
         self._peak_facts: dict[str, Any] = {}
         self._notice: dict[str, Any] | None = None
+        # Set by watch_targets; outranks a drop notice until the target answers.
+        self.target_notice: str | None = None
 
     def update(
         self,
@@ -468,7 +470,7 @@ class Tracker:
             eta_seconds=None
             if doc["indeterminate"] or facts.get("finished")
             else eta_seconds(self._samples, cost=cost, max_budget=max_budget),
-            notice=self._notice,
+            notice={"text": self.target_notice} if self.target_notice else self._notice,
             # A finished scan has no open work: stale bookkeeping reads as done.
             todos=[{**t, "status": "done"} for t in todos] if facts.get("finished") else todos,
             run_seconds=round(run_seconds, 1),
@@ -527,3 +529,89 @@ async def track(tracker: Tracker, coordinator: Any, state: Any, scan_targets: li
         except Exception:
             logger.exception("progress refresh failed")
         await asyncio.sleep(INTERVAL_SECONDS)
+
+
+_PROBE_SECONDS = 60.0
+_PROBE_FAILURES = 3  # consecutive misses before a target is called down
+
+
+async def _probe(client: Any, url: str) -> bool:
+    """True when anything answers: an error page is still a live target."""
+    import httpx
+
+    try:
+        await client.get(url)
+    except httpx.TransportError:
+        return False
+    except Exception:  # noqa: BLE001 - e.g. a URL httpx rejects: no evidence it is down
+        logger.debug("target probe of %s failed", url, exc_info=True)
+    return True
+
+
+async def _announce_back(coordinator: Any, url: str, since: str) -> None:
+    _, statuses, _, _ = await coordinator.graph_snapshot()
+    for aid, status in statuses.items():
+        if status in ("running", "waiting"):
+            await coordinator.send(
+                aid,
+                {
+                    "from": "system",
+                    "type": "target_back",
+                    "content": (
+                        f"[Target back] {url} stopped answering at {since} and answers again "
+                        "now. Any note saying it is down, deadlocked or unrestartable is stale: "
+                        "test it directly again. If a request of ours caused the outage, keep "
+                        "it as a denial-of-service finding and do not send it again."
+                    ),
+                },
+                interrupt=False,
+            )
+
+
+async def watch_targets(
+    tracker: Tracker,
+    coordinator: Any,
+    scan_targets: list[str],
+    *,
+    interval: float = _PROBE_SECONDS,
+    probe: Any = _probe,
+) -> None:
+    """Probe each live URL target until cancelled.
+
+    A target that stops answering is shown as the progress notice (the operator
+    may be able to restart it; the sandbox cannot), and when it answers again the
+    active agents are told, so they stop working around an outage that is over.
+    """
+    import httpx
+
+    urls = [t for t in scan_targets if t.startswith(("http://", "https://"))]
+    if not urls:
+        return
+    misses = dict.fromkeys(urls, 0)
+    first_miss: dict[str, str] = {}
+    down: set[str] = set()
+    # Pentest targets often serve self-signed certificates: reachability is all we ask.
+    async with httpx.AsyncClient(timeout=10.0, verify=False) as client:  # nosec B501  # noqa: S501
+        while True:
+            for url in urls:
+                if await probe(client, url):
+                    misses[url] = 0
+                    since = first_miss.pop(url, "")
+                    if url in down:
+                        down.discard(url)
+                        logger.warning("target %s answers again (down since %s)", url, since)
+                        with contextlib.suppress(Exception):
+                            await _announce_back(coordinator, url, since)
+                    continue
+                misses[url] += 1
+                first_miss.setdefault(url, datetime.now(UTC).strftime("%H:%M UTC"))
+                if misses[url] == _PROBE_FAILURES:
+                    down.add(url)
+                    logger.warning("target %s unreachable since %s", url, first_miss[url])
+            tracker.target_notice = (
+                "Target down: "
+                + "; ".join(f"{u} unreachable since {first_miss[u]}" for u in urls if u in down)
+                if down
+                else None
+            )
+            await asyncio.sleep(interval)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 from strix.core import progress
@@ -155,3 +156,38 @@ def test_linked_todo_follows_its_agents() -> None:
     todos._todos_storage["root"]["t2"] = {"title": "SSRF", "status": "in_progress", "agents": ["b"]}
     assert not todos.sync_with_agents({"b": "failed"})
     todos._todos_storage.clear()
+
+
+def test_recon_climbs_with_verified_endpoints_even_once_workers_run() -> None:
+    facts = {"workers_total": 2, "endpoints_total": 16, "endpoints_verified": 9, "phase": "testing"}
+    assert progress.stage_fractions(facts)["recon"] == 9 / 16
+    assert progress.stage_fractions({**facts, "finished": True})["recon"] == 1.0
+
+
+async def test_watch_targets_flags_a_dead_target_and_says_when_it_is_back() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.mark_running("root")
+    tracker = progress.Tracker()
+    answers = iter([True, False, False, False, False, True])
+    seen: list[str | None] = []
+
+    async def scripted(_client: object, _url: str) -> bool:
+        seen.append(tracker.target_notice)
+        try:
+            return next(answers)
+        except StopIteration:
+            raise asyncio.CancelledError from None
+
+    with contextlib.suppress(asyncio.CancelledError):
+        await progress.watch_targets(
+            tracker, coordinator, ["http://t:1/", "./src"], interval=0, probe=scripted
+        )
+    # Up, then three misses before it is called down, still down, then back.
+    assert seen[:4] == [None] * 4
+    assert seen[4] is not None and "http://t:1/ unreachable since" in seen[4]
+    assert tracker.target_notice is None
+    tracker.target_notice = "Target down: http://t:1/ unreachable since 04:57 UTC"
+    assert tracker.update({}, [], run_seconds=0)["notice"]["text"] == tracker.target_notice
+    mailbox = coordinator.runtimes["root"].mailbox
+    assert [m["type"] for m in mailbox] == ["target_back"]

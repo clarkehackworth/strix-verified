@@ -491,6 +491,7 @@ async def run_strix_scan(
     mcp_registry: McpRegistry | None = None
     watchdog: asyncio.Task[None] | None = None
     progress_task: asyncio.Task[None] | None = None
+    target_watch: asyncio.Task[None] | None = None
     progress_tracker = progress.Tracker()
     progress_targets = build_scan_targets(scan_config)
 
@@ -862,6 +863,9 @@ async def run_strix_scan(
                 progress_tracker, coordinator, get_global_report_state(), progress_targets
             )
         )
+        target_watch = asyncio.create_task(
+            progress.watch_targets(progress_tracker, coordinator, progress_targets)
+        )
         result = await run_agent_loop(
             agent=root_agent,
             initial_input=initial_input,
@@ -927,6 +931,8 @@ async def run_strix_scan(
     finally:
         if watchdog is not None:
             watchdog.cancel()
+        if target_watch is not None:
+            target_watch.cancel()
         if progress_task is not None:
             progress_task.cancel()
             # Leave the final picture on disk (a finished scan reads 100%).

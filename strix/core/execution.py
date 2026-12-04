@@ -479,8 +479,9 @@ async def _run_agent_loop(  # noqa: PLR0912
                 hooks=hooks,
             )
         # A finished agent woken by a late message answers it, then yields; it is
-        # still finished, so don't leave it showing as waiting (paused).
-        if was_completed and await _agent_status(coordinator, agent_id) == "waiting":
+        # still finished, so don't leave it showing as waiting (paused), nor as
+        # stopped when its parent stops it afterwards to free the worker slot.
+        if was_completed and await _agent_status(coordinator, agent_id) in ("waiting", "stopped"):
             await coordinator.set_status(agent_id, "completed")
 
 

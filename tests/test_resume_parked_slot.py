@@ -7,8 +7,9 @@ waited forever on a child that nothing would ever start.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from strix.config import loader
 from strix.core import execution
@@ -17,6 +18,7 @@ from strix.core.agents import AgentCoordinator
 
 if TYPE_CHECKING:
     import pytest
+    from agents import RunConfig
 
 
 async def test_parked_worker_is_reported_and_not_counted(
@@ -98,3 +100,42 @@ async def test_finished_agents_keep_their_status_on_resume(
     assert [kw["child_id"] for kw in starts] == ["w1"]
     assert starts[0]["start_parked"] is True
     assert not coordinator.runtimes["root"].mailbox
+
+
+async def test_finished_worker_stopped_after_a_late_message_still_shows_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parent stopping a finished worker to free its slot must not relabel it 'stopped'."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("w1", "SQLi Specialist", parent_id="root")
+    await coordinator.set_status("w1", "completed")
+
+    async def _parent_stops_it(*_args: object, **_kwargs: object) -> None:
+        await coordinator.request_stop("w1")
+
+    monkeypatch.setattr(execution, "_run_until_lifecycle", _parent_stops_it)
+    task = asyncio.create_task(
+        execution._run_agent_loop(
+            agent=object(),
+            initial_input=[],
+            run_config=cast("RunConfig", object()),
+            context={"agent_id": "w1", "parent_id": "root"},
+            max_turns=1,
+            coordinator=coordinator,
+            agent_id="w1",
+            interactive=True,
+            session=None,
+            start_parked=True,
+            event_sink=None,
+            hooks=None,
+        )
+    )
+    await asyncio.sleep(0)
+    await coordinator.send("w1", {"from": "root", "content": "anything left?"})
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if coordinator.statuses["w1"] == "completed":
+            break
+    task.cancel()
+    assert coordinator.statuses["w1"] == "completed"
