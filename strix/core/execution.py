@@ -700,7 +700,7 @@ async def respawn_subagents(  # noqa: PLR0912
 _INTERACTIVE_TOOL_RECOVERY_LIMIT = 3
 
 
-async def _run_until_lifecycle(
+async def _run_until_lifecycle(  # noqa: PLR0912
     agent: Any,
     coordinator: AgentCoordinator,
     agent_id: str,
@@ -796,6 +796,15 @@ async def _run_until_lifecycle(
         if status != "running" and not silent_yield:
             await coordinator.reset_recovery(agent_id)
             return result
+
+        if interactive and not silent_yield and coordinator.pending_counts.get(agent_id, 0) > 0:
+            # A message cut the turn short (or landed as it ended), possibly while
+            # the agent was still queued for an LLM slot: answer it. That is not a
+            # turn that ended without a tool call, so it costs no recovery attempt.
+            await coordinator.consume_pending(agent_id)
+            if session is not None:
+                input_data = []
+            continue
 
         recoveries = await coordinator.record_recovery(agent_id)
         _log_recovery(

@@ -1667,3 +1667,41 @@ async def test_filter_stops_a_request_that_would_leave_no_room_to_answer(
     record["agent_context"]["a1"]["tokens"] = 81_000
     context[execution._HEADROOM_WAIVED_KEY] = True
     await config.call_model_input_filter(data)
+
+
+async def test_a_turn_cut_short_by_a_message_costs_no_recovery_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: an agent queued for an LLM slot was interrupted by each message,
+    every interrupt counted as a turn without a tool call, and it was parked as
+    stalled without ever having made a model call."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("w1", "worker", parent_id="root")
+    cycles: list[Any] = []
+
+    async def _cycle(*_args: Any, input_data: Any, **_kwargs: Any) -> None:
+        cycles.append(input_data)
+        await coordinator.mark_running("w1")
+        if len(cycles) < 4:  # interrupted before the model said anything
+            await coordinator.send("w1", {"from": "root", "content": "status?"}, interrupt=False)
+        else:
+            await coordinator.set_status("w1", "completed")
+
+    monkeypatch.setattr(execution, "_run_cycle_parked", _cycle)
+    await execution._run_until_lifecycle(
+        object(),
+        coordinator,
+        "w1",
+        initial_input="task",
+        run_config=cast("RunConfig", object()),
+        context={"agent_id": "w1", "parent_id": "root"},
+        max_turns=10,
+        session=None,
+        interactive=True,
+        event_sink=None,
+        hooks=None,
+    )
+    assert len(cycles) == 4  # three interrupts did not exhaust the 3-attempt budget
+    assert coordinator.recovery_counts.get("w1", 0) == 0
+    assert coordinator.statuses["w1"] == "completed"

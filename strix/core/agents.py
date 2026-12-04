@@ -95,9 +95,10 @@ class _LlmSlot:
                     coord._llm_blocked.add(aid)
                 await self._sem.acquire()
         finally:
+            # A wait cut short by a message keeps its place in _admit_queue: the agent
+            # is back within seconds, and rejoining at the tail starved it for hours.
+            # _try_admit drops the entry once the agent is admitted or stops running.
             coord._llm_blocked.discard(aid)
-            if aid in coord._admit_queue:
-                coord._admit_queue.remove(aid)
 
     async def __aexit__(self, *_exc: object) -> None:
         if self._sem is not None:

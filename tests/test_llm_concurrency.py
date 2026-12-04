@@ -118,3 +118,31 @@ async def test_active_agent_cap_keeps_the_same_agents_until_one_stops(
     await asyncio.wait_for(turn, timeout=1)  # v1's place goes to w2
     assert coordinator.llm_blocked_snapshot() == set()
     assert isinstance(coordinator.llm_slot("root"), contextlib.nullcontext)
+
+
+async def test_a_wait_cut_short_by_a_message_keeps_its_place_in_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agents_mod, "_ADMIT_POLL_SECONDS", 0.01)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    for aid in ("w1", "w2", "w3"):
+        await coordinator.register(aid, aid, parent_id="root")
+        await coordinator.mark_running(aid)
+    coordinator.set_active_agent_cap(1)
+    async with coordinator.llm_slot("w1"):
+        pass
+
+    first = asyncio.create_task(coordinator.llm_slot("w2").__aenter__())
+    await asyncio.sleep(0.03)
+    first.cancel()  # a message interrupts w2 while it is queued
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    later = asyncio.create_task(coordinator.llm_slot("w3").__aenter__())
+    await asyncio.sleep(0.03)
+    again = asyncio.create_task(coordinator.llm_slot("w2").__aenter__())
+
+    await coordinator.set_status("w1", "completed")
+    await asyncio.wait_for(again, timeout=1)  # w2 was first in line, and still is
+    assert not later.done()
+    later.cancel()
