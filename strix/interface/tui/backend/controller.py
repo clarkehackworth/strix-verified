@@ -290,10 +290,16 @@ class TuiController:
         if not isinstance(progress, dict):
             return None
         keys = ("percent", "indeterminate", "label", "eta_seconds", "notice", "stages", "todos")
-        return {
+        projected = {
             key: terminal_projection(progress.get(key), max_string=200, max_items=50)
             for key in keys
         }
+        # The todo list is trimmed on the way to the TUI (open items first), so
+        # the plan's counts travel separately, taken from the whole list.
+        todos = progress.get("todos") or []
+        projected["todo_total"] = len(todos)
+        projected["todo_done"] = sum(1 for t in todos if t.get("status") == "done")
+        return projected
 
     def _pending_approvals(self, *, full_summary: bool = False) -> list[dict[str, Any]]:
         guard = getattr(self.coordinator, "action_approvals", None)

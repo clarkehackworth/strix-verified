@@ -704,3 +704,11 @@ async def test_pause_and_resume_scan_freezes_clock() -> None:
     assert await controller.handle("scan.resume", {}) == {"paused": False}
     assert controller.snapshot()["paused"] is False
     assert coordinator.calls == ["pause", "resume"]
+
+
+def test_progress_projection_counts_the_whole_plan() -> None:
+    todos = [{"title": f"t{i}", "status": "done" if i < 4 else "pending"} for i in range(14)]
+    fake = SimpleNamespace(report_state=SimpleNamespace(run_record={"progress": {"todos": todos}}))
+    projected = TuiController._progress_projection(fake)  # type: ignore[arg-type]
+    assert projected is not None
+    assert (projected["todo_done"], projected["todo_total"]) == (4, 14)

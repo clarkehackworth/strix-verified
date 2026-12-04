@@ -78,6 +78,9 @@ type Progress struct {
 	Notice        *ProgressNotice `json:"notice"`
 	Stages        []ProgressStage `json:"stages"`
 	Todos         []ProgressTodo  `json:"todos"`
+	// Counts over the whole plan: Todos may be trimmed to fit the frame.
+	TodoDone  int `json:"todo_done"`
+	TodoTotal int `json:"todo_total"`
 }
 
 // Connection is one MCP connection the run may reach, as the backend projects

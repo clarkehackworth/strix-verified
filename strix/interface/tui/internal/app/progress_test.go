@@ -117,3 +117,12 @@ func TestPlanTabShowsStagesAndTodos(t *testing.T) {
 		t.Fatal("clicking the Agents label did not return to the tree")
 	}
 }
+
+func TestPlanCountsCoverTheWholePlanWhenTheListIsTrimmed(t *testing.T) {
+	m := progressModel(t)
+	m.snapshot.Progress.Todos = []protocol.ProgressTodo{{Title: "open", Status: "pending"}}
+	m.snapshot.Progress.TodoDone, m.snapshot.Progress.TodoTotal = 4, 14
+	if done, total := m.planCounts(); done != 4 || total != 14 {
+		t.Fatalf("plan counts %d/%d, want 4/14", done, total)
+	}
+}

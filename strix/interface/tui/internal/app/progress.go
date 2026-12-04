@@ -111,6 +111,9 @@ func (m Model) planCounts() (done, total int) {
 	if m.snapshot.Progress == nil {
 		return 0, 0
 	}
+	if p := m.snapshot.Progress; p.TodoTotal > 0 {
+		return p.TodoDone, p.TodoTotal
+	}
 	for _, todo := range m.snapshot.Progress.Todos {
 		if todo.Status == "done" {
 			done++
