@@ -185,12 +185,34 @@ May return gated data in incremental delivery. Confirm server supports increment
 
 ### Complexity Attacks
 
-**Fragment Bombs**
+Disposition each variant below separately — a single DoS finding does not prove
+the others were tried, and the coverage gate holds each to its own row
+(`risk_area`: `graphql fragment cycle`, `graphql alias amplification`,
+`graphql field duplication`, `graphql query depth`, `graphql query batching`,
+`graphql directive overload`). When the engine neutralizes one, record it
+`ruled_out` with the reason (e.g. graphql-core merges duplicate fields,
+`NoFragmentCyclesRule` rejects cyclic fragments at validation) rather than
+leaving it silent.
+
+**Fragment Cycle** — both the self-referential bomb and a *mutually* recursive
+pair (the variant spec validation is meant to reject; confirm it actually does):
 ```graphql
-fragment x on User { friends { ...x } }
-query { me { ...x } }
+fragment x on User { friends { ...x } }            # self-referential
+fragment a on Paste { owner { pastes { ...b } } }  # mutual: a -> b -> a
+fragment b on Paste { owner { pastes { ...a } } }
+query { me { ...x } pastes { ...a } }
 ```
 Test depth/complexity limits, query cost analyzers, timeouts.
+
+**Alias Amplification** — repeat one resolver under N aliases in a single
+document to multiply backend work past per-request limits (ramp 1/2/4/8/16…
+and confirm cost is super-linear, not merged/linear, before claiming DoS).
+
+**Field Duplication** — repeat the same (ideally resource-heavy) field many
+times; some engines merge identical selections, so measure actual cost.
+
+**Directive Overload** — attach many directives (or repeat one) to inflate
+validation/execution cost.
 
 **Wide Selection Sets**
 
@@ -283,6 +305,28 @@ GET with query params
 - CDN caching without Vary on Authorization
 - Variable manipulation affecting cache keys
 - Redirects and 304/206 behaviors leaking partial responses
+
+## Audit Log Integrity
+
+GraphQL servers that log the operation name record an attacker-controlled
+string. Separate two findings:
+- **Over-exposure** — the audit log is readable, or stores secrets (tokens,
+  passwords) verbatim.
+- **Forgery / spoofing** — the operation name (and other attacker-supplied
+  metadata) is written to the audit trail unsanitized, so an attacker can
+  disguise a malicious operation under an innocuous name (e.g. run a mutation
+  named `getPastes`) or inject log-record separators to forge entries. File
+  this as a logging-integrity finding; it is distinct from the allowlist bypass
+  that *uses* operation names.
+
+## Security-Gate Cookies
+
+A cookie that toggles a security control client-side (e.g. `env=graphiql:enable`
+unlocking the IDE, a `mode`/`difficulty` cookie lowering hardening) is its own
+access-control finding when it is settable by the client and lacks
+`HttpOnly`/`Secure`/`SameSite` — the gate is defeated by editing the cookie, no
+other bug required. Report it as a finding, not merely as a precondition of
+whatever it unlocks.
 
 ## Testing Methodology
 

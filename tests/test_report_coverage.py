@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING, Any
 from strix.report.coverage import (
     _SKILL_PHRASINGS,
     CORE_WEB_CLASSES,
+    GRAPHQL_ABUSE_TECHNIQUES,
     build_coverage_document,
     dispatch_coverage_gaps,
+    graphql_technique_gaps,
     read_agent_graph,
     write_coverage,
 )
@@ -53,6 +55,36 @@ def _document(**overrides: Any) -> dict[str, Any]:
     }
     kwargs.update(overrides)
     return build_coverage_document(**kwargs)
+
+
+def test_no_graphql_surface_means_no_technique_gate() -> None:
+    # A REST-only run owes nothing to the GraphQL per-technique gate.
+    assert graphql_technique_gaps([_entry()], endpoints=[]) == []
+
+
+def test_graphql_surface_demands_each_abuse_technique() -> None:
+    # One GraphQL row puts the surface in scope; every technique is then owed.
+    entries = [_entry(surface="POST /graphql", risk_area="graphql introspection")]
+    gaps = {g["risk_area"] for g in graphql_technique_gaps(entries)}
+    assert gaps == {f"graphql {t}" for t in GRAPHQL_ABUSE_TECHNIQUES}
+    assert all(g["kind"] == "unrecorded_graphql_technique" for g in graphql_technique_gaps(entries))
+
+
+def test_dispositioned_technique_is_not_a_gap() -> None:
+    # A ruled_out row for one technique clears only that technique.
+    entries = [
+        _entry(surface="POST /graphql", risk_area="graphql introspection"),
+        _entry(risk_area="graphql fragment cycle", outcome="ruled_out"),
+    ]
+    gaps = {g["risk_area"] for g in graphql_technique_gaps(entries)}
+    assert "graphql fragment cycle" not in gaps
+    assert "graphql alias amplification" in gaps
+
+
+def test_graphql_surface_detected_from_endpoint_inventory() -> None:
+    # No ledger row names GraphQL, but an endpoint does.
+    gaps = graphql_technique_gaps([], endpoints=[{"path": "/graphql", "handler": "GraphQLView"}])
+    assert {g["risk_area"] for g in gaps} == {f"graphql {t}" for t in GRAPHQL_ABUSE_TECHNIQUES}
 
 
 def test_document_reports_surfaces_and_outcomes() -> None:

@@ -233,6 +233,17 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912
             "skill records it with the class named in risk_area. Have that agent record what "
             "it tested, dispatch another, or record the class not_applicable with a reason."
         )
+    graphql_techniques = facts.get("graphql_techniques_unrecorded") or []
+    if graphql_techniques:
+        failures.append(
+            f"{len(graphql_techniques)} GraphQL abuse technique(s) have no disposition: "
+            f"{', '.join(graphql_techniques)}. A GraphQL surface is in scope, and the "
+            "denial-of-service/graphql class gate is satisfied by a single row — it does not "
+            "prove each variant was tried. For each, test it and record the result naming the "
+            "technique in risk_area, or record it not_applicable/ruled_out with the reason this "
+            "engine neutralizes it (duplicate fields merged, fragment cycles rejected by "
+            "validation)."
+        )
     untested = facts.get("untested_endpoints") or []
     if untested:
         failures.append(

@@ -138,6 +138,7 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         agents_from_graph,
         core_classes_for,
         dispatch_coverage_gaps,
+        graphql_technique_gaps,
         practice_recheck_gaps,
         skill_coverage_gaps,
     )
@@ -154,6 +155,9 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         ],
         "unrecorded_risk_classes": [
             str(gap["risk_area"]) for gap in skill_coverage_gaps(entries, agents)
+        ],
+        "graphql_techniques_unrecorded": [
+            str(gap["risk_area"]) for gap in graphql_technique_gaps(entries)
         ],
         **_open_work(entries, scan_mode, record),
         **_identity_facts(entries, scan_mode),

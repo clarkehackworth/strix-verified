@@ -329,6 +329,32 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
     name: phrasings for name, (_core, phrasings) in _VULN_CLASSES.items()
 }
 
+#: GraphQL-specific abuse techniques the class gate cannot see individually.
+#: ``denial_of_service`` and ``graphql_authorization`` are both core, so the
+#: dispatch gate forces *one* disposition for each class — but a scan that
+#: filed a batching DoS and stopped has satisfied the DoS class without ever
+#: trying the fragment-cycle or alias-amplification variants, and each of those
+#: is a distinct control to probe (graphql-core's ``NoFragmentCyclesRule``,
+#: field merging, directive limits). On a target that exposes a GraphQL surface
+#: these are held to one disposition apiece, so a variant that does not apply
+#: here (e.g. duplicates merged by the engine version in use) is recorded
+#: ``ruled_out`` with its reason rather than skipped silently. Matching is
+#: textual against ``risk_area``, exactly like ``_VULN_CLASSES``: a row covers a
+#: technique when its risk area contains every word of any one phrasing.
+GRAPHQL_ABUSE_TECHNIQUES: dict[str, tuple[str, ...]] = {
+    "alias amplification": ("alias amplification", "alias abuse", "alias overload"),
+    "field duplication": ("field duplication", "duplicate field", "duplicated field"),
+    "fragment cycle": (
+        "fragment cycle",
+        "circular fragment",
+        "recursive fragment",
+        "fragment bomb",
+    ),
+    "query depth": ("query depth", "deep nesting", "nested query"),
+    "batching": ("query batching", "batched query", "batch amplification"),
+    "directive overload": ("directive overload", "duplicate directive", "repeated directive"),
+}
+
 
 def read_agent_graph(state_dir: Path) -> dict[str, Any]:
     """Load the coordinator's snapshot, or ``{}`` when it isn't readable.
@@ -549,6 +575,63 @@ def dispatch_coverage_gaps(
                     "equipped for it and no coverage entry records it — it was never attempted. "
                     "Dispatch a hunter with the skill, or if it truly cannot apply here record "
                     "it not_applicable with a reason."
+                ),
+            }
+        )
+    return gaps
+
+
+def _graphql_in_scope(
+    entries: list[dict[str, Any]], endpoints: list[dict[str, Any]] | None
+) -> bool:
+    """Whether this run has a GraphQL surface worth the per-technique gate.
+
+    True when an endpoint path/handler or any ledger row's surface or risk area
+    names GraphQL. Entries alone suffice for the live gate (an agent that
+    recorded a GraphQL row proves the surface exists); the written artifact
+    also has the endpoint inventory to catch a surface nobody recorded yet.
+    """
+    for endpoint in endpoints or []:
+        hay = _normalized(f"{endpoint.get('path', '')} {endpoint.get('handler', '')}")
+        if "graphql" in hay:
+            return True
+    for entry in entries:
+        hay = _normalized(f"{entry.get('surface', '')} {entry.get('risk_area', '')}")
+        if "graphql" in hay:
+            return True
+    return False
+
+
+def graphql_technique_gaps(
+    entries: list[dict[str, Any]], endpoints: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """GraphQL abuse techniques with no disposition, when a GraphQL surface exists.
+
+    The class gate forces one disposition for ``denial_of_service`` and for
+    ``graphql_authorization``; a single batching-DoS finding satisfies it while
+    the fragment-cycle, alias- and field-duplication variants were never tried.
+    Here each :data:`GRAPHQL_ABUSE_TECHNIQUES` entry is held to its own row, so
+    a variant that cannot apply on this engine is recorded ``ruled_out`` rather
+    than left as an invisible gap in the DoS class.
+    """
+    if not _graphql_in_scope(entries, endpoints):
+        return []
+    gaps: list[dict[str, Any]] = []
+    for technique, phrasings in GRAPHQL_ABUSE_TECHNIQUES.items():
+        matchers = [terms for phrase in phrasings if (terms := _normalized(phrase).split())]
+        if any(_entry_is_about(entry, matchers) and entry.get("outcome") for entry in entries):
+            continue
+        gaps.append(
+            {
+                "kind": "unrecorded_graphql_technique",
+                "risk_area": f"graphql {technique}",
+                "detail": (
+                    f"A GraphQL surface is in scope but no coverage entry dispositions the "
+                    f"'{technique}' abuse technique. The denial-of-service/graphql class gate is "
+                    "satisfied by one row and does not prove each variant was tried. Test it and "
+                    f"record the result naming '{technique}' in risk_area, or if this engine "
+                    "neutralizes it (e.g. duplicate fields merged, fragment cycles rejected by "
+                    "validation) record it ruled_out with that reason."
                 ),
             }
         )
@@ -791,6 +874,7 @@ def build_coverage_document(
     gaps = [
         *_unresolved_gaps(entries),
         *dispatch_coverage_gaps(entries, agents, core_classes_for(run_record)),
+        *graphql_technique_gaps(entries, endpoints),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
         *inventory.endpoint_gaps(endpoints, entries),
