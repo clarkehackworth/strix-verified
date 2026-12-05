@@ -272,6 +272,25 @@ def _gitdir_from_pointer(git_file: Path) -> Path | None:
     return None
 
 
+async def _protect_copied_sources(session: Any, local_sources: list[dict[str, Any]]) -> None:
+    """Take write permission off read-only sources that were copied in, not bind-mounted.
+
+    A bind mount is read-only at the mount. A copy can only be marked: it stops
+    an edit made by mistake, and the host's tree is not the one in the sandbox
+    anyway.
+    """
+    paths = [
+        f"{_WORKSPACE_ROOT}/{src['workspace_subdir']}"
+        for src in local_sources
+        if src.get("read_only") and src.get("workspace_subdir") and src.get("source_path")
+    ]
+    if not paths:
+        return
+    result = await session.exec("chmod", "-R", "a-w", "--", *paths, timeout=120)
+    if not result.ok():
+        logger.warning("Could not mark %s read-only in the sandbox", ", ".join(paths))
+
+
 async def _resolve_extra_file_archive(
     extra_files: list[dict[str, Any]] | Awaitable[list[dict[str, Any]] | None] | None,
     local_sources: list[dict[str, Any]],
@@ -302,6 +321,17 @@ async def _start_pass_through(session: Any, upstream: str | None) -> None:
         logger.error("Caido bootstrap failed and the pass-through proxy did not start")
 
 
+def _backend_options(backend: Any, *, net_admin: bool) -> dict[str, Any]:
+    """Options beyond the original four, handed only to a backend that takes them.
+
+    A registered backend may predate ``net_admin``; it is then told nothing and
+    ``egress.apply`` records that the sandbox is not tamper resistant.
+    """
+    if not net_admin and "net_admin" in inspect.signature(backend).parameters:
+        return {"net_admin": False}
+    return {}
+
+
 async def create_or_reuse(
     scan_id: str,
     *,
@@ -312,6 +342,7 @@ async def create_or_reuse(
     defer: bool = False,
     proxy: bool = True,
     proxy_upstream: str | None = None,
+    net_admin: bool = True,
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
@@ -332,6 +363,10 @@ async def create_or_reuse(
     so the sandbox keeps its network. ``proxy_upstream`` (``host:port``) names
     the proxy Caido forwards to inside the sandbox, if any; the pass-through
     then relays only to it.
+
+    ``net_admin=False`` creates the container without the ``NET_ADMIN``
+    capability, so nothing inside it can change the egress allowlist
+    (``strix.runtime.egress``). It is passed only to a backend that takes it.
     """
 
     def report(phase: str) -> None:
@@ -387,9 +422,11 @@ async def create_or_reuse(
                 manifest=manifest,
                 exposed_ports=exposed_ports,
                 bind_mounts=bind_mounts,
+                **_backend_options(backend, net_admin=net_admin),
             )
         )
         try:
+            await _protect_copied_sources(session, local_sources if entries else [])
             extra_file_archive = await _resolve_extra_file_archive(extra_files, local_sources)
             if extra_file_archive is not None:
                 report("Placing workspace files")

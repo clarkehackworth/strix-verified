@@ -38,15 +38,16 @@ from urllib.parse import quote
 
 from strix.bench.common import same_defect
 from strix.core.paths import KNOWLEDGE_DIR_NAME, runtime_state_dir
-from strix.report import delta, funnel, history, project_report
+from strix.report import delta, evidence, funnel, history, project_report
 from strix.report import endpoints as endpoint_inventory
 from strix.report.writer import atomic_write_text
+from strix.tools.deployment.model import render_markdown as render_deployment_markdown
 
 
 logger = logging.getLogger(__name__)
 
 _ROOT = Path(KNOWLEDGE_DIR_NAME)  # relative to cwd, next to strix_data/runs
-_STATE_FILES = ("threat_models.json", "coverage.json", "notes.json")
+_STATE_FILES = ("threat_models.json", "coverage.json", "notes.json", "deployment.json")
 _RUN_FILES = ("vulnerabilities.json", "penetration_test_report.md")
 REPORT_NAME = "pentest_report.md"
 
@@ -66,6 +67,11 @@ def _refs(record: dict[str, Any]) -> list[dict[str, Any]]:
         for ref in (refs if isinstance(refs, list) else [])
         if isinstance(ref, dict) and ref.get("repo_id") and ref.get("sha")
     ]
+
+
+def _context_refs(record: dict[str, Any]) -> list[dict[str, Any]]:
+    refs = record.get("context_refs")
+    return [ref for ref in (refs if isinstance(refs, list) else []) if isinstance(ref, dict)]
 
 
 # --- projects -------------------------------------------------------------
@@ -231,6 +237,9 @@ def snapshot(run_dir: Path, record: dict[str, Any], findings: list[dict[str, Any
         "project": name,
         "branch": branch_key(refs),
         "refs": [_ref_meta(ref) for ref in refs],
+        # Context sources (an infrastructure repository) as this run read them: the
+        # next run diffs against these to reopen findings whose gate cites one.
+        "context_refs": _context_refs(record),
         "status": record.get("status"),
         "start_time": record.get("start_time"),
         "end_time": record.get("end_time"),
@@ -388,6 +397,7 @@ def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, 
     dest = findings_dir(refs, _record_project(record))
     index = dest / "vulnerabilities.json"
     stored = [entry for entry in _load(index, []) if isinstance(entry, dict)]
+    before_text = json.dumps(stored, sort_keys=True, default=str)
     merged = {
         str(entry.get("finding_fingerprint")): entry
         for entry in stored
@@ -405,9 +415,15 @@ def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, 
         old = merged.get(fp, {})
         owner = owner_ref(finding, refs)
         sha = str(owner["sha"]) if owner else None
+        # What it was before this run touched it: later saves of the run compare against that.
+        before = old.get("prior_kind") if old.get("last_seen_run") == run else None
+        if old and not before:
+            before = {"kind": evidence.kind(old), "commit": old.get("last_seen_commit"), "run": run}
         merged[fp] = {
             **finding,
             **({"aliases": old["aliases"]} if old.get("aliases") else {}),
+            **_joined_proofs(old, finding),
+            **({"prior_kind": before} if before else {}),
             "finding_fingerprint": fp,
             "repo_id": owner["repo_id"] if owner else None,
             "first_seen_run": old.get("first_seen_run") or run,
@@ -423,11 +439,107 @@ def consolidate(run_dir: Path, record: dict[str, Any], findings: list[dict[str, 
             (dest / "vulnerabilities").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest / "vulnerabilities" / f"{fp}.md")
     folded = _fold_duplicates(merged, dest / "vulnerabilities")
+    changed_since = record.get("changed_since")
+    for entry in merged.values():
+        _age_proofs(
+            entry,
+            commits.get(str(entry.get("repo_id"))),
+            changed_since if isinstance(changed_since, dict) else {},
+        )
+        _flag_newly_exposed(entry, run, commits.get(str(entry.get("repo_id"))))
     fixed = _mark_remediated(merged, run_dir, record, refs)
-    if findings or fixed or folded or len(merged) != len(stored):
+    after = json.dumps(list(merged.values()), sort_keys=True, default=str)
+    if findings or fixed or folded or after != before_text:
         atomic_write_text(
             index, json.dumps(list(merged.values()), ensure_ascii=False, indent=2, default=str)
         )
+
+
+def _joined_proofs(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """``proofs`` of two filings of one finding: the newest per (environment, commit).
+
+    A negative replaces only a proof for its own environment and commit, so it
+    never removes a positive made elsewhere or against another build. Empty
+    when neither filing stored proofs: a legacy report is mapped on read.
+    """
+    if not (old.get("proofs") or new.get("proofs")):
+        return {}
+    merged: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for proof in [*evidence.proofs_of(old), *evidence.proofs_of(new)]:
+        key = (proof.get("environment"), proof.get("commit"))
+        kept = merged.get(key)
+        if kept and proof.get("at") and str(kept.get("at") or "") > str(proof["at"]):
+            continue
+        merged[key] = dict(proof)  # a copy: ageing must not edit the run's own report
+    return {"proofs": list(merged.values())}
+
+
+def _known_commit(value: Any) -> str:
+    text = str(value or "").strip()
+    return "" if text.lower() == "unknown" else text
+
+
+def _age_proofs(entry: dict[str, Any], current: str | None, changed_since: dict[str, Any]) -> None:
+    """Carry each proof made against another commit forward, or mark it stale.
+
+    A proof holds for ``current`` only if none of the finding's code changed
+    since the commit it was made against: then it gets ``carried_from`` (that
+    commit) and ``carried_to``. Otherwise ``stale``, which drops it from
+    ``proven_in`` and queues the finding for re-test (:func:`retest`). Nothing
+    is decided without the facts: a proof at an unknown commit, a finding that
+    names no file, or a commit with no recorded diff is left as it is.
+    """
+    proofs = [p for p in entry.get("proofs") or [] if isinstance(p, dict)]
+    if not proofs:
+        return
+    named = json.dumps(entry.get("code_locations") or [])
+    has_files = bool(delta._files(entry))
+    for proof in proofs:
+        made = _known_commit(proof.get("commit"))
+        if not made or not current or not has_files:
+            continue
+        if current.startswith(made):
+            for key in ("carried_from", "carried_to", "stale"):
+                proof.pop(key, None)
+            continue
+        changed = next(
+            (files for sha, files in changed_since.items() if str(sha).startswith(made)), None
+        )
+        if not isinstance(changed, list):
+            continue
+        if _touched(named, {str(path) for path in changed}):
+            proof["stale"] = True
+            proof.pop("carried_from", None)
+            proof.pop("carried_to", None)
+        else:
+            proof.pop("stale", None)
+            proof.update(carried_from=made, carried_to=current)
+    entry["proven_in"] = evidence.positive_environments(entry)
+
+
+def _lost_proof(entry: dict[str, Any]) -> bool:
+    """Whether an environment's only proofs are stale: no run has tested it there since."""
+    proofs = [p for p in entry.get("proofs") or [] if isinstance(p, dict)]
+    current = {p.get("environment") for p in proofs if not p.get("stale")}
+    return any(p.get("stale") and p.get("environment") not in current for p in proofs)
+
+
+def _flag_newly_exposed(entry: dict[str, Any], run: str, current: str | None) -> None:
+    """Call out a practice that this run found exploitable; cleared by the next run."""
+    before = entry.get("prior_kind") if entry.get("last_seen_run") == run else None
+    now = evidence.kind(entry)
+    if (
+        isinstance(before, dict)
+        and before.get("kind") == "practice"
+        and now in ("vulnerability", "unclassified")
+    ):
+        entry["newly_exposed"] = {
+            "from_kind": "practice",
+            "to_kind": now,
+            "commit_range": f"{before.get('commit') or 'unknown'}..{current or 'unknown'}",
+        }
+    else:
+        entry.pop("newly_exposed", None)
 
 
 _FIRST_SEEN = ("first_seen_run", "first_seen_commit", "first_seen_commits")
@@ -465,18 +577,27 @@ def _fold_duplicates(merged: dict[str, dict[str, Any]], write_ups: Path) -> bool
     entries = sorted(merged.values(), key=lambda e: str(e.get("timestamp") or ""))
     kept: list[dict[str, Any]] = []
     for entry in entries:
-        older = next((k for k in kept if _same_finding(k, entry)), None)
-        if older is None:
+        matches = [k for k in kept if _same_finding(k, entry)]
+        entry.pop("possibly_same_as", None)
+        if len(matches) > 1 and not delta._files(entry):
+            # A live result with no code to tie it to one of them: a wrong merge would
+            # hide a finding, so it stays its own, with links.
+            entry["possibly_same_as"] = [str(k["finding_fingerprint"]) for k in matches]
+            matches = []
+        if not matches:
             kept.append(entry)
             continue
+        older = matches[0]
         fp, alias = str(older["finding_fingerprint"]), str(entry["finding_fingerprint"])
         aliases = [*(older.get("aliases") or []), alias, *(entry.get("aliases") or [])]
         first = {k: older.get(k) for k in _FIRST_SEEN}
         runs = list(dict.fromkeys([*(older.get("runs") or []), *(entry.get("runs") or [])]))
+        proofs = _joined_proofs(older, entry)
         older.clear()
         older.update(
             {
                 **entry,
+                **proofs,
                 **first,
                 "finding_fingerprint": fp,
                 "aliases": [a for a in dict.fromkeys(aliases) if a != fp],
@@ -530,6 +651,9 @@ def run_docs(run_dir: Path) -> dict[str, str]:
     model = _threat_model_markdown(state_dir, f"run '{run_dir.name}'")
     if model:
         docs["threat_model.md"] = model
+    deployed = _load(state_dir / "deployment.json", {})
+    if deployed.get("environments"):
+        docs["deployment.md"] = render_deployment_markdown(deployed, f"run '{run_dir.name}'")
     for note in _load(state_dir / "notes.json", {}).values():
         if isinstance(note, dict) and note.get("category") == "wiki" and note.get("content"):
             slug = re.sub(r"[^a-z0-9]+", "-", str(note.get("title") or "").lower()).strip("-")
@@ -596,7 +720,16 @@ def seed_endpoints(run_dir: Path, known_dir: Path, label: str, changed: set[str]
         kept = {
             k: v
             for k, v in endpoint.items()
-            if k not in {"id", "recorded_by", "updated_at", "removed_by", "carried_from"}
+            # identities_seen is who sent requests in that run, not a fact about the endpoint.
+            if k
+            not in {
+                "id",
+                "recorded_by",
+                "updated_at",
+                "removed_by",
+                "carried_from",
+                "identities_seen",
+            }
         }
         carried[endpoint_id] = {
             **kept,
@@ -634,13 +767,23 @@ def update_branch(run_dir: Path, record: dict[str, Any]) -> None:
             dest / endpoint_inventory.ENDPOINTS_JSON,
             json.dumps(found, ensure_ascii=False, indent=1),
         )
-    _stamp_branch(dest, refs, run_dir.name)
+    deployed = runtime_state_dir(run_dir) / "deployment.json"
+    if deployed.is_file():
+        # The data behind deployment.md: the staleness check reads its evidence paths.
+        shutil.copyfile(deployed, dest / deployed.name)
+    _stamp_branch(dest, refs, run_dir.name, _context_refs(record))
 
 
-def _stamp_branch(dest: Path, refs: list[dict[str, Any]], run: str) -> None:
+def _stamp_branch(
+    dest: Path,
+    refs: list[dict[str, Any]],
+    run: str,
+    context_refs: list[dict[str, Any]] | None = None,
+) -> None:
     meta = {
         "branch": branch_key(refs),
         "refs": [_ref_meta(ref) for ref in refs],
+        **({"context_refs": context_refs} if context_refs else {}),
         "run": run,
         "updated": datetime.now(UTC).isoformat(),
     }
@@ -665,7 +808,7 @@ def publish(run_dir: Path, paths: list[Path]) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for path in paths:
         shutil.copyfile(path, dest / path.name)
-    _stamp_branch(dest, refs, run_dir.name)
+    _stamp_branch(dest, refs, run_dir.name, _context_refs(record))
 
 
 def write_report(record: dict[str, Any]) -> None:
@@ -831,14 +974,27 @@ def prior_findings(snaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def retest(
-    snaps: list[dict[str, Any]], changed: set[str], refs: list[dict[str, Any]]
+    snaps: list[dict[str, Any]],
+    changed: set[str],
+    refs: list[dict[str, Any]],
+    project: str | None = None,
 ) -> dict[str, str]:
-    """Prior findings whose code the changes touch: fingerprint -> the commit now under test."""
-    return {
+    """Prior findings to re-test: fingerprint -> the commit now under test.
+
+    Those whose code the changes touch, those with a closed gate whose source
+    file changed (what kept a practice from being exploitable may no longer),
+    and those on the branch whose proof went stale and was not made again.
+    """
+    found = {
         str(f.get("finding_fingerprint") or history.fingerprint(f)): commit_for(f, refs) or ""
         for f in prior_findings(snaps)
-        if _touched(json.dumps(f.get("code_locations") or []), changed)
+        if _touched(json.dumps([f.get("code_locations") or [], delta.gate_sources(f)]), changed)
     }
+    index = findings_dir(refs, project) / "vulnerabilities.json" if refs else None
+    for entry in _load(index, []) if index else []:
+        if isinstance(entry, dict) and not entry.get("remediated") and _lost_proof(entry):
+            found.setdefault(str(entry.get("finding_fingerprint")), commit_for(entry, refs) or "")
+    return found
 
 
 def _carry(

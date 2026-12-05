@@ -16,7 +16,9 @@ from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
 from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
-from strix.core.paths import run_record_path
+from strix.core.paths import run_record_path, runtime_state_dir
+from strix.report import evidence, secrets
+from strix.utils.secret_files import write_secret_text
 
 
 if TYPE_CHECKING:
@@ -116,7 +118,18 @@ def guess_language_name(code: str) -> str:
     return str(lexer.aliases[0])
 
 
+#: The instruction as typed, kept beside the agents' session store when run.json's copy
+#: is redacted. Owner-only; ``--resume`` reads it back. Never share ``.state/``.
+INSTRUCTION_STATE_FILENAME = "instruction.json"
+_INSTRUCTION_FIELDS = ("instruction", "user_instruction")
+
+
 def read_run_record(run_dir: Path) -> dict[str, Any]:
+    """``run.json``, with the instruction as the user typed it.
+
+    ``run.json`` holds the instruction with its credentials redacted; a resumed
+    run needs the real text, which :func:`write_run_record` kept under ``.state/``.
+    """
     path = run_record_path(run_dir)
     if not path.exists():
         return {}
@@ -126,10 +139,57 @@ def read_run_record(run_dir: Path) -> dict[str, Any]:
         raise RuntimeError(f"run.json at {path} is unreadable: {exc}") from exc
     if not isinstance(data, dict):
         raise TypeError(f"run.json at {path} is not an object")
+    _restore_instruction(run_dir, data)
     return data
 
 
+def _restore_instruction(run_dir: Path, record: dict[str, Any]) -> None:
+    state_path = runtime_state_dir(run_dir) / INSTRUCTION_STATE_FILENAME
+    try:
+        kept = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        kept = {}
+    for field in _INSTRUCTION_FIELDS:
+        entry = kept.get(field) if isinstance(kept, dict) else None
+        # Only the text this entry was made from: run.json may have a newer instruction.
+        if isinstance(entry, dict) and record.get(field) == entry.get("redacted"):
+            record[field] = entry.get("original")
+        elif isinstance(record.get(field), str) and secrets.REDACTED in record[field]:
+            logger.warning(
+                "%s in %s is redacted and %s does not hold its original: the run continues "
+                "without the credentials it named. Pass --instruction again to supply them.",
+                field,
+                run_record_path(run_dir),
+                state_path,
+            )
+        # A run written before redaction, or a new process: its values are registered again.
+        secrets.register_instruction_secrets(record.get(field))
+
+
 def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
+    """Write ``run.json``. Credentials typed into the instruction are redacted in it.
+
+    When that changes the instruction, the text as typed goes to
+    ``.state/instruction.json`` (mode 0600) so ``--resume`` still has it.
+    """
+    kept: dict[str, dict[str, str]] = {}
+    for field in _INSTRUCTION_FIELDS:
+        text = run_record.get(field)
+        if not isinstance(text, str):
+            continue
+        secrets.register_instruction_secrets(text)
+        redacted = secrets.scrub(text)
+        if redacted != text:
+            kept[field] = {"redacted": redacted, "original": text}
+    if kept:
+        state_path = runtime_state_dir(run_dir) / INSTRUCTION_STATE_FILENAME
+        try:
+            previous = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+        merged = {**previous, **kept} if isinstance(previous, dict) else kept
+        if merged != previous:
+            write_secret_text(state_path, json.dumps(merged, ensure_ascii=False))
     atomic_write_text(
         run_record_path(run_dir),
         json.dumps(run_record, ensure_ascii=False, indent=2, default=str),
@@ -138,11 +198,94 @@ def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
 
 def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
     path = run_dir / "penetration_test_report.md"
+    left = render_left_on_target(run_dir)
+    tested = render_environments(run_dir)
+    body = (
+        "# Security Penetration Test Report\n\n"
+        f"**Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n"
+        + (f"{tested}\n\n" if tested else "")
+        + f"{final_scan_result}\n"
+        + (f"\n{left}\n" if left else "")
+    )
     with path.open("w", encoding="utf-8") as f:
-        f.write("# Security Penetration Test Report\n\n")
-        f.write(f"**Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
-        f.write(f"{final_scan_result}\n")
+        f.write(secrets.scrub(body))
     logger.info("Saved final penetration test report to: %s", path)
+
+
+def render_environments(run_dir: Path) -> str:
+    """Where each live target sits and who said so, or "" for a run with no live target.
+
+    A tier is never printed without its source: "production (inferred)" is a
+    guess from the address and must not read as a production assessment.
+    """
+    try:
+        record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    environments = record.get("environments") if isinstance(record, dict) else None
+    rows = [e for e in environments or [] if isinstance(e, dict) and e.get("target")]
+    if not rows:
+        return ""
+    lines = [
+        "## Environments tested",
+        "",
+        "| Target | Tier | Deployed ref | Authorization |",
+        "|---|---|---|---|",
+    ]
+    lines += [
+        f"| {e['target']} | {e.get('label') or e.get('tier')} "
+        f"| {e.get('deployed_ref') or 'unknown'} "
+        f"| {str(e.get('authorization') or 'not stated').replace('|', '/')} |"
+        for e in rows
+    ]
+    return "\n".join(lines)
+
+
+def render_left_on_target(run_dir: Path) -> str:
+    """Objects the scan created on the target and did not remove, or "" when there are none.
+
+    Read from the run's test-object registry. Accounts the scan was given are
+    not listed: only what an agent registered as created.
+    """
+    try:
+        data = json.loads(
+            (runtime_state_dir(run_dir) / "test_objects.json").read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return ""
+    left = [
+        (str(identifier), entry)
+        for identifier, entry in (data.items() if isinstance(data, dict) else ())
+        if isinstance(entry, dict) and entry.get("source") == "agent" and not entry.get("removed")
+    ]
+    if not left:
+        return ""
+
+    lines = [
+        "# Left on target",
+        "",
+        f"The scan created {len(left)} object(s) on the target that it did not remove. "
+        "Remove them, or keep them knowingly.",
+        "",
+        "| Identifier | Kind | Created | By | How to remove |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [
+        "| "
+        + " | ".join(
+            _md_cell(value)
+            for value in (
+                identifier,
+                entry.get("kind"),
+                entry.get("created_at"),
+                entry.get("agent"),
+                entry.get("removal") or "not recorded",
+            )
+        )
+        + " |"
+        for identifier, entry in sorted(left)
+    ]
+    return "\n".join(lines)
 
 
 def write_vulnerabilities(
@@ -183,9 +326,14 @@ def write_vulnerabilities(
         )
     atomic_write_text(csv_path, csv_buf.getvalue())
 
+    from strix.report.verification import derived_grades
+
+    # The stored facts plus the grades derived from them, so a reader outside Strix
+    # need not re-implement the derivation. ``derived`` is dropped when loaded back.
+    graded = [{**r, "derived": derived_grades(r)} for r in vulnerability_reports]
     atomic_write_text(
         run_dir / "vulnerabilities.json",
-        json.dumps(vulnerability_reports, ensure_ascii=False, indent=2, default=str),
+        json.dumps(graded, ensure_ascii=False, indent=2, default=str),
     )
 
     if new_reports:
@@ -204,7 +352,11 @@ def atomic_write_text(path: Path, payload: str) -> None:
     ``newline=""`` disables newline translation so *payload* lands byte-for-byte:
     the CSV index carries its own ``\\r\\n`` terminators, which text mode would turn
     into ``\\r\\r\\n`` on Windows.
+
+    Every secret value the run resolved is replaced first
+    (:mod:`strix.report.secrets`), so no artifact written through here carries one.
     """
+    payload = secrets.scrub(payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -364,24 +516,62 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
 
 
 def _render_verification(report: dict[str, Any]) -> list[str]:
-    """How the system checked this finding: its PoC run, the validator, the reach claim."""
-    from strix.report.verification import DISPOSITIONS, disposition
+    """How the system checked this finding: its kind, facets, proofs, and the validator."""
+    from strix.report.proof import FIDELITY_DESCRIPTIONS, proof_fidelity
+    from strix.report.verification import (
+        DISPOSITIONS,
+        DISPUTED_TITLE,
+        disposition,
+        proof_line,
+        shown_verdict,
+    )
 
     poc = report.get("poc_verification") or {}
     val = report.get("validation") or {}
-    if not poc and not val and report.get("reachability") != "not_demonstrated":
+    facets = evidence.facets_of(report)
+    proofs = evidence.proofs_of(report)
+    if not (poc or val or facets or proofs) and report.get("reachability") != "not_demonstrated":
         return []
     band = disposition(report)
-    lines = ["## Verification\n", f"**Status:** {DISPOSITIONS.get(band, band)}"]
+    found = evidence.kind(report)
+    fidelity = proof_fidelity(report)
+    lines = [
+        "## Verification\n",
+        f"**Kind:** {found or 'disputed'}" + ("" if found else f" ({DISPUTED_TITLE})"),
+        f"**Action:** {evidence.action(report)}",
+        f"**Status:** {DISPOSITIONS.get(band, band)}",
+        f"**Fidelity:** {fidelity} ({FIDELITY_DESCRIPTIONS.get(fidelity, '')})",
+        f"**Proof (achieved / ceiling):** {proof_line(report)}",
+    ]
+    proven = evidence.positive_environments(report)
+    if proven:
+        lines.append(f"**Proven in:** {', '.join(proven)}")
+    matrix = evidence.kind_matrix(report)
+    if len(matrix) > 1:
+        per_env = ", ".join(f"{env}: {k or 'disputed'}" for env, k in matrix.items())
+        lines.append(f"**Kind by environment:** {per_env}")
+    for key, label in (
+        ("input_control", "Input control"),
+        ("exposure", "Exposure"),
+        ("precondition", "Precondition"),
+        ("input_source", "Input source"),
+        ("basis", "Basis"),
+    ):
+        if facets.get(key):
+            lines.append(f"**{label}:** {facets[key]}")
+    if report.get("facets_validator"):
+        lines.append("**Facets recorded by:** the independent validator")
+    lines += _render_gates_and_proofs(facets, proofs)
     if poc:
         lines.append(f"**System PoC run:** {poc.get('status')} — {poc.get('reason', '')}")
         if poc.get("evidence_line"):
             lines.append(f"**PoC evidence line:** `{poc['evidence_line']}`")
     if val:
+        # A weakness the validator found real but unreached is never printed as refuted.
         lines.append(
-            f"**Independent validator:** {val.get('verdict')}"
+            f"**Independent validator:** {shown_verdict(val) or val.get('verdict')}"
             + (
-                f" (weakness real: {val['claim_correct']}, reached: {val['reached']})"
+                f" (weakness real: {val['claim_correct']}, reached: {val.get('reached')})"
                 if val.get("claim_correct")
                 else ""
             )
@@ -392,6 +582,48 @@ def _render_verification(report: dict[str, Any]) -> list[str]:
         lines.append(f"**Attacker path not demonstrated:** {report.get('reachability_gap', '')}")
     lines.append("")
     return lines
+
+
+def _render_gates_and_proofs(facets: dict[str, Any], proofs: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    gates = facets.get("gates") or []
+    if gates:
+        lines += ["", "| Gate | Kind | State | Environment | Source | Verified by |"]
+        lines.append("|---|---|---|---|---|---|")
+        lines += [
+            "| "
+            + " | ".join(
+                _md_cell(gate.get(key))
+                for key in ("name", "kind", "state", "environment", "source", "verified_by")
+            )
+            + " |"
+            for gate in gates
+        ]
+        lines.append("")
+    if proofs:
+        lines += ["", "| Environment | Result | Commit | Position | Safety | Date |"]
+        lines.append("|---|---|---|---|---|---|")
+        for proof in proofs:
+            # The tier is never printed without who said so; a pre-proofs record has no source.
+            source = proof.get("environment_source")
+            environment = f"{proof.get('environment') or 'code'}" + (
+                f" ({source})" if source else ""
+            )
+            cells = [
+                environment,
+                proof.get("result"),
+                str(proof.get("commit") or "")[:12],
+                proof.get("position"),
+                proof.get("safety"),
+                str(proof.get("at") or "")[:10],
+            ]
+            lines.append("| " + " | ".join(_md_cell(c) for c in cells) + " |")
+        lines.append("")
+    return lines
+
+
+def _md_cell(value: Any) -> str:
+    return " ".join(str(value or "").split()).replace("|", "\\|") or "-"
 
 
 def render_update_history(history: Any) -> list[str]:

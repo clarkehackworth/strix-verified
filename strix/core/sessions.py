@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class _PooledConnectionSession(SQLiteSession):
-    @contextmanager
+    @contextlib.contextmanager
     def _locked_connection(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
             if self._closed:
@@ -42,6 +42,11 @@ class _PooledConnectionSession(SQLiteSession):
 
 def open_agent_session(agent_id: str, path: Path) -> SQLiteSession:
     path.parent.mkdir(parents=True, exist_ok=True)
+    # The conversations hold the credentials the agents were given, unredacted, because a
+    # resumed agent needs them. Owner-only; SQLite gives its journal files the same mode.
+    with contextlib.suppress(OSError):
+        path.touch(mode=0o600, exist_ok=True)
+        path.chmod(0o600)
     return _PooledConnectionSession(session_id=agent_id, db_path=path)
 
 

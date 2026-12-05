@@ -12,6 +12,10 @@ The contract (also stated in the report tool's docstring):
   legitimate user) and print ``STRIX_POC_CONTROL: ok`` when it shows the
   effect is absent, or ``STRIX_POC_CONTROL: failed`` when it does not;
 - print ``STRIX_POC_EVIDENCE: <one line>`` once the security effect is seen;
+- optionally print ``STRIX_POC_POSITION: unauthenticated`` or
+  ``STRIX_POC_POSITION: identity:<name>`` (who the exploit ran as) and
+  ``STRIX_POC_SAFETY: read_only | mutating | destructive`` (what it does to the
+  target). A PoC with no safety line is treated as ``mutating``;
 - exit ``0`` when demonstrated, ``3`` when not demonstrated, ``4`` when a
   precondition is unmet (target down, credential missing). Other exit codes,
   including ``1`` (any uncaught crash), mean the PoC itself broke.
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import time
 import uuid
 from datetime import UTC, datetime
@@ -35,6 +40,25 @@ logger = logging.getLogger(__name__)
 START_MARKER = "STRIX_POC_START"
 EVIDENCE_MARKER = "STRIX_POC_EVIDENCE:"
 CONTROL_MARKER = "STRIX_POC_CONTROL:"
+POSITION_MARKER = "STRIX_POC_POSITION:"
+SAFETY_MARKER = "STRIX_POC_SAFETY:"
+SAFETY_CLASSES = ("read_only", "mutating", "destructive")
+_DECLARED_RE = re.compile(r"STRIX_POC_(POSITION|SAFETY):\s*([A-Za-z_]+(?::[\w.@-]+)?)")
+
+
+def declared_markers(poc_script_code: str) -> dict[str, str]:
+    """Position and safety a PoC declares, read from its source before it runs.
+
+    A production run decides whether to re-run a PoC from this, so it cannot
+    depend on output. No safety line means ``mutating``: the careful reading.
+    """
+    found = {kind.lower(): value.lower() for kind, value in _DECLARED_RE.findall(poc_script_code)}
+    safety = found.get("safety")
+    return {
+        "position": found.get("position") or "unauthenticated",
+        "safety": safety if safety in SAFETY_CLASSES else "mutating",
+    }
+
 
 EXIT_DEMONSTRATED = 0
 EXIT_NOT_DEMONSTRATED = 3
@@ -110,11 +134,18 @@ def classify_poc_run(exit_code: int, output: str) -> dict[str, Any]:
     started = START_MARKER in output
     evidence = None
     control = None
+    position = None
+    safety = None
     for line in output.splitlines():
         if line.startswith(EVIDENCE_MARKER) and evidence is None:
             evidence = line[len(EVIDENCE_MARKER) :].strip()[:500]
         elif line.startswith(CONTROL_MARKER):
             control = line[len(CONTROL_MARKER) :].strip().lower() or None
+        elif line.startswith(POSITION_MARKER):
+            position = line[len(POSITION_MARKER) :].strip()[:120] or None
+        elif line.startswith(SAFETY_MARKER):
+            declared = line[len(SAFETY_MARKER) :].strip().lower()
+            safety = declared if declared in SAFETY_CLASSES else None
 
     if not started:
         status = "no_contract"
@@ -143,6 +174,8 @@ def classify_poc_run(exit_code: int, output: str) -> dict[str, Any]:
         "exit_code": exit_code,
         "evidence_line": evidence,
         "control": control,
+        "position": position,
+        "safety": safety,
     }
 
 

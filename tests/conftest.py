@@ -10,13 +10,18 @@ import os
 # upstream published today. Set before anything imports litellm.
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from strix.config import loader
 from strix.config.settings import TierSettings, VerificationSettings
 from strix.interface.tui import approval_history
+from strix.report import secrets
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @pytest.fixture(autouse=True)
@@ -121,3 +126,10 @@ def _isolate_approval_history(
     monkeypatch.setattr(
         approval_history, "HISTORY_DIR", tmp_path_factory.mktemp("approval-history")
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_secrets() -> Iterator[None]:
+    """The secret registry is process-wide, so one test's values would redact another's output."""
+    yield
+    secrets.clear()

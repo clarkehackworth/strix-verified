@@ -9,6 +9,7 @@ asks for, enforced on a list the agents did not choose.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -20,7 +21,9 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.evidence import validate_facets
 from strix.report.writer import atomic_write_text
+from strix.tools.static_candidates.callgraph import facets_hint
 from strix.tools.static_candidates.prepass import (
     cache_key,
     load_closure_cache,
@@ -117,6 +120,8 @@ def seed_candidates(
                     carried_from=prior.get("run_id"),
                     closed_at=prior.get("closed_at"),
                 )
+                if prior.get("facets"):
+                    entry["facets"] = prior["facets"]
                 carried += 1
             _candidates[cid] = entry
         _meta.update(
@@ -143,6 +148,34 @@ def _due_for_recheck(key: str, run_id: str | None) -> bool:
     """Pick about one carried closure in five, a different fifth each run."""
     digest = hashlib.sha256(f"{key}|{run_id}".encode()).digest()
     return digest[0] % _RECHECK_ONE_IN == 0
+
+
+def refresh_facets_hints(endpoints: list[dict[str, Any]] | None = None) -> int:
+    """Recompute every candidate's ``facets_hint`` against the endpoint inventory.
+
+    Run after the inventory is seeded and again whenever candidates are listed:
+    the inventory is built after the pre-pass, and an agent recording an
+    endpoint's auth sharpens the hint. Returns how many candidates carry one.
+    """
+    if endpoints is None:
+        from strix.tools.endpoints.tools import get_endpoints
+
+        endpoints = get_endpoints()
+    hinted = 0
+    with _lock:
+        changed = False
+        for cand in _candidates.values():
+            hint = facets_hint(cand, endpoints)
+            if hint != cand.get("facets_hint"):
+                changed = True
+                if hint is None:
+                    cand.pop("facets_hint", None)
+                else:
+                    cand["facets_hint"] = hint
+            hinted += hint is not None
+        if changed:
+            _persist_locked()
+    return hinted
 
 
 def get_static_candidates() -> list[dict[str, Any]]:
@@ -176,17 +209,37 @@ def _report_exists(report_id: str) -> bool:
     )
 
 
+def _facets_per_candidate(ids: list[str], raw: Any, errors: list[str]) -> dict[str, dict[str, Any]]:
+    """Validated facets by candidate id. ``raw`` is one facets object or ``{id: facets}``."""
+    if raw in (None, "", {}):
+        return {}
+    per_id = isinstance(raw, dict) and all(str(k).upper().startswith("SC-") for k in raw)
+    out: dict[str, dict[str, Any]] = {}
+    for cid in ids:
+        facets, problems = validate_facets(raw.get(cid) if per_id else raw)
+        errors.extend(f"{cid}: {p}" if per_id else p for p in problems if p not in errors)
+        if facets:
+            out[cid] = facets
+    if per_id:
+        stray = sorted(set(raw) - set(ids))
+        if stray:
+            errors.append(f"facets given for id(s) not being closed: {', '.join(stray[:10])}")
+    return out
+
+
 def _close_impl(
     ids: list[str],
     state: str,
     evidence: str,
     report_id: str | None,
     agent_id: str | None,
+    facets: Any = None,
 ) -> dict[str, Any]:
     state = (state or "").strip().lower()
     evidence = (evidence or "").strip()
     report_id = (report_id or "").strip() or None
     errors: list[str] = []
+    established = _facets_per_candidate(ids, facets, errors)
     if state not in _STATES:
         errors.append(f"state must be one of {sorted(_STATES)}")
     if len(evidence) < _MIN_EVIDENCE_CHARS:
@@ -224,8 +277,13 @@ def _close_impl(
             )
             cand.pop("carried_from", None)
             cand.pop("recheck_of", None)
+            # What the agent established replaces the static starting value.
+            cand.pop("facets", None)
+            if cid in established:
+                cand["facets"] = established[cid]
             if cache is not None and cand.get("cache_key"):
                 cache[cand["cache_key"]] = {
+                    **({"facets": established[cid]} if cid in established else {}),
                     "state": state,
                     "evidence": evidence[:2000],
                     "run_id": _meta.get("run_id"),
@@ -240,6 +298,29 @@ def _close_impl(
     return {"success": True, "closed": ids, "state": state, "open_remaining": remaining}
 
 
+#: One line per derived field, sent only when a listed candidate carries it.
+_FIELD_NOTES = (
+    (
+        "facets_hint",
+        "facets_hint is a starting value from the call graph and the endpoint inventory, not a "
+        "finding: your evidence overrides it (a hint marked weak means only that no caller was "
+        "found). Pass the facets you establish to close_static_candidates.",
+    ),
+    (
+        "component_reach",
+        "component_reach is how far the pre-pass got for a dependency (present < shipped < "
+        "imported); symbol_called and beyond are yours to establish. component_hint is a lead "
+        "to confirm, not a verdict.",
+    ),
+    (
+        "deepen",
+        "deepen=false: this scan mode does not take that dependency past `imported`. Close it "
+        "at the component_reach shown instead of tracing the vulnerable symbol. deepen=true: "
+        "establish whether the vulnerable function is called and attacker-reachable.",
+    ),
+)
+
+
 @function_tool(timeout=30)
 async def list_static_candidates(
     ctx: RunContextWrapper,
@@ -248,8 +329,11 @@ async def list_static_candidates(
 ) -> str:
     """List static-analysis candidates the system found before the scan started.
 
-    The runner ran opengrep (taint mode), gitleaks and trivy over the source
-    and grouped the hits (one candidate per rule and file). Raw output is in
+    The runner ran opengrep (taint mode), gitleaks and trivy (dependency
+    advisories and configuration checks) over the source and grouped the hits
+    (one candidate per rule and file). ``notes`` in the result explains the
+    derived fields a candidate may carry (``facets_hint``, ``component_reach``,
+    ``deepen``). Raw output is in
     ``/workspace/.source-aware/``. Every candidate must be closed with
     ``close_static_candidates`` before ``finish_scan`` is accepted.
 
@@ -258,6 +342,7 @@ async def list_static_candidates(
         page: 1-indexed, 25 per page.
     """
     del ctx
+    await asyncio.to_thread(refresh_facets_hints)
     wanted = (state or "open").strip().lower()
     rows = [c for c in get_static_candidates() if wanted == "all" or c.get("state") == wanted]
     start = max(0, (max(1, page) - 1) * _PAGE_SIZE)
@@ -277,11 +362,23 @@ async def list_static_candidates(
                 "advisories",
                 "state",
                 "carried_from",
+                "class",
                 "reach",
                 "entry_path",
+                "entry_kind",
+                "graph_coverage",
+                "facets_hint",
+                "facets",
+                "scope",
+                "relationship",
+                "imported",
+                "import_sites",
+                "component_reach",
+                "component_hint",
+                "deepen",
                 "recheck_of",
             )
-            if c.get(k) not in (None, [], "")
+            if c.get(k) is not None and c.get(k) != [] and c.get(k) != ""
         }
         for c in rows[start : start + _PAGE_SIZE]
     ]
@@ -291,6 +388,7 @@ async def list_static_candidates(
             "total": len(rows),
             "page": page,
             "candidates": shown,
+            "notes": [n for key, n in _FIELD_NOTES if any(key in row for row in shown)],
             "summary": static_summary(),
         },
         ensure_ascii=False,
@@ -298,13 +396,15 @@ async def list_static_candidates(
     )
 
 
-@function_tool(timeout=30)
+# Not strict: ``facets`` is a free-form object, as on the reporting tools.
+@function_tool(timeout=30, strict_mode=False)
 async def close_static_candidates(
     ctx: RunContextWrapper,
     ids: list[str],
     state: str,
     evidence: str,
     report_id: str | None = None,
+    facets: dict[str, Any] | None = None,
 ) -> str:
     """Close one or more static candidates with exactly one explicit state.
 
@@ -321,6 +421,12 @@ async def close_static_candidates(
             misfire: say which).
         evidence: What you checked and what you saw.
         report_id: Required with ``confirmed``.
+        facets: Optional. What you established about reachability, in the same
+            shape as a finding's facets (``input_control``, ``exposure``,
+            ``precondition``, ``gates``, ``input_source``, ``basis``). It
+            replaces the candidate's ``facets_hint``. One object applies to
+            every id in the call; ``{"SC-0001": {...}, "SC-0002": {...}}``
+            gives each its own.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     agent_id = inner.get("agent_id")
@@ -330,5 +436,6 @@ async def close_static_candidates(
         evidence,
         report_id,
         agent_id if isinstance(agent_id, str) else None,
+        facets,
     )
     return json.dumps(result, ensure_ascii=False, default=str)

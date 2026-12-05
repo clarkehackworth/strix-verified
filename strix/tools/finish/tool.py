@@ -85,6 +85,13 @@ def _do_finish(
         return result
 
 
+def _preflight_failed() -> bool:
+    from strix.report.state import get_global_report_state
+
+    state = get_global_report_state()
+    return bool(state and state.run_record.get("preflight_failed"))
+
+
 def _open_static_candidates_refusal(coordinator: Any) -> dict[str, Any] | None:
     """Refuse to finish while static candidates are open, unless the budget forced the end."""
     from strix.tools.static_candidates.tools import open_candidate_ids
@@ -105,6 +112,55 @@ def _open_static_candidates_refusal(coordinator: Any) -> dict[str, Any] | None:
         ),
         "open_static_candidates": open_ids[:25],
     }
+
+
+def _left_on_target_refusal(coordinator: Any) -> dict[str, Any] | None:
+    """On production, refuse to finish while a created object is neither removed nor acknowledged.
+
+    Off with ``STRIX_COVERAGE_GATE=0``, like the other finish checks, and when
+    the budget forced the end: the report then lists what was left.
+    """
+    from strix.config import load_settings
+    from strix.report.state import get_global_report_state
+    from strix.tools.test_objects.tools import left_on_target
+
+    state = get_global_report_state()
+    environments = (getattr(state, "run_record", None) or {}).get("environments") or []
+    production = [
+        env
+        for env in environments
+        if isinstance(env, dict) and env.get("restricted") and env.get("tier") == "production"
+    ]
+    if not production or not load_settings().verification.coverage_gate:
+        return None
+    if coordinator is not None and (coordinator.reserve_stopped or coordinator.budget_stopped):
+        return None
+    left = left_on_target()
+    if not left:
+        return None
+    return {
+        "success": False,
+        "scan_completed": False,
+        "error": (
+            f"{len(left)} object(s) this scan created are still on a production target "
+            f"({production[0].get('target')}). Remove each one and record it with "
+            "mark_test_object_removed (with the evidence), or, when it cannot be removed, "
+            "record why with acknowledge_test_object_left."
+        ),
+        "left_on_target": left[:25],
+    }
+
+
+def _record_left_on_target() -> None:
+    """Put what the scan left behind in ``run.json``, for the report's "Left on target" list."""
+    from strix.report.state import get_global_report_state
+    from strix.tools.test_objects.tools import left_on_target
+
+    state = get_global_report_state()
+    left = left_on_target(include_acknowledged=True)
+    if state is not None and (left or "left_on_target" in state.run_record):
+        state.run_record["left_on_target"] = left
+        state.save_run_data()
 
 
 _RECHECK_HINT = (
@@ -138,11 +194,16 @@ async def _blockers(inner: dict[str, Any], *, advance: bool) -> dict[str, Any] |
             "active_agents": active_agents,
         }
 
-    static_refusal = _open_static_candidates_refusal(coordinator)
+    # A scan ended by a failed preflight tested nothing, so it owes no review of the
+    # static candidates: holding it open would only spend the budget it is trying to save.
+    static_refusal = None if _preflight_failed() else _open_static_candidates_refusal(coordinator)
     if static_refusal is not None:
         return static_refusal
     if parent_id is not None:
         return None
+    left_refusal = _left_on_target_refusal(coordinator)
+    if left_refusal is not None:
+        return left_refusal
 
     facts, cost = await gather_facts(inner)
     if phases.active():
@@ -165,8 +226,9 @@ async def check_finish(ctx: RunContextWrapper) -> str:
     """Check whether ``finish_scan`` would be accepted, without writing the report.
 
     **Root-agent only.** Runs the system checks ``finish_scan`` runs (agents
-    still active, open static candidates, phase checks, risk classes and
-    endpoints without a disposition) and changes nothing. Call it before you
+    still active, open static candidates, objects left on a production target,
+    phase checks, risk classes and endpoints without a disposition) and changes
+    nothing. Call it before you
     write the report and again after each round of fixes; call ``finish_scan``
     only once this returns ``ready``. A refused ``finish_scan`` costs the whole
     report text; this costs nothing.
@@ -474,6 +536,8 @@ async def finish_scan(
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
     )
+    if result.get("success") and parent_id is None:
+        _record_left_on_target()
     if result.get("success") and out_of_scope is not None:
         _record_scope_audit(out_of_scope)
         if out_of_scope:

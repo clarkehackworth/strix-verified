@@ -25,6 +25,41 @@ _CRYPTO_RISK = "cryptographic weakness"
 
 _MAX_SINKS_PER_KIND = 12
 
+#: The one row a run with identity pairs to test gets for standing changes.
+STATE_CHANGE_SURFACE = "identity state change: access after revocation or role downgrade"
+# Worded to match no risk class's phrasings: closing this row not_applicable must
+# not disposition "access control" for the whole scan.
+_STATE_CHANGE_RISK = "stale standing after revocation or role downgrade"
+
+
+def state_change_row(identities: list[str]) -> dict[str, str]:
+    """The system-opened row for "does access outlive the standing it came from". Pure."""
+    return {
+        "surface": STATE_CHANGE_SURFACE,
+        "risk_area": _STATE_CHANGE_RISK,
+        "outcome": "needs_follow_up",
+        "evidence": (
+            f"Opened by the system: this run declares {', '.join(identities)}. Test whether "
+            "access persists after a member is removed, a role is downgraded, or a session's "
+            "grant is revoked (old tokens, open sessions, cached permissions). The test "
+            "changes an identity's own standing, so lease every identity involved in one "
+            "acquire_resources call and register the restore step (re-invite, role back) "
+            "before you make the change, then run it once the test is done. Move this row "
+            "with update_coverage: the result, not_applicable with the reason (no "
+            "membership or role can be changed), or blocked saying what stops it."
+        ),
+    }
+
+
+def open_state_change(entries: list[dict[str, Any]]) -> list[str]:
+    """The state-change row while nobody has given it a disposition."""
+    return [
+        f"{entry.get('surface')} [{entry.get('entry_id')}]"
+        for entry in entries
+        if entry.get("outcome") == "needs_follow_up"
+        and entry.get("surface") == STATE_CHANGE_SURFACE
+    ]
+
 
 def manifest_rows(manifests: list[str]) -> list[dict[str, str]]:
     """One coverage row per dependency manifest. Pure."""
@@ -38,7 +73,10 @@ def manifest_rows(manifests: list[str]) -> list[dict[str, str]]:
                 "(cross-check the static/trivy candidates, which can miss a lockfile they do "
                 "not parse) and for supply-chain risks — typosquatted or confusable names, an "
                 "unexpected registry or scope, lockfile-integrity mismatches, install-time "
-                "scripts. Move this row with update_coverage once reviewed."
+                "scripts. A dependency candidate's component_reach says how far the pre-pass "
+                "got (present, shipped, imported), and deepen says whether this scan mode "
+                "expects you to trace the vulnerable symbol past that or close it there. Move "
+                "this row with update_coverage once reviewed."
             ),
         }
         for path in manifests

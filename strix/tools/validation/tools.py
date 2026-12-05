@@ -21,7 +21,10 @@ logger = logging.getLogger(__name__)
 
 VALIDATION_REPORT_KEY = "validation_report_id"
 
-_VERDICTS = frozenset({"confirmed", "refuted", "inconclusive"})
+# ``refuted`` says the weakness is not real. ``unreached`` says it is real and the
+# attacker path is closed. Records written before ``unreached`` existed carry
+# that second meaning as refuted + claim_correct=yes, and are still read that way.
+_VERDICTS = frozenset({"confirmed", "refuted", "unreached", "inconclusive"})
 _AXES = frozenset({"yes", "no", "unclear"})
 
 # What the validator sees. Everything else on the report is the reporter's
@@ -40,6 +43,7 @@ _CLAIM_FIELDS = (
     "http_exchange_ids",
     "reachability",
     "reachability_gap",
+    "facets",
 )
 
 VALIDATOR_PROMPT = """You are a VALIDATOR agent in an authorized security assessment.
@@ -70,19 +74,36 @@ second time: do NOT execute it. Judge from the cited proxy exchanges and the cod
 Verdicts:
 - confirmed: you reproduced the security effect yourself and found no control
   that defeats it.
-- refuted: you can point to the specific reason the claim is wrong (the control
-  at a location, the response that shows the effect is absent, the control case
-  showing the same behavior). Name it in the evidence.
+- refuted: the weakness itself is not real (claim_correct "no"), and you can
+  point to the specific reason (the control at a location, the response that
+  shows the effect is absent, the control case showing the same behavior). Name
+  it in the evidence.
+- unreached: the weakness is real (claim_correct "yes") but no attacker reaches
+  it (reached "no"). Name the closed gate, guard or trusted-only source and
+  where it is. Never record this as refuted.
 - inconclusive: you could neither reproduce nor refute it. Say what blocked you.
 
 A finding is not refuted because the behavior looks intended, seeded or "by
-design": refute only when the exposure or effect it claims is absent or cannot be
-reached. If the effect is real but the severity is overstated, confirm it and say
-so in the reasoning.
+design": refute only when the exposure or effect it claims is absent. If the
+effect is real but the severity is overstated, confirm it and say so in the
+reasoning.
 
 Judge whether the weakness is real separately from whether an attacker can reach
-it. A finding filed with reachability "not_demonstrated" claims only the
-weakness: confirm it if the weakness is real, and report reach in `reached`.
+it. A finding filed with reachability "not_demonstrated" or a `facets.precondition`
+other than "perimeter" claims only the weakness: confirm it if the weakness is
+real, and report reach in `reached`.
+
+Facets: pass `facets` (input_control, exposure, precondition, gates,
+input_source) with what you established yourself. Try to refute the filer's
+first: against "perimeter" look for the gate or the operator-only source,
+against a practice look for the untrusted path that still reaches it. Rules:
+- operator-supplied values (config, env, flags, credentials) are not attacker input;
+- any external caller triggers it and only an operator credential bounds the
+  damage: still "perimeter";
+- a gated path is a practice: does untrusted input reach it on a default deployment?
+- reached only by an error, cleanup or timeout the attacker cannot trigger: "failure";
+- `existence` needs a real embedded value; visible in source is not exposed;
+- missing authorization needs a stated expectation that the operation is restricted.
 
 Stay on this one finding. Do not hunt for new vulnerabilities, file reports, or
 spawn agents. Missing information is not proof of safety, and a failed attempt
@@ -123,6 +144,39 @@ def validator_task(report: dict[str, Any]) -> str:
     return text
 
 
+def _claims_practice(report: dict[str, Any]) -> bool:
+    """Whether the filer said no attacker reaches this (facets, or the older reach field)."""
+    precondition = (report.get("facets") or {}).get("precondition")
+    if precondition:
+        return bool(precondition != "perimeter")
+    return report.get("reachability") == "not_demonstrated"
+
+
+def _verdict_errors(verdict: str, claim_correct: str, reached: str) -> list[str]:
+    errors: list[str] = []
+    if verdict not in _VERDICTS:
+        errors.append(f"verdict must be one of {sorted(_VERDICTS)}")
+    for name, value in (("claim_correct", claim_correct), ("reached", reached)):
+        if value not in _AXES:
+            errors.append(f"{name} must be one of {sorted(_AXES)}")
+    if verdict == "confirmed" and claim_correct != "yes":
+        errors.append("a 'confirmed' verdict requires claim_correct='yes'")
+    if verdict == "refuted" and claim_correct == "yes":
+        errors.append(
+            "'refuted' means the weakness itself is not real. For a real weakness an "
+            "attacker cannot reach, record verdict='unreached' (claim_correct='yes', "
+            "reached='no')"
+        )
+    elif verdict == "refuted" and claim_correct != "no":
+        errors.append(
+            "a 'refuted' verdict requires claim_correct='no'; use 'inconclusive' when "
+            "you cannot say whether the weakness is real"
+        )
+    if verdict == "unreached" and (claim_correct, reached) != ("yes", "no"):
+        errors.append("an 'unreached' verdict requires claim_correct='yes' and reached='no'")
+    return errors
+
+
 def _do_record(  # noqa: PLR0912
     *,
     assigned_report_id: str | None,
@@ -133,7 +187,9 @@ def _do_record(  # noqa: PLR0912
     reached: str,
     reasoning: str,
     evidence: str,
+    facets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    from strix.report.evidence import validate_facets
     from strix.report.state import get_global_report_state
 
     report_id = (report_id or "").strip()
@@ -145,22 +201,29 @@ def _do_record(  # noqa: PLR0912
         errors.append("Only validator agents can record a validation verdict")
     elif report_id != assigned_report_id:
         errors.append(f"You were assigned {assigned_report_id}, not {report_id!r}")
-    if verdict not in _VERDICTS:
-        errors.append(f"verdict must be one of {sorted(_VERDICTS)}")
-    for name, value in (("claim_correct", claim_correct), ("reached", reached)):
-        if value not in _AXES:
-            errors.append(f"{name} must be one of {sorted(_AXES)}")
-    if verdict == "confirmed" and claim_correct != "yes":
-        errors.append("a 'confirmed' verdict requires claim_correct='yes'")
-    if verdict == "refuted" and claim_correct == "yes" and reached != "no":
-        errors.append("'refuted' with claim_correct='yes' needs reached='no' (say why)")
+    errors.extend(_verdict_errors(verdict, claim_correct, reached))
+    facets, facet_errors = validate_facets(facets)
+    errors.extend(facet_errors)
     if not (reasoning or "").strip() or not (evidence or "").strip():
         errors.append("reasoning and evidence are both required")
+    state = get_global_report_state()
+    filed = next(
+        (r for r in (state.vulnerability_reports if state else []) if r.get("id") == report_id),
+        None,
+    )
+    if filed is not None and verdict != "refuted" and not facets and _claims_practice(filed):
+        # "Not exploitable today" is the claim most costly to get wrong, so the
+        # independent check has to cover it, not only whether the weakness exists.
+        errors.append(
+            "This finding was filed as not exploitable today (a practice). Record `facets` "
+            "with what YOU established about input_control, exposure and precondition: try "
+            "to reach it first. If you reached it, say precondition 'perimeter'; if not, "
+            "give the closed gate and its source or the input_source."
+        )
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
 
-    state = get_global_report_state()
-    record = {
+    record: dict[str, Any] = {
         "verdict": verdict,
         "claim_correct": claim_correct,
         "reached": reached,
@@ -169,6 +232,12 @@ def _do_record(  # noqa: PLR0912
         "validator_agent_id": agent_id,
         "recorded_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
     }
+    # Kept beside the filer's facets, never over them: which one decides the
+    # kind is the reader's call. With a panel, the last validator's are on the report.
+    observed: dict[str, Any] = {}
+    if facets:
+        record["facets"] = facets
+        observed["facets_validator"] = facets
     if state is None:
         return {"success": False, "error": f"Report {report_id} not found"}
     report = next((r for r in state.vulnerability_reports if r.get("id") == report_id), None)
@@ -195,16 +264,16 @@ def _do_record(  # noqa: PLR0912
             from strix.report.verification import aggregate_verdicts
 
             update["aggregate"] = aggregate_verdicts({"validators": validators})
-        if not state.set_system_fields(report_id, {"validation": update}):
+        if not state.set_system_fields(report_id, {"validation": update, **observed}):
             return {"success": False, "error": f"Report {report_id} not found"}
-    elif not state.set_system_fields(report_id, {"validation": record}):
+    elif not state.set_system_fields(report_id, {"validation": record, **observed}):
         # Single-validator mode (backwards compat)
         return {"success": False, "error": f"Report {report_id} not found"}
     logger.info("Validation verdict for %s: %s", report_id, verdict)
     return {"success": True, "report_id": report_id, "verdict": verdict}
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=30, strict_mode=False)
 async def record_validation_verdict(
     ctx: RunContextWrapper,
     report_id: str,
@@ -213,12 +282,14 @@ async def record_validation_verdict(
     reached: str,
     reasoning: str,
     evidence: str,
+    facets: dict[str, Any] | None = None,
 ) -> str:
     """Record your verdict on the finding you were assigned. Call once, then agent_finish.
 
     Args:
         report_id: The finding id from your task.
-        verdict: ``confirmed``, ``refuted``, or ``inconclusive``.
+        verdict: ``confirmed``, ``refuted`` (the weakness is not real),
+            ``unreached`` (real, but no attacker path), or ``inconclusive``.
         claim_correct: Is the weakness real? ``yes`` / ``no`` / ``unclear``.
         reached: Did you see an attacker reach it? ``yes`` / ``no`` /
             ``unclear``. Independent of ``claim_correct``.
@@ -226,6 +297,11 @@ async def record_validation_verdict(
         evidence: What you ran and observed: commands, request/response
             excerpts, the control case result, or the code location of the
             control that refutes the claim.
+        facets: Optional object with what you established:
+            ``input_control``, ``exposure``, ``precondition``, ``gates``
+            (``{"name", "state", "source"}``), ``input_source``. A
+            ``precondition`` other than ``perimeter`` needs a closed gate
+            with its ``source``, or ``input_source``.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     result = _do_record(
@@ -237,5 +313,6 @@ async def record_validation_verdict(
         reached=reached,
         reasoning=reasoning,
         evidence=evidence,
+        facets=facets,
     )
     return json.dumps(result, ensure_ascii=False, default=str)

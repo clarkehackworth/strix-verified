@@ -11,17 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import unicodedata
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from strix.config import Settings, codex, load_settings
+from strix.config import Settings, codex, load_settings, run_config
 from strix.core.paths import run_dir_for
 from strix.interface import git_state
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
     collect_local_sources,
+    context_local_sources,
     dedupe_local_targets,
     derive_local_base_name,
     generate_run_name,
@@ -256,6 +259,9 @@ def prepare_run(args: argparse.Namespace) -> None:
             cloned_path = clone_repository(repo_url, args.run_name, dest_name)
             target_info["details"]["cloned_repo_path"] = cloned_path
 
+    args.environments = pin_deployed_refs(args)
+    for record in args.environments:
+        probe_version(record)
     git_state.before_sources(args)  # fork hook: --ref, recorded commits
     args.local_sources = collect_local_sources(args.targets_info)
     args.local_sources.extend(stage_api_specs(args.targets_info, args.run_name))
@@ -273,6 +279,7 @@ def prepare_run(args: argparse.Namespace) -> None:
             args.instruction = diff_scope.instruction_block
 
     attach_workspace_mount(args)
+    attach_context_sources(args)
     _persist_run_record(args)
     git_state.after_persist(args)  # fork hook: --since, commits into run.json
 
@@ -298,6 +305,130 @@ def attach_workspace_mount(args: argparse.Namespace) -> None:
         }
     )
     args.local_sources = local_sources
+
+
+def attach_context_sources(args: argparse.Namespace) -> None:
+    """Mount the run config's ``context`` sources read-only, without making them targets.
+
+    Attached where the workspace mount is, for the same reasons: after diff-scope
+    resolution, and outside ``targets_info``.
+    """
+    entries = run_config.current().get("context") or []
+    if not entries:
+        return
+    local_sources = list(getattr(args, "local_sources", None) or [])
+    local_sources.extend(context_local_sources(entries, run_config.base_dir(), local_sources))
+    args.local_sources = local_sources
+
+
+def _asset_code_target(
+    targets_info: list[dict[str, Any]], asset_name: str | None
+) -> tuple[dict[str, Any], str] | None:
+    """The code target that is ``asset_name``'s source, with the path of its checkout."""
+    asset = next(
+        (a for a in run_config.current().get("assets") or [] if a.get("name") == asset_name), None
+    )
+    source = run_config.source_target(asset, run_config.base_dir()) if asset else ""
+    if not source:
+        return None
+    for target in targets_info:
+        details = target.get("details") or {}
+        if target.get("type") == "repository" and details.get("target_repo") == source:
+            if details.get("cloned_repo_path"):
+                return target, str(details["cloned_repo_path"])
+        elif target.get("type") == "local_code" and details.get("target_path"):
+            path = str(details.get("source_repo") or details["target_path"])
+            if Path(path).resolve() == Path(source).resolve():
+                return target, path
+    return None
+
+
+def pin_deployed_refs(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """Scan what is deployed: point an asset's source at its environment's ``deployed_ref``.
+
+    A proof belongs to a version, so the white-box side of a live run reads the
+    commit that is running, from its own checkout (the ``--ref`` machinery). An
+    explicit ``--ref`` wins. Each live target's record says which commit was
+    scanned and whether the working tree is somewhere else. Returns the records.
+    """
+    records = run_config.environment_records(args.targets_info)
+    user_ref = getattr(args, "ref", None)
+    scanned: dict[str, str] = {}  # checkout path -> commit the run reads
+    for record in records:
+        deployed = record.get("deployed_ref")
+        found = _asset_code_target(args.targets_info, record.get("asset"))
+        if not deployed or found is None:
+            continue
+        target, path = found
+        head = git_state.resolve_ref(path)[1]
+        if not head:
+            record["source_ref"] = {"note": "the asset's source is not a git repository"}
+            continue
+        try:
+            deployed_sha: str | None = git_state.resolve_ref(path, str(deployed))[1]
+        except ValueError as exc:
+            if not user_ref:
+                raise ValueError(
+                    f"deployed_ref of {record['asset']} ({record['tier']}): {exc}"
+                ) from None
+            deployed_sha = None
+        dirty = bool(
+            git_state._git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+        )
+        info: dict[str, Any] = {
+            "deployed_sha": deployed_sha,
+            "working_tree_sha": head,
+            "working_tree_differs": dirty or head != deployed_sha,
+        }
+        if user_ref:
+            info["scanned"] = "--ref"
+            try:
+                info["scanned_sha"] = git_state.resolve_ref(path, user_ref)[1]
+            except ValueError:  # before_sources reports the bad --ref
+                info["scanned_sha"] = None
+        else:
+            if path not in scanned:
+                if info["working_tree_differs"]:
+                    git_state.materialize_ref([target], str(deployed), args.run_name)
+                    scanned[path] = str(deployed_sha)
+                else:
+                    scanned[path] = head
+            info["scanned"] = "deployed_ref" if scanned[path] == deployed_sha else "other"
+            info["scanned_sha"] = scanned[path]
+        info["matches_deployed"] = bool(deployed_sha) and info["scanned_sha"] == deployed_sha
+        record["source_ref"] = info
+    return records
+
+
+def _same_version(observed: str, deployed: str) -> bool:
+    a, b = observed.strip().lower().removeprefix("v"), deployed.strip().lower().removeprefix("v")
+    short, long = sorted((a, b), key=len)
+    # A short commit hash names the same commit as the full one.
+    return a == b or (len(short) >= 7 and long.startswith(short))
+
+
+def probe_version(record: dict[str, Any]) -> None:
+    """Read the running version once (``version_url`` + ``version_pattern``). Never fatal."""
+    url, pattern = record.get("version_url"), record.get("version_pattern")
+    if not url or not pattern:
+        return
+    probe: dict[str, Any] = {"url": url, "at": datetime.now(UTC).isoformat()}
+    try:
+        import requests
+
+        response = requests.get(str(url), timeout=5, headers={"User-Agent": "strix"})
+        match = re.search(str(pattern), response.text)
+        if match is None:
+            probe["error"] = f"version_pattern matched nothing (HTTP {response.status_code})"
+        else:
+            probe["observed"] = (match.group(1) if match.groups() else match.group(0))[:200]
+            if record.get("deployed_ref"):
+                probe["matches_deployed_ref"] = _same_version(
+                    probe["observed"], str(record["deployed_ref"])
+                )
+    except Exception as exc:  # noqa: BLE001 - a probe that fails is recorded, not raised
+        probe["error"] = f"{type(exc).__name__}: {exc}"[:300]
+    record["version_probe"] = probe
 
 
 def telemetry_start(args: argparse.Namespace) -> None:
@@ -344,5 +475,12 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         "skip_phases": getattr(args, "skipped_phases", []),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,
+        # Which environment each live target is, and who said so (declared | inferred).
+        "environments": getattr(args, "environments", None)
+        or run_config.environment_records(args.targets_info),
+        # --env, persisted so --resume judges the targets the same way.
+        "env_tier": getattr(args, "env", None),
     }
+    if run_config.current():
+        run_record["run_config"] = run_config.public_view()
     write_run_record(run_dir, run_record)

@@ -4,6 +4,10 @@ and, for people, to test_objects.csv beside the report.
 Agents register what they create on the target; the scan seeds the accounts it
 was given. The action-approval guard reads it to tell the test's own objects
 from pre-existing ones.
+
+It is also the cleanup ledger: each created object carries how to remove it,
+and whether it was removed (with the evidence) or knowingly left (with the
+reason). ``finish_scan`` on production reads :func:`left_on_target`.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report import secrets
 from strix.report.writer import csv_safe
 
 
@@ -34,6 +39,7 @@ _MAX_MATCHES = 20
 _ISSUED_IDENTIFIER_RE = re.compile(r"[0-9@]")
 _MAX_DETAILS = 20
 _MAX_DETAIL_CHARS = 300
+_MAX_NOTE_CHARS = 500
 # The export is downloadable, so a credential an agent passes as a detail is dropped.
 _SECRET_DETAIL_RE = re.compile(
     r"pass|pwd|secret|token|key|credential|cookie|session|auth|otp|signature", re.IGNORECASE
@@ -78,7 +84,7 @@ def _persist() -> None:
     try:
         _path.parent.mkdir(parents=True, exist_ok=True)
         tmp = _path.with_name(f".{_path.name}.tmp")
-        tmp.write_text(json.dumps(_objects, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(secrets.scrub(json.dumps(_objects, ensure_ascii=False)), encoding="utf-8")
         tmp.replace(_path)
     except OSError:
         logger.exception("test objects persist to %s failed", _path)
@@ -97,7 +103,7 @@ def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
                 writer.writerow(["identifier", "kind", "source", "created_at", "agent", "details"])
             details = entry.get("details") or {}
             writer.writerow(
-                csv_safe(value)
+                csv_safe(secrets.scrub(str(value)))
                 for value in (
                     identifier,
                     entry["kind"],
@@ -141,6 +147,7 @@ def register(
     *,
     agent_name: str | None = None,
     details: Any = None,
+    removal: str = "",
 ) -> bool:
     """Add one identifier; return False when it is unusable."""
     identifier = identifier.strip()
@@ -160,10 +167,62 @@ def register(
                 "details": _clean_details(details),
                 "created_at": datetime.now(UTC).isoformat(),
             }
+            if removal.strip():
+                entry["removal"] = removal.strip()[:_MAX_NOTE_CHARS]
             _objects[identifier] = entry
             _persist()
             _append_csv_row(identifier, entry)
     return True
+
+
+def _settle(identifiers: list[str], field: str, note_field: str, note: str) -> list[str]:
+    """Set ``field`` on the agent-created objects named; return the ones that were known."""
+    settled: list[str] = []
+    with _lock:
+        for identifier in dict.fromkeys(i.strip() for i in identifiers):
+            entry = _objects.get(identifier)
+            if entry is None or entry.get("source") != "agent":
+                continue
+            entry[field] = True
+            entry[note_field] = note.strip()[:_MAX_NOTE_CHARS]
+            entry[f"{field}_at"] = datetime.now(UTC).isoformat()
+            settled.append(identifier)
+        if settled:
+            _persist()
+    return settled
+
+
+def mark_removed(identifiers: list[str], evidence: str) -> list[str]:
+    return _settle(identifiers, "removed", "removal_evidence", evidence)
+
+
+def acknowledge_left(identifiers: list[str], reason: str) -> list[str]:
+    return _settle(identifiers, "left_acknowledged", "left_reason", reason)
+
+
+def left_on_target(*, include_acknowledged: bool = False) -> list[dict[str, Any]]:
+    """Objects the scan created that are still on the target.
+
+    By default only the unsettled ones: neither removed nor acknowledged as
+    left. With ``include_acknowledged``, everything not removed, for the
+    report's "Left on target" list.
+    """
+    with _lock:
+        entries = [(identifier, dict(entry)) for identifier, entry in _objects.items()]
+    return [
+        {
+            "identifier": identifier,
+            **{
+                key: entry[key]
+                for key in ("kind", "created_at", "removal", "left_acknowledged", "left_reason")
+                if entry.get(key)
+            },
+        }
+        for identifier, entry in entries
+        if entry.get("source") == "agent"
+        and not entry.get("removed")
+        and (include_acknowledged or not entry.get("left_acknowledged"))
+    ]
 
 
 def seed_provisioned_accounts(instructions: str) -> int:
@@ -171,7 +230,11 @@ def seed_provisioned_accounts(instructions: str) -> int:
 
     Credentials written as prose cannot be told from the rest of the instructions,
     so the agent registers those itself before it first uses them.
+
+    The block's passwords and tokens are the opposite case: registered as secrets,
+    so no artifact repeats them.
     """
+    secrets.register_instruction_secrets(instructions)
     names = re.findall(r"<username>\s*([^<\s][^<]*?)\s*</username>", instructions or "")
     return sum(register(name, "account", "provisioned") for name in names)
 
@@ -204,6 +267,7 @@ async def register_test_object(
     identifiers: list[str],
     kind: str,
     details: dict[str, dict[str, Any]] | None = None,
+    removal: dict[str, str] | None = None,
 ) -> str:
     """Record objects you just created on the target as this test's own.
 
@@ -223,12 +287,17 @@ async def register_test_object(
             know, e.g. {"qa7f3@example.com": {"username": "qa7f3", "email":
             "qa7f3@example.com", "user_id": "Xk29dLq0", "role": "customer",
             "created_via": "POST /api/users"}}. Never passwords, tokens or keys.
+        removal: How to remove each object, keyed by its identifier: the request or a
+            short instruction, e.g. {"qa7f3@example.com": "DELETE /api/users/Xk29dLq0 as
+            an admin"}. Say "cannot be removed through the application" when that is so.
+            On a staging or production target, give it for every object.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     agent_id = inner.get("agent_id") if isinstance(inner.get("agent_id"), str) else None
     names = getattr(inner.get("coordinator"), "names", None)
     agent_name = names.get(agent_id) if isinstance(names, dict) and agent_id else None
     per_object = details if isinstance(details, dict) else {}
+    how = removal if isinstance(removal, dict) else {}
 
     def _run() -> list[str]:
         return [
@@ -241,8 +310,60 @@ async def register_test_object(
                 agent_id,
                 agent_name=agent_name,
                 details=per_object.get(i) or per_object.get(i.strip()),
+                removal=str(how.get(i) or how.get(i.strip()) or ""),
             )
         ]
 
     added = await asyncio.to_thread(_run)
     return json.dumps({"success": bool(added), "registered": added})
+
+
+@function_tool(timeout=30, strict_mode=False)
+async def mark_test_object_removed(
+    ctx: RunContextWrapper,
+    identifiers: list[str],
+    evidence: str,
+) -> str:
+    """Record that objects this test created have been removed from the target.
+
+    Call it after the removal succeeded and you checked it (the delete returned
+    success, and a read of the object now fails). Only objects registered with
+    register_test_object can be marked.
+
+    Args:
+        identifiers: The registered identifiers that are gone.
+        evidence: What shows they are gone, e.g. "DELETE /api/users/Xk29dLq0 -> 204, then
+            GET -> 404".
+    """
+    if not evidence.strip():
+        return json.dumps({"success": False, "error": "evidence is required"})
+    removed = await asyncio.to_thread(mark_removed, identifiers, evidence)
+    return json.dumps(
+        {"success": bool(removed), "removed": removed, "still_on_target": len(left_on_target())}
+    )
+
+
+@function_tool(timeout=30, strict_mode=False)
+async def acknowledge_test_object_left(
+    ctx: RunContextWrapper,
+    identifiers: list[str],
+    reason: str,
+) -> str:
+    """Record that objects this test created stay on the target, and why.
+
+    For an object that cannot be removed (no delete in the application, removal
+    would need access the test does not have, or removing it would be riskier
+    than leaving it). The report lists each one under "Left on target" with
+    your reason and its removal instruction, for the owner to clean up. Remove
+    what can be removed first and use mark_test_object_removed for those.
+
+    Args:
+        identifiers: The registered identifiers left behind.
+        reason: Why each could not be removed, in one or two sentences.
+    """
+    if not reason.strip():
+        return json.dumps({"success": False, "error": "reason is required"})
+    left = await asyncio.to_thread(acknowledge_left, identifiers, reason)
+    return json.dumps(
+        {"success": bool(left), "acknowledged": left, "still_on_target": len(left_on_target())}
+    )

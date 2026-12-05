@@ -309,6 +309,102 @@ def _openapi(text, rel, add):
             add(method.group(2), current, rel, number, note)
 
 
+# --- auth named in the route declaration ---
+
+# Middleware, guards and decorators that require a signed-in caller.
+AUTH_GUARD = re.compile(
+    r"\b(?:is_?Auth\w*|is_?LoggedIn|ensure_?Auth\w*|ensure_?LoggedIn|require_?Auth\w*|"
+    r"require_?Login|require_?User|login_required|authenticate\w*|authorize\w*|auth_required|"
+    r"authMiddleware|AuthGuard|UseGuards|verify_?Token|verify_?Jwt\w*|jwt_required|check_?Jwt|"
+    r"expressjwt|IsAuthenticated|permission_required|permission_classes|PreAuthorize|Secured|"
+    r"RolesAllowed|get_current_\w+|token_required|requires_auth)\b",
+    re.IGNORECASE,
+)
+AUTH_ADMIN = re.compile(
+    r"\b(?:is_?Admin\w*|require_?Admin\w*|ensure_?Admin\w*|admin_?(?:required|only)|"
+    r"IsAdminUser|staff_member_required|superuser_required)\b",
+    re.IGNORECASE,
+)
+AUTH_ROLE = re.compile(
+    r"(?:\broles?\b|hasRole|hasAnyRole|hasAuthority|RolesAllowed|Secured|permission_required|"
+    r"require_?Role\w*|has_?Role|checkRole|authorize|restrictTo)\W{0,12}?['\"](?:ROLE_)?([A-Za-z][\w.:-]*)['\"]",
+    re.IGNORECASE,
+)
+LARAVEL_AUTH = re.compile(r"->middleware\(\s*\[?\s*['\"]auth")
+QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`")
+DECORATOR_LINE = re.compile(r"^\s*(@|\[\w|#\[)")
+
+
+def _declaration(text, line, ext):
+    """The source text of the route declared at ``line``, and whether it is a call chain.
+
+    For a decorator or annotation it is the whole stack on the handler; for a
+    registration call (`app.get('/x', auth, handler)`) it is the statement.
+    """
+    lines = text.splitlines()
+    index = min(max(line - 1, 0), len(lines) - 1) if lines else 0
+    if not lines:
+        return "", False
+    if DECORATOR_LINE.match(lines[index]):
+        start = end = index
+        while start > 0 and DECORATOR_LINE.match(lines[start - 1]):
+            start -= 1
+        while end + 1 < len(lines) and DECORATOR_LINE.match(lines[end + 1]):
+            end += 1
+        if ext == ".py":
+            # FastAPI names the dependency in the signature, below the decorators.
+            for _ in range(8):
+                if end + 1 >= len(lines):
+                    break
+                end += 1
+                if lines[end].rstrip().endswith(":"):
+                    break
+        return "\n".join(lines[start : end + 1]), False
+    statement = lines[index]
+    for extra in lines[index + 1 : index + 5]:
+        if statement.count("(") <= statement.count(")"):
+            break
+        statement += "\n" + extra
+    return statement, True
+
+
+def route_auth(text, line, ext):
+    """``user``, ``role:<name>`` or ``unknown`` for the route declared at ``line``.
+
+    Never ``none``: a declaration that names no recognised guard may still be
+    behind one applied at the mount, globally, or inside the handler.
+    """
+    declaration, is_call = _declaration(text, line, ext)
+    role = AUTH_ROLE.search(declaration)
+    if role:
+        return "role:" + role.group(1).lower()
+    bare = QUOTED.sub("''", declaration)  # '/authenticate' is a path, not a guard
+    bare = re.sub(r"\bdef\s+\w+", "def", bare)  # nor is a handler named authenticate_user
+    if AUTH_ADMIN.search(bare):
+        return "role:admin"
+    for guard in AUTH_GUARD.finditer(bare):
+        if not is_call:
+            return "user"
+        # In a registration call the last argument is the handler itself:
+        # `app.post('/login', authenticateUser)` guards nothing.
+        rest, depth = bare[guard.end() :], 0
+        for char in rest:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif char == "," and depth == 0:
+                return "user"
+            elif depth == 0 and not (
+                char.isspace() or char in ".$" or char.isalnum() or char == "_"
+            ):
+                break
+    # Laravel names the guard as a string: ->middleware('auth'), ->middleware(['auth:api']).
+    return "user" if LARAVEL_AUTH.search(declaration) else "unknown"
+
+
 EXTRACTORS = {
     ".js": _javascript, ".jsx": _javascript, ".mjs": _javascript, ".cjs": _javascript,
     ".ts": _javascript, ".tsx": _javascript, ".py": _python, ".go": _go, ".java": _jvm,
@@ -417,7 +513,12 @@ def scan(root):
                 if OPENAPI_HEAD.search(text[:2000]) and "paths" in text:
                     _openapi(text, rel, add)
                 continue
+            before = len(routes)
             EXTRACTORS[ext](text, rel, add)
+            for route in routes[before:]:
+                auth = route_auth(text, int(route["handler"].rsplit(":", 1)[1]), ext)
+                if auth != "unknown":
+                    route["auth_parsed"] = auth
             if len(crypto_sinks) < MAX_CRYPTO_SINKS:
                 crypto_sinks.extend(_scan_crypto(text, rel))
     return {

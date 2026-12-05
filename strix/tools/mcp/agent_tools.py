@@ -35,6 +35,7 @@ from strix.tools.mcp.client import _errored_tool_output
 from strix.tools.mcp.naming import namespaced_tool_name
 from strix.tools.mcp.registry import MCP_REGISTRY_CONTEXT_KEY, McpRegistry
 from strix.tools.mcp.session import McpConnectionUnavailableError
+from strix.tools.resources import registry as resource_registry
 
 
 if TYPE_CHECKING:
@@ -313,8 +314,15 @@ async def call_mcp(
             f"Unknown tool {tool!r} on MCP connection {connection!r}. "
             "Call search_mcp_tools, then get_mcp_tool_schema."
         )
-    session = await entry.ensure_connected()
     context = ctx.context if isinstance(ctx.context, dict) else {}
+    # A connection the run config names as a browser or other single-user resource
+    # is used only by the agent holding its lease.
+    refusal = resource_registry.check_mcp_call(
+        context.get("agent_id"), connection, tool, arguments or {}
+    )
+    if refusal is not None:
+        return _errored_tool_output(refusal)
+    session = await entry.ensure_connected()
     return await session.dispatch(
         tool,
         arguments or {},

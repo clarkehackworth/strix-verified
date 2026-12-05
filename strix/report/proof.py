@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from strix.report import evidence
 from strix.report.poc_verify import UNPROVEN_STATUSES
 from strix.report.verification import aggregate_verdicts
 
@@ -40,30 +41,41 @@ def proof_fidelity(report: dict[str, Any]) -> str:  # noqa: PLR0911
         return "validated_claim"  # CVE databases are the validator
 
     poc_status = (report.get("poc_verification") or {}).get("status")
+    # A stale proof ran against code that has since changed: it shows the PoC ran, not
+    # that today's code is weak. A privileged one proves the weakness, not attacker reach.
+    proven = evidence.weakness_proven(report)
+    attacker_proven = bool(evidence.positive_environments(report))
     agg = aggregate_verdicts(report.get("validation") or {})
     verdict = agg["verdict"]
     claim = agg["claim_correct"]
     reached = agg["reached"]
-    reachable = report.get("reachability") != "not_demonstrated" and reached != "no"
+    # Reach is the finding's kind: a vulnerability is one an attacker can reach now.
+    # The legacy fields still veto, so a report filed before facets grades as it did.
+    reachable = (
+        report.get("reachability") != "not_demonstrated"
+        and reached != "no"
+        and evidence.kind(report) == "vulnerability"
+    )
 
     # Disputed: validator says it's wrong
     if verdict == "refuted" and claim != "yes":
         return "disputed"
 
-    # Full exploit: PoC verified + validator confirmed + reachable
-    if poc_status == "verified" and verdict == "confirmed" and reachable:
+    # Full exploit: PoC proven + validator confirmed + reachable
+    if attacker_proven and verdict == "confirmed" and reachable:
         return "full_exploit"
 
     # Verified PoC: system ran it successfully but missing validator or reach
-    if poc_status == "verified":
+    if proven:
         return "verified_poc"
 
     # Validated claim: validator says yes but no machine-verified PoC
     if verdict == "confirmed":
         return "validated_claim"
 
-    # Demonstrated: PoC ran but landed in an unproven status
-    if poc_status in UNPROVEN_STATUSES:
+    # Demonstrated: PoC ran but landed in an unproven status, or fired only against
+    # code that has since changed
+    if poc_status in UNPROVEN_STATUSES or poc_status == "verified":
         return "demonstrated"
 
     return "theoretical"

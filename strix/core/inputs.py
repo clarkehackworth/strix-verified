@@ -104,6 +104,35 @@ def _render_workspace_files(scan_config: dict[str, Any]) -> list[str]:
     ]
 
 
+def _render_context_sources(scan_config: dict[str, Any]) -> list[str]:
+    """List the run config's context sources (an infrastructure repository).
+
+    They say how the application is deployed. Like workspace files they are
+    listed after the scope is settled, so they never read as something to test.
+    """
+    sources = [
+        source
+        for source in scan_config.get("local_sources") or []
+        if isinstance(source, dict) and source.get("role") and source.get("workspace_subdir")
+    ]
+    if not sources:
+        return []
+    return [
+        "\n\nContext Sources:",
+        *(
+            f"- /workspace/{source['workspace_subdir']} ({source['role']}, read-only)"
+            for source in sources
+        ),
+        "- Read these to learn how the application is deployed (what is exposed, behind "
+        "what, with which settings). They are not targets: do not test them, do not file "
+        "findings about them, and do not record coverage for them.",
+        "- During recon load the `deployment_model` skill and save what they show with "
+        "save_deployment_model, citing a file and line for every fact. Later, "
+        "get_deployment_model(route=..., flag=...) returns per-environment exposure and gates "
+        "to put in a finding's facets.",
+    ]
+
+
 def build_root_task(scan_config: dict[str, Any]) -> str:
     targets = scan_config.get("targets", []) or []
     diff_scope = scan_config.get("diff_scope") or {}
@@ -170,6 +199,7 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
     has_scope = bool(parts)
 
     parts.extend(_render_workspace_files(scan_config))
+    parts.extend(_render_context_sources(scan_config))
 
     if not has_scope and user_instructions:
         # Neither a target nor a directory, but there is an instruction: the user

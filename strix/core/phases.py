@@ -111,6 +111,11 @@ def current() -> str | None:
     return _state.get("current") if active() else None
 
 
+def in_first_phase() -> bool:
+    """True until the first ``advance_phase`` is accepted: the preflight window."""
+    return active() and len(_state.get("history") or []) == 1
+
+
 def skipped(phase: str) -> bool:
     return phase in (_state.get("skipped") or [])
 
@@ -170,7 +175,38 @@ def inventory_failures(facts: dict[str, Any]) -> list[str]:
     return failures
 
 
-def coverage_failures(facts: dict[str, Any]) -> list[str]:
+def preflight_failures(facts: dict[str, Any]) -> list[str]:
+    """Declared identities and resources nobody has checked before the first phase closes. Pure."""
+    unchecked = facts.get("preflight_unchecked") or []
+    if not unchecked or not facts.get("first_phase") or facts.get("budget_ended"):
+        return []
+    return [
+        f"{len(unchecked)} declared identit(y/ies) or resource(s) have not been checked: "
+        f"{_listed(unchecked)}. Before any testing, have each one leased "
+        "(acquire_resources), checked (it answers; it is signed in as the declared identity, "
+        "shown by a request only that signed-in user gets; the browser tool's own URL policy "
+        "allows the target hosts) and reported with report_resource_health(name, status, "
+        "evidence) as ready, signed_out or unreachable, then released. Credentialed work "
+        "planned on a browser that turns out to be signed out is budget spent on nothing."
+    ]
+
+
+def preflight_fatal(facts: dict[str, Any]) -> str | None:
+    """Why the scan must end now: a required identity or resource is not usable. Pure."""
+    failed = facts.get("preflight_failed") or []
+    if not failed:
+        return None
+    return (
+        f"Preflight failed: required for this run and not ready: {'; '.join(failed)}. A "
+        "headless run cannot sign in again, so its credentialed work cannot be done and the "
+        "scan must not spend its budget. Do not start or continue testing: stop any running "
+        "agents and call finish_scan now, reporting the scan as blocked on this (the phase "
+        "checks are waived for it). If the identity has since been restored, report it ready "
+        "with report_resource_health and call advance_phase again."
+    )
+
+
+def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912
     """Risk classes and endpoints the ledger does not account for. Pure.
 
     Checked when testing closes, and again by ``finish_scan`` in a scan that
@@ -218,6 +254,38 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
             "ordinary user and as another user's object owner, on that exact method, and "
             "record the result with an access-control risk_area (list_endpoints(show="
             "'no_access_control')). A public endpoint is recorded as checked and public."
+        )
+        pairs = facts.get("access_missing_pairs") or []
+        if pairs:
+            failures.append(
+                "This run declares several identities, so access control on an endpoint that "
+                "requires sign-in is tested per identity pair, not once: one identity's "
+                f"object or function requested as the other. Pairs still missing: "
+                f"{_listed(pairs)}. Lease both identities in one acquire_resources call, run "
+                "the test, and name them on the endpoint's access-control entry: "
+                'record_coverage(..., identities=["a", "b"]) or update_coverage. An entry '
+                "naming fewer than two declared identities does not count; a pair that cannot "
+                "be used here is closed with a blocked access-control entry saying why."
+            )
+    state_change = facts.get("open_state_change") or []
+    if state_change:
+        failures.append(
+            f"The identity state-change check is still open: {_listed(state_change)}. Test "
+            "whether access persists after a member is removed or a role is downgraded, with "
+            "every identity involved leased and the restore step registered, then move the "
+            "row with update_coverage (a result, not_applicable with the reason, or blocked "
+            "saying what stops it)."
+        )
+    practices = facts.get("practice_rechecks") or []
+    if practices:
+        failures.append(
+            f"{len(practices)} finding(s) classed as a practice have not been independently "
+            f"re-checked: {_listed(practices)}. Calling a weakness a practice is a claim that "
+            "no attacker reaches it, and that is the costly direction to be wrong in. Have a "
+            "different agent than filed each one try to reach it (is the code path served, "
+            "is the precondition really out of an attacker's hands), then record_coverage "
+            "naming the finding id in the surface with what it established, or correct the "
+            "finding's facets if it is reachable."
         )
     input_unchecked = facts.get("input_unchecked_endpoints") or []
     if input_unchecked:
@@ -299,7 +367,11 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:
 def gate_failures(phase: str, facts: dict[str, Any]) -> list[str]:
     """What still stands between ``phase`` and the next one. Pure."""
     budget_ended = bool(facts.get("budget_ended"))
-    failures: list[str] = []
+    if facts.get("preflight_failed"):
+        # The scan is ending on a failed preflight (advance() refuses with the reason),
+        # so finish_scan must not be held by work that can no longer be done.
+        return []
+    failures: list[str] = preflight_failures(facts)
     if phase == "recon":
         if not facts.get("notes") and not facts.get("coverage_entries"):
             failures.append(
@@ -357,6 +429,8 @@ def advance(facts: dict[str, Any], summary: str, cost: float) -> dict[str, Any]:
                 "success": False,
                 "error": "Already in the report phase: write the report with finish_scan.",
             }
+        if fatal := preflight_fatal(facts):
+            return {"success": False, "phase": phase, "error": fatal, "preflight_failed": True}
         failures = gate_failures(phase, facts)
         if failures:
             return {

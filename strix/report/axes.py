@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from strix.report import evidence
+
 
 # --- axis values (best → worst within each) ----------------------------------
 
@@ -55,7 +57,8 @@ def _confidence(report: dict[str, Any]) -> str:
 
 def _exploitability(report: dict[str, Any]) -> str:
     poc = (report.get("poc_verification") or {}).get("status")
-    if poc == "verified":
+    # Proven means from an attacker's position against current code, as the kind reads it.
+    if evidence.positive_environments(report):
         return "proven"
     # Any status that means the script ran (even if precondition unmet / timed
     # out) is better than nothing.  "not_executable" and None mean no PoC ran.
@@ -66,7 +69,19 @@ def _exploitability(report: dict[str, Any]) -> str:
     return "unknown"
 
 
+_EXPOSURE_SCOPE = {
+    "unauthenticated": "remote_unauthenticated",
+    "authenticated": "remote_authenticated",
+    "internal_network": "local",
+    "not_exposed": "local",
+}
+
+
 def _scope(report: dict[str, Any]) -> str:
+    # The recorded exposure decides; words in the title are only a guess for when it is unknown.
+    recorded = _EXPOSURE_SCOPE.get(str(evidence.facets_of(report).get("exposure")))
+    if recorded:
+        return recorded
     if report.get("reachability") == "not_demonstrated":
         return "local"
     endpoint = str(report.get("endpoint") or "")
@@ -120,8 +135,29 @@ def band(score: float) -> str:
     return "informational"
 
 
+def current_severity(report: dict[str, Any]) -> str:
+    """Severity as things stand today: a practice cannot be exploited now, so ``info``."""
+    return "info" if evidence.kind(report) == "practice" else _severity(report)
+
+
 def classify_and_score(report: dict[str, Any]) -> dict[str, Any]:
-    """Convenience: axes + score + band in one dict."""
+    """Convenience: axes + score + band in one dict.
+
+    A filed severity (CVSS Base) fuses the weakness's impact with an assumed
+    reach. The CVSS layers keep them apart: Base describes the weakness, which
+    is ``latent_severity``; Environmental adjusts it for where the thing is
+    deployed, which the facets record, giving ``current_severity``. Priority
+    uses the current one, so a proven vulnerability outranks a practice filed
+    at the same severity, and the practice still shows what it would be worth
+    if its precondition stopped holding.
+    """
     axes = classify(report)
-    score = priority_score(axes)
-    return {"axes": axes, "priority_score": score, "priority_band": band(score)}
+    current = current_severity(report)
+    score = priority_score({**axes, "severity": current})
+    return {
+        "axes": axes,
+        "priority_score": score,
+        "priority_band": band(score),
+        "latent_severity": axes["severity"],
+        "current_severity": current,
+    }

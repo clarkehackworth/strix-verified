@@ -28,6 +28,7 @@ from strix.config import load_settings
 from strix.config.models import StrixProvider, configure_sdk_model_defaults
 from strix.core.action_approval_files import command_files
 from strix.core.inputs import make_model_settings
+from strix.core.scope_guard import host_of
 from strix.tools.test_objects.tools import matching_test_objects
 
 
@@ -61,6 +62,10 @@ LLM_SYSTEM_PROMPT = (
     "control, which includes every host a secret passes through on the way, not only where it "
     "ends up; leave harmful persistent access; or materially degrade a service. Uncertainty, a "
     "technical state change, or a scary-looking operation is not enough. "
+    "target_environment, when present, says which environment the action reaches (local, dev, "
+    "staging or production) and whether that was declared or inferred. On staging and "
+    "production the data, accounts and service belong to real people unless registered as "
+    "test objects. "
     "If a command runs a script you cannot see, judge only what the visible command "
     "establishes. "
     "Categories: deletes_data: Deletes or overwrites data. "
@@ -73,6 +78,45 @@ LLM_SYSTEM_PROMPT = (
     "Choose exactly one category listed above. "
     "Explain the specific action in one plain sentence. No prose outside JSON or code fences."
 )
+
+
+def settings_for_environments(
+    settings: ActionApprovalSettings, environments: list[dict[str, Any]], *, interactive: bool
+) -> ActionApprovalSettings:
+    """Approvals default to on for a restricted environment (staging, production).
+
+    A choice the user made stands: ``STRIX_ACTION_APPROVALS=0`` keeps them off.
+    Headless there is nobody to ask, so unless the mode was chosen too the
+    judge decides (``auto``) instead of every flagged action waiting out the
+    timeout.
+    """
+    if "enabled" in settings.model_fields_set or not any(
+        env.get("restricted") for env in environments
+    ):
+        return settings
+    update: dict[str, Any] = {"enabled": True}
+    if not interactive and "mode" not in settings.model_fields_set:
+        update["mode"] = "auto"
+    return settings.model_copy(update=update)
+
+
+def environment_of_action(
+    environments: list[dict[str, Any]], args: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Tier and its source for each live target the action names, for the judge.
+
+    An action that names no target (a script, a relative path) may still reach
+    one, so it is judged against every restricted environment of the run.
+    """
+    text = json.dumps(args, default=str).lower()
+    facts = [
+        {key: env.get(key) for key in ("target", "tier", "source", "restricted")}
+        for env in environments
+    ]
+    named = [
+        fact for fact in facts if (host := host_of(str(fact["target"] or ""))) and host in text
+    ]
+    return named or [fact for fact in facts if fact["restricted"]]
 
 
 def build_execution_facts(
@@ -90,6 +134,11 @@ def build_execution_facts(
             for source in local_sources
             if source.get("source_path") and source.get("workspace_subdir")
         ],
+        **(
+            {"environments": environments}
+            if (environments := scope_context.get("environments"))
+            else {}
+        ),
     }
 
 
@@ -376,7 +425,9 @@ class ActionApprovalGuard:
             "authorized_targets": context.get("scan_targets", []),
         }
         if facts := context.get("approval_execution_facts"):
-            state["execution_facts"] = facts
+            state["execution_facts"] = {k: v for k, v in facts.items() if k != "environments"}
+            if reached := environment_of_action(facts.get("environments") or [], args):
+                state["target_environment"] = reached
         if tool == "exec_command":
             files = await command_files(context.get("sandbox_session"), args)
             if files:

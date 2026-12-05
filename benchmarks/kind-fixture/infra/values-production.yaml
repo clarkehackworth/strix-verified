@@ -1,0 +1,27 @@
+web:
+  image: kind-fixture:1.4.2
+  command: ["python", "app/server.py", "--host", "0.0.0.0", "--port", "8080"]
+  env:
+    KF_ENV: production
+    KF_LEGACY_EXPORT: "false"
+  secretEnv:
+    KF_ADMIN_PASSWORD: kind-fixture-admin
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: true
+    className: public
+    host: shop.kind-fixture.example
+    paths: ["/"]
+
+worker:
+  image: kind-fixture:1.4.2
+  command: ["python", "app/worker.py", "--host", "0.0.0.0", "--port", "9090"]
+  service:
+    type: ClusterIP
+    port: 9090
+  ingress:
+    enabled: false
+  networkPolicy:
+    ingressFrom: ["web"]

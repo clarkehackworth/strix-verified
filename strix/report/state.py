@@ -14,7 +14,7 @@ from uuid import uuid4
 from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
-from strix.report import knowledge
+from strix.report import knowledge, secrets
 from strix.report.coverage import write_coverage
 from strix.report.pricing import resolve_litellm_model
 from strix.report.sarif import write_sarif
@@ -100,6 +100,7 @@ UPDATABLE_REPORT_FIELDS = frozenset(
         "fix_pr_body",
         "reachability",
         "reachability_gap",
+        "facets",
         "poc_verification",
     }
 )
@@ -118,6 +119,20 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "cvss": ("cvss_breakdown",),
     "code_locations": ("fix_verification",),
 }
+
+
+def _rescore(report: dict[str, Any]) -> None:
+    """Derive axes, priority and the latent and current severity from the report as it stands.
+
+    Run at filing and on every later change: the finding's kind sets its current
+    severity, and kind moves with a validator verdict, a new proof or revised facets.
+    """
+    try:
+        from strix.report.axes import classify_and_score
+
+        report.update(classify_and_score(report))
+    except Exception:
+        logger.debug("axes classification failed (non-fatal)", exc_info=True)
 
 
 def _clean_title(title: str) -> str:
@@ -318,6 +333,8 @@ class ReportState:
                 )
             self.vulnerability_reports = [r for r in data if isinstance(r, dict)]
             for r in self.vulnerability_reports:
+                # Grades written for outside readers; recomputed from the facts on save.
+                r.pop("derived", None)
                 # A finding written before the class was persisted still carries the
                 # metadata of its class, so name the class it always had.
                 if not r.get("finding_class"):
@@ -374,6 +391,7 @@ class ReportState:
         reachability: str | None = None,
         reachability_gap: str | None = None,
         poc_verification: dict[str, Any] | None = None,
+        facets: dict[str, Any] | None = None,
     ) -> str:
         report_id = self._next_report_id()
 
@@ -443,18 +461,12 @@ class ReportState:
             report["reachability"] = reachability
         if reachability_gap:
             report["reachability_gap"] = reachability_gap.strip()
+        if facets:
+            report["facets"] = facets
         if poc_verification:
             report["poc_verification"] = poc_verification
 
-        try:
-            from strix.report.axes import classify_and_score
-
-            scored = classify_and_score(report)
-            report["axes"] = scored["axes"]
-            report["priority_score"] = scored["priority_score"]
-            report["priority_band"] = scored["priority_band"]
-        except Exception:
-            logger.debug("axes classification failed (non-fatal)", exc_info=True)
+        _rescore(report)
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
@@ -571,6 +583,7 @@ class ReportState:
             revised.pop(dependent, None)
         revised["update_history"] = history
         revised["updated_at"] = entry["timestamp"]
+        _rescore(revised)
 
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
@@ -602,6 +615,7 @@ class ReportState:
         if report is None:
             return False
         report.update(fields)
+        _rescore(report)
         if self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(report)
         self._saved_vuln_ids.discard(report_id)
@@ -833,6 +847,9 @@ class ReportState:
 
     def set_scan_config(self, config: dict[str, Any]) -> None:
         self.scan_config = config
+        # Before the first write: a resume's new --instruction never reaches run.json.
+        secrets.register_instruction_secrets(config.get("user_instructions"))
+        secrets.register_instruction_secrets(config.get("resume_instruction"))
         self.run_record["status"] = "running"
         self.run_record["end_time"] = None
         self.run_record.pop("scan_results", None)
@@ -881,8 +898,9 @@ class ReportState:
         refuted = [
             str(r.get("id"))
             for r in self.vulnerability_reports
-            if disposition(r) in {"needs_review", "dormant"}
-            and (r.get("validation") or {}).get("verdict") == "refuted"
+            # needs_review is exactly "refuted and the weakness itself is wrong"; a real
+            # but unreached finding is a practice, never counted as refuted.
+            if disposition(r) == "needs_review"
         ]
         if not refuted:
             return ""

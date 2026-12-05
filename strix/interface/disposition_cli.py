@@ -41,7 +41,9 @@ def run_disposition(argv: list[str]) -> int:
         for fp, entry in entries.items():
             disp = entry.get("disposition") or "-"
             runs = entry.get("run_count", 0)
-            print(f"{fp}  {disp:16s}  runs={runs}  last={entry.get('last_seen', '?')}")
+            # An entry re-keyed to an asset fingerprint stays listed, pointing at its successor.
+            moved = f"  -> {entry['superseded_by']}" if entry.get("superseded_by") else ""
+            print(f"{fp}  {disp:16s}  runs={runs}  last={entry.get('last_seen', '?')}{moved}")
         if not entries:
             print("(no entries)")
         return 0

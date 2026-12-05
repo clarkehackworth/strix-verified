@@ -28,6 +28,8 @@ upstream rename shows up as an import error rather than a silent behaviour chang
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,6 +49,7 @@ from strix.report import knowledge
 from strix.report.history import get_entry
 from strix.report.runs import list_run_summaries
 from strix.report.writer import read_run_record, write_run_record
+from strix.tools.deployment.model import evidence_paths_under
 
 
 if TYPE_CHECKING:
@@ -55,6 +58,11 @@ if TYPE_CHECKING:
 
 
 _MAX_LISTED = 100
+# A context directory that is not a git checkout is tracked by per-file hashes,
+# bounded so run.json (rewritten every few seconds) stays small.
+_CONTEXT_MAX_FILES = 1000
+_CONTEXT_MAX_FILE_BYTES = 2 * 1024 * 1024
+_CONTEXT_SKIP_DIRS = frozenset({".git", "node_modules", ".terraform", "__pycache__", ".venv"})
 
 
 def _git(repo: Path | str, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -193,6 +201,136 @@ def source_refs(targets_info: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return refs
 
 
+def _file_digest(path: Path) -> str:
+    """A short content hash; a file too large to read is identified by its size."""
+    try:
+        size = path.stat().st_size
+        if size > _CONTEXT_MAX_FILE_BYTES:
+            return f"size:{size}"
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""  # gone or unreadable: differs from any recorded hash
+
+
+def _hash_context(root: Path, cited: set[str]) -> dict[str, Any]:
+    """Per-file hashes of a non-git context directory: the cited files, else the tree."""
+    if cited:
+        names, truncated = sorted(cited)[:_CONTEXT_MAX_FILES], len(cited) > _CONTEXT_MAX_FILES
+    else:
+        names = []
+        # Path.walk: sorted and pruned, so the bound picks the same files every run.
+        for folder, dirs, filenames in root.walk():
+            dirs[:] = sorted(d for d in dirs if d not in _CONTEXT_SKIP_DIRS)
+            names.extend((folder / name).relative_to(root).as_posix() for name in sorted(filenames))
+            if len(names) > _CONTEXT_MAX_FILES:
+                break
+        names, truncated = names[:_CONTEXT_MAX_FILES], len(names) > _CONTEXT_MAX_FILES
+    hashes = {name: _file_digest(root / name) for name in names}
+    return {
+        "files": hashes,
+        "content_hash": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
+        "hashed": "cited" if cited else "tree",
+        **({"truncated": True} if truncated else {}),
+    }
+
+
+def context_refs(
+    local_sources: list[dict[str, Any]], model: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Where each read-only context source (an infrastructure repository) is, for ``run.json``.
+
+    Shaped like a :func:`source_refs` entry so the next run can say what changed
+    in it: a git checkout records its commit; any other directory records a
+    hash per file, of the files the deployment ``model`` cites inside it, or of
+    its tree (bounded) when there is no model yet.
+    """
+    refs: list[dict[str, Any]] = []
+    for source in local_sources:
+        path = str(source.get("source_path") or "")
+        if not source.get("role") or not source.get("read_only") or not Path(path).is_dir():
+            continue
+        ref: dict[str, Any] = {
+            "origin": path,
+            "source_path": path,
+            "workspace_subdir": source.get("workspace_subdir"),
+            "role": source.get("role"),
+        }
+        try:
+            label, sha = resolve_ref(path)
+        except (OSError, subprocess.SubprocessError):  # no git binary: fall back to hashes
+            label, sha = "", ""
+        if sha:
+            dirty = _git(path, "status", "--porcelain", "--untracked-files=no", "--", ".")
+            ref.update(ref=label, sha=sha, dirty=bool(dirty.stdout.strip()))
+        else:
+            cited = evidence_paths_under(model or {}, str(source.get("workspace_subdir") or ""))
+            ref.update(_hash_context(Path(path), {c for c in cited if (Path(path) / c).is_file()}))
+        refs.append(ref)
+    return refs
+
+
+def context_changed(
+    then: Any, now: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], list[str] | None]]:
+    """Per current context source, the files changed since ``then`` recorded it.
+
+    Paths are relative to the source's root, which is how a gate ``source``
+    names them after any ``/workspace/<subdir>/`` prefix. ``None`` when it
+    cannot be known (not recorded then, the commit is gone, git then and a
+    plain directory now), so the caller can say so instead of reporting "none".
+    """
+    recorded = {
+        str(r.get("origin")): r
+        for r in (then if isinstance(then, list) else [])
+        if isinstance(r, dict)
+    }
+    result: list[tuple[dict[str, Any], list[str] | None]] = []
+    for ref in now:
+        old = recorded.get(str(ref["origin"]))
+        files: list[str] | None = None
+        if old and old.get("sha") and ref.get("sha"):
+            # --relative: a context source may be a subdirectory of a larger repository.
+            diff = _git(
+                ref["source_path"], "diff", "--name-only", "--no-renames", "--relative", old["sha"]
+            )
+            if diff.returncode == 0:
+                files = sorted(line for line in diff.stdout.split("\n") if line)
+        elif old and isinstance(old.get("files"), dict):
+            root = Path(ref["source_path"])
+            files = sorted(
+                name for name, digest in old["files"].items() if _file_digest(root / name) != digest
+            )
+        result.append((ref, files))
+    return result
+
+
+def _context_lines(known: dict[str, Any], context: list[dict[str, Any]]) -> list[str]:
+    """Instruction lines: what changed in each context source since the branch's documents."""
+    model = knowledge._load(Path(known["dir"]) / "deployment.json", {})
+    lines = []
+    for ref, files in context_changed(known.get("context_refs"), context):
+        where = f"/workspace/{ref.get('workspace_subdir')} ({ref.get('role')} context)"
+        if files is None:
+            lines.append(
+                f"  {where}: what changed since is unknown. Check deployment.md against it and "
+                "save the model again (save_deployment_model)."
+            )
+            continue
+        shown = ", ".join(files[:_MAX_LISTED]) + (" ..." if len(files) > _MAX_LISTED else "")
+        line = f"  {where}: files changed since ({len(files)}): {shown or 'none'}"
+        if files:
+            cited = evidence_paths_under(model, str(ref.get("workspace_subdir") or ""))
+            stale = sorted(f for f in files if f in cited)
+            line += (
+                ". deployment.md was written before these changes"
+                + (f" and cites {', '.join(stale[:_MAX_LISTED])}" if stale else "")
+                + ": re-read them, correct the deployment model (save_deployment_model or "
+                "amend_deployment_model), and re-test any finding whose gate cites one."
+            )
+        lines.append(line)
+    return lines
+
+
 def changed_files(repo: Path | str, sha: str) -> set[str]:
     """Repo-relative paths that differ between commit ``sha`` and the tree at ``repo``."""
     diff = _git(repo, "diff", "--name-only", "--no-renames", sha)
@@ -228,7 +366,13 @@ def _pick_snapshot(since: str, ref: dict[str, Any], exclude: str) -> dict[str, A
     return next((s for s in snaps if s["sha"] == sha), None)
 
 
-def load_baseline(since: str, current: list[dict[str, Any]], run_dir: Path) -> dict[str, Any]:
+def load_baseline(
+    since: str,
+    current: list[dict[str, Any]],
+    run_dir: Path,
+    project: str | None = None,
+    context: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Start a run from what a prior run knew (``--since``).
 
     Seeds ``run_dir`` from the knowledge store and returns ``shas`` (current
@@ -263,6 +407,18 @@ def load_baseline(since: str, current: list[dict[str, Any]], run_dir: Path) -> d
             f"- {ref['origin']}: {ref_snap.get('ref')} @ {ref_snap['sha'][:12]} -> "
             f"{ref['ref']} @ {ref['sha'][:12]}{note}"
         )
+    # A gate that cites the deployment model is closed by a file in a context
+    # repository, not in the code under test: a change there is the tripwire too.
+    context_files: set[str] = set()
+    for snap in snaps:
+        for _, files in context_changed(snap.get("context_refs"), context or []):
+            context_files.update(files or [])
+    if context_files:
+        lines.append(
+            "- infrastructure context (not a target): "
+            + ", ".join(sorted(context_files)[:_MAX_LISTED])
+        )
+    changed |= context_files
 
     findings = knowledge.prior_findings(snaps)
     lines.append("")
@@ -307,7 +463,9 @@ def load_baseline(since: str, current: list[dict[str, Any]], run_dir: Path) -> d
                 for ref, snap in picked
             ],
             # Prior findings this run is asked to re-test, with the commit it tests them at.
-            "retest": knowledge.retest(snaps, changed, current),
+            "retest": knowledge.retest(snaps, changed, current, project),
+            # Kept apart from the diff scope, which is code only (delta reads this).
+            "context_changed": sorted(context_files),
         },
     }
 
@@ -351,6 +509,13 @@ def _branch_findings(
         pairs = list(commits.items()) if isinstance(commits, dict) else []
         if finding.get("last_seen_commit"):
             pairs = [(finding.get("repo_id"), str(finding["last_seen_commit"]))]
+        # A proof is aged against the commit it was made at, which a deployed_ref can
+        # put outside the commits the finding was last seen at.
+        pairs += [
+            (finding.get("repo_id"), str(proof["commit"]))
+            for proof in finding.get("proofs") or []
+            if isinstance(proof, dict) and proof.get("commit")
+        ]
         for repo_id, sha in pairs:
             if sha and sha not in changed_since and (files := changed(repo_id, sha)) is not None:
                 changed_since[sha] = files
@@ -363,6 +528,7 @@ def load_context(  # noqa: PLR0912
     run_dir: Path,
     retest: set[str] | None = None,
     project: str | None = None,
+    context: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """The project branch's knowledge documents and prior findings, for every scan of a git target.
 
@@ -429,6 +595,7 @@ def load_context(  # noqa: PLR0912
                 f"  {ref['origin']} @ {str(then['sha'])[:12]}: files changed since "
                 f"({len(files)}): {shown or 'none'}"
             )
+        lines.extend(_context_lines(known, context or []))
         carried = knowledge.seed_endpoints(
             run_dir, Path(known["dir"]), f"run '{known.get('run')}'", changed_files
         )
@@ -720,6 +887,13 @@ def after_persist(args: argparse.Namespace) -> None:
     project = getattr(args, "project", None)
     if project:
         record["project"] = project
+    branch = knowledge.branch_knowledge(args.source_refs, project)
+    context_now = context_refs(
+        getattr(args, "local_sources", None) or [],
+        knowledge._load(Path(branch["dir"]) / "deployment.json", {}) if branch else None,
+    )
+    if context_now:
+        record["context_refs"] = context_now
     since = getattr(args, "since", None)
     # A re-scan continues the newest prior run by default (--fresh opts out).
     if (
@@ -728,12 +902,17 @@ def after_persist(args: argparse.Namespace) -> None:
         and any(_pick_snapshot("", ref, run_dir.name) for ref in args.source_refs)
     ):
         since = ""
-    baseline = load_baseline(since, args.source_refs, run_dir) if since is not None else None
+    baseline = (
+        load_baseline(since, args.source_refs, run_dir, project, context_now)
+        if since is not None
+        else None
+    )
     context = load_context(
         args.source_refs,
         run_dir,
         set(baseline["record"]["retest"]) if baseline else None,
         project=project,
+        context=context_now,
     )
     known = context["instruction"] if context else ""
     if baseline:

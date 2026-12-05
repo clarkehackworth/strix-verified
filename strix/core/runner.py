@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import logging
+import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -19,6 +20,7 @@ from openai import RateLimitError
 from strix.agents.factory import build_strix_agent, make_child_factory
 from strix.agents.prompt import render_scope_prompt, render_system_prompt
 from strix.config import codex, load_settings
+from strix.config import run_config as declared
 from strix.config.models import (
     StrixProvider,
     configure_sdk_api_route,
@@ -33,6 +35,7 @@ from strix.core.action_approvals import (
     ActionApprovalGuard,
     ApprovalEventSink,
     build_execution_facts,
+    settings_for_environments,
 )
 from strix.core.agents import AgentCoordinator, BudgetPolicy
 from strix.core.execution import (
@@ -130,6 +133,101 @@ def _mcp_prompt_roster(registry: McpRegistry) -> list[dict[str, Any]]:
         }
         for summary in registry.summaries()
     ]
+
+
+def _configure_resources(scope_context: dict[str, Any]) -> None:
+    """Load the run config's identities and guarded resources, and give agents the lease tools.
+
+    Raises on an unusable config: a run told to guard its browsers must not start unguarded.
+    """
+    from strix.agents.factory import register_agent_tools
+    from strix.tools.resources import registry
+    from strix.tools.resources.tools import RESOURCE_TOOLS
+    from strix.tools.test_objects.tools import register
+
+    registry.configure(registry.load_run_config())
+    if not registry.configured():
+        return
+    register_agent_tools(*RESOURCE_TOOLS)
+    roster = registry.roster()
+    scope_context["resources"] = roster
+    for entry in roster["identities"]:
+        # The approval judge treats declared accounts as the test's own.
+        username = (registry.identity(entry["name"]) or {}).get("auth", {}).get("username")
+        if username:
+            register(str(username), "account", "provisioned")
+
+
+def _load_environments(scan_config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Make the run config current and say which environment each live target is.
+
+    Runs before the sandbox exists, so a run that must not start (an unusable
+    config, identities against production without ``real_user_data``) is
+    refused before a container or a request is made. A resumed run keeps what
+    its start recorded about each target (the scanned commit, the version read).
+    """
+    config = declared.load()
+    declared.configure(config, tier_override=os.environ.get(declared.TIER_ENV))
+    try:  # the secret scrub is a separate piece; without it there is nothing to register with
+        from strix.report.secrets import register_run_config_secrets
+    except ImportError:
+        pass
+    else:
+        register_run_config_secrets(config)
+    environments = declared.environment_records(scan_config.get("targets") or [])
+    if problem := declared.start_problem(environments):
+        raise ValueError(problem)
+    report_state = get_global_report_state()
+    recorded = (report_state.run_record.get("environments") if report_state else None) or []
+    for environment in environments:
+        prior: dict[str, Any] = next(
+            (r for r in recorded if r.get("target") == environment["target"]), {}
+        )
+        environment.update(
+            {key: prior[key] for key in ("source_ref", "version_probe") if key in prior}
+        )
+        if environment.get("warning"):
+            logger.warning("%s", environment["warning"])
+    return environments
+
+
+async def _apply_environments(
+    scope_context: dict[str, Any],
+    environments: list[dict[str, Any]],
+    local_sources: list[dict[str, Any]],
+    session: Any,
+    proxy_upstream: str | None,
+) -> None:
+    """Put the environments in the scope context and ``run.json``, and restrict egress.
+
+    ``environments`` and ``context_sources`` are the keys prompts and reports read.
+    """
+    from strix.runtime import egress
+
+    if environments:  # absent, not empty, for a run with no live target
+        scope_context["environments"] = environments
+    context_sources = [
+        {"path": f"/workspace/{source['workspace_subdir']}", "role": source["role"]}
+        for source in local_sources
+        if source.get("role") and source.get("workspace_subdir")
+    ]
+    if context_sources:
+        scope_context["context_sources"] = context_sources
+    record: dict[str, Any] = {"environments": environments}
+    if declared.current():
+        record["run_config"] = declared.public_view()
+    if egress.enabled(environments):
+        destinations = egress.allowed_destinations(
+            scope_context.get("authorized_targets", []),
+            [*load_settings().verification.extra_hosts(), proxy_upstream],
+        )
+        record["egress_allowlist"] = await egress.apply(
+            session, destinations, declared.rate_limits(environments)
+        )
+    report_state = get_global_report_state()
+    if report_state is not None:
+        report_state.run_record.update(record)
+        report_state.save_run_data()
 
 
 def _record_mcp_connections(connection_names: list[str]) -> None:
@@ -368,8 +466,13 @@ async def run_strix_scan(
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
     if coordinator is None:
         coordinator = AgentCoordinator()
+    environments = _load_environments(scan_config)
     coordinator.action_approvals = ActionApprovalGuard(
-        action_approvals if action_approvals is not None else settings.action_approvals,
+        action_approvals
+        if action_approvals is not None
+        else settings_for_environments(
+            settings.action_approvals, environments, interactive=interactive
+        ),
         event_sink=approval_event_sink,
         default_model=resolved_model,
     )
@@ -402,6 +505,9 @@ async def run_strix_scan(
     seed_provisioned_accounts(str(scan_config.get("user_instructions") or ""))
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
+    from strix.tools.deployment.tools import hydrate_deployment_model_from_disk
+
+    hydrate_deployment_model_from_disk(state_dir)
     from strix.tools.static_candidates.tools import hydrate_static_candidates_from_disk
 
     hydrate_static_candidates_from_disk(state_dir)
@@ -460,6 +566,8 @@ async def run_strix_scan(
 
     logger.info("Bringing up sandbox session for scan %s", scan_id)
     set_scan_phase("sandbox_init")
+    from strix.runtime import egress
+
     bundle = await session_manager.create_or_reuse(
         scan_id,
         image=image,
@@ -468,6 +576,8 @@ async def run_strix_scan(
         status_sink=status_sink,
         proxy=proxy,
         proxy_upstream=proxy_upstream,
+        # Decided before the container exists: it cannot be taken away afterwards.
+        net_admin=not egress.enabled(environments),
     )
     report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
@@ -579,6 +689,10 @@ async def run_strix_scan(
             coordinator.set_budget_extender(hooks.extend_budget)
 
         scope_context = build_scope_context(scan_config)
+        _configure_resources(scope_context)
+        await _apply_environments(
+            scope_context, environments, local_sources or [], bundle["session"], proxy_upstream
+        )
 
         # Attach the run's MCP connections and hold their live sessions in a
         # per-run registry. The connections are source-agnostic: a caller
@@ -797,6 +911,7 @@ async def run_strix_scan(
             "spawn_child_agent": spawn_child_agent,
             "scan_targets": build_scan_targets(scan_config),
             "approval_execution_facts": build_execution_facts(scope_context, local_sources or []),
+            "rate_limits": declared.rate_limits(environments),
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
             "coverage_tools": coverage_tools,

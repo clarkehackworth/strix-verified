@@ -11,11 +11,14 @@ import asyncio
 import json
 import logging
 import re
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.evidence import COMPONENT_TIERS, add_proof, proof_result, validate_facets
+from strix.report.poc_verify import declared_markers, not_rerun_verdict
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy.tools import existing_request_ids
 
@@ -486,6 +489,13 @@ def _collect_update_changes(  # noqa: PLR0912, PLR0915
 
     raw_reach = clean_optional(fields.get("reachability"))
     raw_gap = clean_optional(fields.get("reachability_gap"))
+    facets, facet_errors = validate_facets(fields.get("facets"))
+    errors.extend(facet_errors)
+    if facets and not facet_errors:
+        changes["facets"] = facets
+        if raw_reach is None:
+            raw_reach, derived_gap = _reach_from_facets(facets)
+            raw_gap = raw_gap or derived_gap
     if raw_reach is not None or raw_gap is not None:
         reach, gap, reach_errors = _validate_reachability(raw_reach, raw_gap)
         if raw_reach is None:
@@ -503,6 +513,7 @@ def _collect_update_changes(  # noqa: PLR0912, PLR0915
 # Evidence that only a dynamic finding carries. A dependency finding describes a
 # package, not a request against an endpoint.
 _DYNAMIC_ONLY_UPDATE_FIELDS = (
+    "facets",
     "endpoint",
     "method",
     "poc_description",
@@ -836,6 +847,7 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
     agent_name: str | None = None,
     reachability: str | None = None,
     reachability_gap: str | None = None,
+    facets: dict[str, Any] | None = None,
     poc_runner: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     poc_mode: str = "off",
     scope_error: str | None = None,
@@ -885,6 +897,12 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
         http_exchange_ids
     )
     errors.extend(http_exchange_errors)
+    facets, facet_errors = validate_facets(facets)
+    errors.extend(facet_errors)
+    if facets and not (reachability or "").strip():
+        # Readers that predate facets still key on ``reachability``.
+        reachability, derived_gap = _reach_from_facets(facets)
+        reachability_gap = reachability_gap or derived_gap
     reachability, reachability_gap, reach_errors = _validate_reachability(
         reachability, reachability_gap
     )
@@ -912,13 +930,15 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
 
     poc_verification: dict[str, Any] | None = None
     if poc_runner is not None and poc_mode != "off":
-        from strix.report.poc_verify import enforcement_error, not_rerun_verdict
+        from strix.report.poc_verify import enforcement_error
 
-        poc_verification = (
-            await poc_runner(poc_script_code)
-            if poc_rerunnable
-            else not_rerun_verdict(poc_rerun_reason or "")
-        )
+        blocked = poc_rerun_block(target, endpoint, poc_script_code)
+        if not poc_rerunnable:
+            poc_verification = not_rerun_verdict(poc_rerun_reason or "")
+        elif blocked:
+            poc_verification = restricted_verdict(blocked)
+        else:
+            poc_verification = await poc_runner(poc_script_code)
         refusal = enforcement_error(
             poc_verification,
             confidence=confidence,
@@ -988,6 +1008,7 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
             "http_exchange_ids": normalized_http_exchange_ids,
             "reachability": reachability,
             "reachability_gap": reachability_gap,
+            "facets": facets,
             "poc_verification": poc_verification,
         }
 
@@ -1015,6 +1036,7 @@ async def _do_create(  # noqa: PLR0911, PLR0912, PLR0915
             agent_id=agent_id if isinstance(agent_id, str) else None,
             agent_name=agent_name if isinstance(agent_name, str) else None,
         )
+        _attach_proof(report_state, report_id)
     except Exception as e:
         logger.exception("create_vulnerability_report persistence failed")
         return {
@@ -1104,6 +1126,152 @@ def _validate_reachability(
     return state, gap, []
 
 
+def _reach_from_facets(facets: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The legacy ``reachability`` pair that says the same thing as the facets."""
+    precondition = facets.get("precondition")
+    if not precondition:
+        return None, None
+    if precondition == "perimeter":
+        return "demonstrated", None
+    parts = [
+        f"gate {gate['name']} is closed ({gate.get('source')})"
+        for gate in facets.get("gates") or []
+        if gate.get("state") == "closed"
+    ]
+    if facets.get("input_source"):
+        parts.append(f"input comes from {facets['input_source']}")
+    return "not_demonstrated", f"precondition {precondition}: " + "; ".join(parts)
+
+
+_PRIVILEGED_ROLES = frozenset({"admin", "administrator", "owner", "superuser", "root"})
+
+
+def _live_target(target: Any, endpoint: Any = None) -> str | None:
+    """The http(s) URL a finding was tested against, or None for a code-only finding."""
+    for value in (target, endpoint):
+        words = str(value or "").split()
+        if words and words[0].lower().startswith(("http://", "https://")):
+            return words[0]
+    return None
+
+
+def _restricted_target_named(poc_script_code: str) -> str | None:
+    """A restricted live target of this run that a PoC's source names, or None.
+
+    A finding filed against source code has no live target of its own, yet its
+    PoC can still send requests to one the run is scanning.
+    """
+    from strix.core.scope_guard import host_of
+    from strix.report.state import get_global_report_state
+
+    state = get_global_report_state()
+    text = (poc_script_code or "").lower()
+    for env in (state.run_record.get("environments") if state else None) or []:
+        target = str(env.get("target") or "")
+        host = host_of(target)
+        if env.get("restricted") and host and host in text:
+            return target
+    return None
+
+
+def poc_rerun_block(target: Any, endpoint: Any, poc_script_code: str) -> str | None:
+    """Why the system must not re-run this PoC against its target, or None.
+
+    Decided from the environment's ``safety.poc_rerun`` and the safety class the
+    PoC declares in its source, before anything is sent. Staging and production
+    are restricted unless the run config declares otherwise.
+    """
+    live = _live_target(target, endpoint) or _restricted_target_named(poc_script_code)
+    if live is None:
+        return None
+    from strix.config import run_config
+
+    environment = run_config.environment_for(live)
+    mode = (environment.get("safety") or {}).get("poc_rerun", "all")
+    safety = declared_markers(poc_script_code or "")["safety"]
+    if mode == "all" or (mode == "read_only" and safety == "read_only"):
+        return None
+    allowed = "no PoC" if mode == "none" else "only STRIX_POC_SAFETY: read_only PoCs"
+    return (
+        f"{run_config.tier_label(environment)} target: {allowed} may be re-run by the system, "
+        f"and this PoC is {safety} (no STRIX_POC_SAFETY line means mutating)"
+    )
+
+
+def restricted_verdict(reason: str) -> dict[str, Any]:
+    """``not_rerun`` because the environment forbids it, not because the reporter said so."""
+    return {**not_rerun_verdict(reason), "reason": reason}
+
+
+def _privileged(position: str) -> bool:
+    """A PoC that only works as an admin proves the weakness, not attacker control."""
+    kind, _, name = position.partition(":")
+    if kind.strip().lower() != "identity" or not name.strip():
+        return False
+    from strix.tools.resources import registry
+
+    # Declared markers are lower-cased, so match the identity name without case.
+    role = next(
+        (
+            entry.get("role")
+            for entry in registry.roster()["identities"]
+            if str(entry.get("name") or "").lower() == name.strip().lower()
+        ),
+        None,
+    )
+    return str(role or "").strip().lower() in _PRIVILEGED_ROLES
+
+
+def build_proof(report: dict[str, Any], source_refs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The signed ``proofs[]`` entry for a report's current PoC verdict."""
+    verdict = report.get("poc_verification")
+    if not isinstance(verdict, dict) or not verdict.get("status"):
+        return None
+    from strix.config import run_config
+    from strix.report.knowledge import commit_for
+
+    declared = declared_markers(str(report.get("poc_script_code") or ""))
+    position = str(verdict.get("position") or declared["position"])
+    source_commit = commit_for(report, source_refs)
+    live = _live_target(report.get("target"), report.get("endpoint"))
+    if live:
+        environment = run_config.environment_for(live)
+        tier, tier_source = environment["tier"], environment["source"]
+        # Only a local deployment is known to run the scanned source; elsewhere
+        # the commit is what the run config declares, or unknown.
+        commit = environment.get("deployed_ref") or (source_commit if tier == "local" else None)
+    else:
+        tier, tier_source, commit = "code", None, source_commit
+    return {
+        "environment": tier,
+        "environment_source": tier_source,
+        "target": live or report.get("target"),
+        "result": proof_result(str(verdict["status"])),
+        "status": verdict["status"],
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit": commit,
+        "position": position,
+        "safety": verdict.get("safety") or declared["safety"],
+        "privileged": _privileged(position),
+    }
+
+
+def _attach_proof(report_state: ReportState, report_id: str) -> None:
+    """Record the report's PoC verdict as a proof for its environment and commit."""
+    report = next((r for r in report_state.vulnerability_reports if r.get("id") == report_id), None)
+    if report is None:
+        return
+    try:
+        proof = build_proof(report, report_state.run_record.get("source_refs") or [])
+        if proof is None:
+            return
+        proofs: dict[str, Any] = {"proofs": list(report.get("proofs") or [])}
+        add_proof(proofs, proof)
+        report_state.set_system_fields(report_id, proofs)
+    except Exception:
+        logger.warning("could not record the proof for %s", report_id, exc_info=True)
+
+
 def _poc_check(ctx: RunContextWrapper) -> tuple[Any, str]:
     """Return ``(runner, mode)`` for re-running PoCs in this agent's sandbox."""
     from strix.config import load_settings
@@ -1180,6 +1348,7 @@ async def create_vulnerability_report(
     reachability_gap: str | None = None,
     poc_rerunnable: bool = True,
     poc_rerun_reason: str | None = None,
+    facets: dict[str, Any] | None = None,
 ) -> str:
     """File a vulnerability report — one report per proven finding.
 
@@ -1218,7 +1387,11 @@ async def create_vulnerability_report(
       effect is absent there, ``STRIX_POC_CONTROL: failed`` when not;
     - print ``STRIX_POC_EVIDENCE: <one line>`` when the effect is seen;
     - exit ``0`` demonstrated, ``3`` not demonstrated, ``4``
-      precondition unmet. Never exit ``1`` on purpose: it means crashed.
+      precondition unmet. Never exit ``1`` on purpose: it means crashed;
+    - print ``STRIX_POC_POSITION: unauthenticated`` or ``identity:<name>``
+      (who it ran as) and ``STRIX_POC_SAFETY: read_only | mutating |
+      destructive``. No safety line means mutating, and on staging or
+      production only ``read_only`` PoCs are re-run.
 
     The PoC is run again after you, so write it to be repeatable: create
     the state it needs, and clean up after itself. When a second run is
@@ -1234,12 +1407,26 @@ async def create_vulnerability_report(
     filing, an independent validator agent re-checks the finding without
     your reasoning; its verdict is recorded on the report.
 
-    **Real weakness, attacker path not shown**: when you proved the flaw
-    itself (the function mis-validates, the query is injectable) but could
-    not show an attacker reaching it, file it anyway with
-    ``reachability="not_demonstrated"`` and name the missing step in
-    ``reachability_gap``. Do not drop it, and do not inflate CVSS for it:
-    score what you proved. It is reported in its own section.
+    **Vulnerability or practice**: a flaw you proved (the function
+    mis-validates, the query is injectable) that no attacker reaches today
+    is still filed, never dropped: give ``facets`` with the
+    ``precondition`` that keeps it closed (or
+    ``reachability="not_demonstrated"`` with ``reachability_gap``). Do
+    not inflate CVSS for it: score what you proved. It is reported in its
+    own section. Calibration:
+
+    - operator-supplied values (config, env, flags, base URLs,
+      credentials) are ``input_control: operator``, not attacker input;
+    - any external caller triggers it and only an operator credential
+      bounds the damage: still ``perimeter``, the limit goes in impact;
+    - a gated path is a practice: does untrusted input reach it on a
+      default deployment?
+    - reached only by an error, cleanup or timeout the attacker cannot
+      trigger: ``failure``;
+    - ``existence`` needs a real embedded value gained by reading the
+      artifact; being visible in source is not that;
+    - missing authorization needs ``expectation``: where the operation
+      is stated to be restricted (threat model, identity roles).
 
     **Report output rules** (this content may be rendered into generated
     reports):
@@ -1487,6 +1674,20 @@ async def create_vulnerability_report(
         poc_rerunnable: ``false`` when the PoC cannot or must not run a
             second time. Default ``true``.
         poc_rerun_reason: Required with ``poc_rerunnable=false``: why.
+        facets: Optional object: who controls the data and whether the
+            surface is exposed. ``input_control``: attacker |
+            attacker_indirect | external_service | operator | internal |
+            unknown. ``exposure``: unauthenticated | authenticated (with
+            ``exposure_role``) | internal_network | not_exposed | unknown.
+            ``precondition``: perimeter (untrusted input reaches it on a
+            default deployment) | config | deploy | inproc | ext | host |
+            build | failure | none. Anything but perimeter needs evidence:
+            ``gates`` holding ``{"name", "state": "closed", "source":
+            "file:line"}`` (optional ``kind``, ``environment``), or
+            ``input_source`` (where the data comes from). Also
+            ``existence: true`` (embedded secret), ``expectation``,
+            ``grants``, ``requires``, ``environments: {tier: {...}}``.
+            When ``reachability`` is omitted it follows ``precondition``.
     """
     from strix.core.scope_guard import scope_error
 
@@ -1540,6 +1741,7 @@ async def create_vulnerability_report(
         agent_name=agent_name,
         reachability=reachability,
         reachability_gap=reachability_gap,
+        facets=facets,
         poc_runner=poc_runner,
         poc_mode=poc_mode,
         scope_error=out_of_scope,
@@ -1641,6 +1843,7 @@ async def update_vulnerability_report(
     reachability_gap: str | None = None,
     poc_rerun_reason: str | None = None,
     contextual_cvss_breakdown: dict[str, str] | None = None,
+    facets: dict[str, Any] | None = None,
 ) -> str:
     """Revise a vulnerability report that is already filed, keeping its id.
 
@@ -1725,6 +1928,8 @@ async def update_vulnerability_report(
         reachability_gap: The step of the path still not shown.
         poc_rerun_reason: Pass with a new ``poc_script_code`` that cannot
             or must not run a second time; it is then not re-run.
+        facets: Replacement facets, same object as at filing (send it
+            whole).
 
     A new ``poc_script_code`` is re-run under the same contract as at
     filing, and the report is re-validated.
@@ -1776,6 +1981,7 @@ async def update_vulnerability_report(
         "contextual_cvss_reasoning": contextual_cvss_reasoning,
         "reachability": reachability,
         "reachability_gap": reachability_gap,
+        "facets": facets or None,
         "poc_rerun_reason": poc_rerun_reason,
     }
     if http_exchange_warning and all(value is None for value in fields.values()):
@@ -1797,6 +2003,12 @@ async def update_vulnerability_report(
         agent_id=agent_id,
         agent_name=agent_name,
     )
+    if result.get("success") and "poc_verification" in fields:
+        from strix.report.state import get_global_report_state
+
+        state = get_global_report_state()
+        if state is not None:
+            _attach_proof(state, (report_id or "").strip())
     if result.get("success") and clean_optional(poc_script_code) is not None:
         note = await _request_validation(ctx, (report_id or "").strip())
         if note:
@@ -1812,7 +2024,7 @@ async def _verify_revised_poc(
     Sets ``fields["poc_verification"]`` to the new verdict. Returns a refusal
     when ``enforce`` mode rejects the revision, else ``None``.
     """
-    from strix.report.poc_verify import enforcement_error, not_rerun_verdict
+    from strix.report.poc_verify import enforcement_error
     from strix.report.state import get_global_report_state
 
     new_poc = clean_optional(fields.get("poc_script_code"))
@@ -1838,7 +2050,12 @@ async def _verify_revised_poc(
         verdict = not_rerun_verdict(rerun_reason)
         fields["poc_verification"] = verdict
     elif new_poc is not None:
-        verdict = await runner(new_poc)
+        blocked = poc_rerun_block(
+            clean_optional(fields.get("target")) or report.get("target"),
+            clean_optional(fields.get("endpoint")) or report.get("endpoint"),
+            new_poc,
+        )
+        verdict = restricted_verdict(blocked) if blocked else await runner(new_poc)
         fields["poc_verification"] = verdict
     else:
         verdict = report.get("poc_verification") or {}
@@ -2019,6 +2236,7 @@ def _build_dependency_metadata(
     manifest_path: str | None = None,
     reachability: str | None = None,
     reachability_evidence: str | None = None,
+    component_reach: str | None = None,
     advisory_cvss: float | None = None,
     contextual_cvss_breakdown: dict[str, str] | None = None,
     contextual_cvss_score: float | None = None,
@@ -2045,6 +2263,8 @@ def _build_dependency_metadata(
         metadata["reachability"] = reachability.strip()
         if reachability_evidence and reachability_evidence.strip():
             metadata["reachability_evidence"] = reachability_evidence.strip()
+    if component_reach:
+        metadata["component_reach"] = component_reach
     # Contextual CVSS is only meaningful as the full breakdown, its computed
     # score/vector, and the reasoning a reader can check — an incomplete set
     # is dropped.
@@ -2134,6 +2354,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
     contextual_cvss_reasoning: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
+    component_reach: str | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
     required = {
@@ -2200,6 +2421,12 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
             "the search scope for 'not_applicable'). Never claim a verdict without evidence."
         )
 
+    component_reach = (component_reach or "").strip().lower() or None
+    if component_reach and component_reach not in COMPONENT_TIERS:
+        errors.append(
+            f"Invalid component_reach: {component_reach!r}. Must be one of: {list(COMPONENT_TIERS)}"
+        )
+
     errors.extend(_validate_contextual_cvss(contextual_cvss_breakdown, contextual_cvss_reasoning))
 
     advisory_err = _validate_advisory_cvss(advisory_cvss)
@@ -2225,6 +2452,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
         manifest_path=manifest_path,
         reachability=reachability,
         reachability_evidence=reachability_evidence,
+        component_reach=component_reach,
         advisory_cvss=advisory_cvss,
         contextual_cvss_breakdown=contextual_cvss_breakdown,
         contextual_cvss_score=contextual_score,
@@ -2353,6 +2581,7 @@ async def create_dependency_report(
     fix_verification: str | None = None,
     contextual_cvss_breakdown: dict[str, str] | None = None,
     contextual_cvss_reasoning: str | None = None,
+    component_reach: str | None = None,
 ) -> str:
     """File a known-CVE dependency (SCA) finding — one report per CVE x package.
 
@@ -2516,6 +2745,12 @@ async def create_dependency_report(
             never a generic statement such as "low risk". The user reads
             this text next to the adjusted score, so an adjustment
             without it is discarded.
+        component_reach: Optional. How far you showed the CVE matters,
+            the highest that holds: ``present`` (in a manifest) |
+            ``shipped`` (not dev/test-only) | ``imported`` |
+            ``symbol_called`` (the vulnerable function is called) |
+            ``attacker_reachable`` (called with attacker-controlled input
+            on an exposed path) | ``proven``.
     """
     agent_id, agent_name = _caller_identity(ctx)
 
@@ -2546,6 +2781,7 @@ async def create_dependency_report(
         contextual_cvss_reasoning=contextual_cvss_reasoning,
         agent_id=agent_id,
         agent_name=agent_name,
+        component_reach=component_reach,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 

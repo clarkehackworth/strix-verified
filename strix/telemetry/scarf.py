@@ -38,11 +38,14 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
         logger.debug("scarf disabled; skipping event %s", event)
         return False
     try:
+        # Deferred: strix.report imports this package.
+        from strix.report.secrets import scrub  # noqa: PLC0415
+
         props = dict(properties)
         version = str(props.pop("strix_version", get_version()) or "unknown")
         path = f"/{urllib.parse.quote(event, safe='')}/{urllib.parse.quote(version, safe='')}"
         query = urllib.parse.urlencode(
-            {k: ("" if v is None else str(v)) for k, v in props.items()},
+            {k: ("" if v is None else scrub(str(v))) for k, v in props.items()},
         )
         url = f"{_SCARF_ENDPOINT}{path}"
         if query:

@@ -23,11 +23,13 @@ async def _docker_backend(
     manifest: Manifest,
     exposed_ports: tuple[int, ...],
     bind_mounts: list[dict[str, Any]] | None = None,
+    net_admin: bool = True,
 ) -> tuple[Any, Any]:
     """Bring up a session backed by the local Docker daemon.
 
     Uses :class:`StrixDockerSandboxClient` to inject NET_ADMIN /
-    NET_RAW caps + ``host.docker.internal`` host-gateway, on the same
+    NET_RAW caps (``net_admin=False`` leaves NET_ADMIN out, for a run with the
+    egress allowlist) + ``host.docker.internal`` host-gateway, on the same
     endpoint the startup check resolved (``DOCKER_HOST``, docker context,
     default socket). Imports ``docker`` lazily so deployments that target
     a non-Docker backend don't need the docker-py library installed.
@@ -45,6 +47,7 @@ async def _docker_backend(
 
     client = StrixDockerSandboxClient(connect_docker())
     client.strix_bind_mounts = bind_mounts or []
+    client.strix_net_admin = net_admin
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
     await session.start()

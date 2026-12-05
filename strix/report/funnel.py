@@ -1,8 +1,9 @@
 """The reduction funnel: how many findings survive each check.
 
 A findings count says how much was filed. The funnel says how much of it holds
-up: filed -> checked by a validator -> the weakness is real -> an attacker can
-reach it -> the system re-ran the PoC and it worked. Every stage is read from
+up: filed -> checked by a validator -> the weakness is real -> an attacker
+controls the input -> the surface is exposed -> the system re-ran the PoC and it
+worked. Every stage is read from
 facts recorded on the finding (:mod:`strix.report.verification`), never prose.
 
 Fork code; see :mod:`strix.interface.insight_cli` for the command.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from strix.report import evidence
 from strix.report.verification import aggregate_verdicts, summary
 from strix.report.writer import atomic_write_text
 
@@ -26,7 +28,8 @@ STAGES: tuple[tuple[str, str], ...] = (
     ("filed", "Filed"),
     ("validated", "Validator gave a verdict"),
     ("claim_correct", "Weakness is real"),
-    ("triggerable", "Attacker path reached"),
+    ("attacker_input", "Attacker-controlled input"),
+    ("exposed_surface", "Exposed surface"),
     ("proven", "PoC verified by the system"),
 )
 
@@ -34,11 +37,20 @@ STAGES: tuple[tuple[str, str], ...] = (
 def stage_reached(report: dict[str, Any]) -> int:
     """Index into :data:`STAGES` of the last stage this finding passed."""
     verdicts = aggregate_verdicts(report.get("validation"))
+    facets = evidence.facets_of(report)
+    # A working exploit from an attacker's position shows both halves of reach at once.
+    # So does the pre-facets record of one: the validator reached it and the filer did
+    # not mark the path undemonstrated.
+    reached = bool(evidence.positive_environments(report)) or (
+        verdicts["reached"] == "yes" and report.get("reachability") != "not_demonstrated"
+    )
     checks = (
         verdicts["verdict"] not in (None, "pending"),
         verdicts["claim_correct"] == "yes",
-        verdicts["reached"] == "yes" and report.get("reachability") != "not_demonstrated",
-        (report.get("poc_verification") or {}).get("status") == "verified",
+        reached or facets.get("input_control") in {"attacker", "attacker_indirect"},
+        reached
+        or facets.get("exposure") in {"unauthenticated", "authenticated", "internal_network"},
+        bool(evidence.positive_environments(report)),
     )
     reached = 0
     for passed in checks:
@@ -103,7 +115,8 @@ def render(funnels: list[dict[str, Any]]) -> str:
     lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
 
     def row(name: str, items: list[dict[str, Any]]) -> str:
-        cells = [str(sum(f["stages"][key] for f in items)) for key, _ in STAGES]
+        # .get: a funnel.json written before a stage existed has no count for it.
+        cells = [str(sum(f["stages"].get(key, 0) for f in items)) for key, _ in STAGES]
         cells.append(str(sum(f["poc_verified_any"] for f in items)))
         cells.append(str(sum(f["dependency_cves"] for f in items)))
         return f"| {name} | " + " | ".join(cells) + " |"

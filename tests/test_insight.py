@@ -75,7 +75,8 @@ def test_funnel_counts_each_stage_cumulatively(tmp_path: Path) -> None:
         "filed": 3,
         "validated": 2,
         "claim_correct": 2,
-        "triggerable": 1,
+        "attacker_input": 1,
+        "exposed_surface": 1,
         "proven": 1,
     }
     assert result["poc_verified_any"] == 2

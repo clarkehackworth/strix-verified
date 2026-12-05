@@ -449,6 +449,8 @@ known_third_party = ["pydantic", "litellm"]
 [tool.bandit]
 # Tests are covered by ruff's flake8-bandit rules (see per-file-ignores above),
 # which is where fixture tokens and loopback URL opens are already waived.
-exclude_dirs = ["docs", "build", "dist", "tests"]
+# benchmarks/ holds a deliberately vulnerable fixture app; a waiver comment in it would
+# hand the scanner under test the answer.
+exclude_dirs = ["docs", "build", "dist", "tests", "benchmarks"]
 skips = ["B101", "B601", "B404", "B603", "B607"]  # Skip assert, shell injection, subprocess import and partial path checks
 severity = "medium"

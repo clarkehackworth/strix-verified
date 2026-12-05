@@ -59,9 +59,53 @@ async def gather_facts(inner: dict[str, Any]) -> tuple[dict[str, Any], float]:
         ),
         "budget_ended": budget_ended,
         "free_worker_slots": _free_worker_slots(workers),
+        **_preflight_facts(state),
         **await _coverage_facts(inner, coordinator, state),
     }
     return facts, (state.get_total_llm_cost() if state is not None else 0.0)
+
+
+def _preflight_facts(state: Any) -> dict[str, Any]:
+    """Declared identities and resources not yet checked, and a failed required one.
+
+    Every scan mode: a signed-out browser wastes a quick scan as surely as a deep one.
+    """
+    from strix.config import load_settings
+    from strix.tools.resources import registry
+
+    if not registry.configured() or not load_settings().verification.coverage_gate:
+        return {}
+    record = getattr(state, "run_record", None) or {}
+    return {
+        "first_phase": phases.in_first_phase(),
+        "preflight_unchecked": registry.unchecked(),
+        # Set by report_resource_health during the first phase of a headless run.
+        "preflight_failed": list(record.get("preflight_failed") or []),
+    }
+
+
+def _identity_facts(entries: list[dict[str, Any]], scan_mode: str) -> dict[str, Any]:
+    """The state-change row a run with identity pairs to test must close (opened here once)."""
+    from strix.report import class_seeds
+    from strix.tools.coverage.tools import _record_impl, get_coverage_entries
+    from strix.tools.resources import registry
+
+    pairs = registry.required_pairs(scan_mode)
+    if not pairs:
+        return {}
+    if not any(e.get("surface") == class_seeds.STATE_CHANGE_SURFACE for e in entries):
+        names = list(dict.fromkeys(n for pair in pairs for n in pair["identities"]))
+        row = class_seeds.state_change_row(names)
+        _record_impl(
+            surface=row["surface"],
+            risk_area=row["risk_area"],
+            outcome=row["outcome"],
+            evidence=row["evidence"],
+            agent_id=None,
+            agent_name="system (identity pairs)",
+        )
+        entries = get_coverage_entries()
+    return {"open_state_change": class_seeds.open_state_change(entries)}
 
 
 def _free_worker_slots(workers: int) -> int:
@@ -94,6 +138,7 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         agents_from_graph,
         core_classes_for,
         dispatch_coverage_gaps,
+        practice_recheck_gaps,
         skill_coverage_gaps,
     )
     from strix.tools.coverage.tools import get_coverage_entries
@@ -111,6 +156,16 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
             str(gap["risk_area"]) for gap in skill_coverage_gaps(entries, agents)
         ],
         **_open_work(entries, scan_mode, record),
+        **_identity_facts(entries, scan_mode),
+        "practice_rechecks": [
+            str(g["surface"])
+            for g in practice_recheck_gaps(
+                getattr(state, "vulnerability_reports", None) or [],
+                entries,
+                scan_mode=scan_mode,
+                sample=load_settings().verification.practice_recheck_sample,
+            )
+        ],
     }
     diff_scope = record.get("diff_scope")
     if isinstance(diff_scope, dict) and diff_scope.get("active"):
@@ -129,6 +184,9 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         access_unchecked_endpoints=[
             g["surface"] for g in gaps if g["kind"] == "endpoint_access_control_unchecked"
         ],
+        access_missing_pairs=list(
+            dict.fromkeys(pair for g in gaps for pair in g.get("missing_pairs") or [])
+        ),
         input_unchecked_endpoints=[
             g["surface"] for g in gaps if g["kind"] == "endpoint_input_unchecked"
         ],
@@ -282,6 +340,10 @@ async def advance_phase(ctx: RunContextWrapper, summary: str) -> str:
       for authentication/authorization on that exact method and path.
       After this, no new agents can be spawned.
     - validation: every finding's validator has recorded its verdict.
+
+    When the run declares identities or resources, the first advance is also
+    refused until each one has been leased, checked and reported with
+    ``report_resource_health``.
 
     Args:
         summary: Two or three sentences on what the phase you are closing

@@ -22,6 +22,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from strix.report.secrets import scrub
+
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -119,7 +121,8 @@ def record_exchange(
         if system_sha not in _seen_prompts:
             line["system"] = system
         try:
-            payload = redact(json.dumps(line, ensure_ascii=False, default=str))
+            # The patterns guess; the values Strix itself handed out are known exactly.
+            payload = scrub(redact(json.dumps(line, ensure_ascii=False, default=str)))
             _path.parent.mkdir(parents=True, exist_ok=True)
             with _path.open("a", encoding="utf-8") as f:
                 f.write(payload + "\n")

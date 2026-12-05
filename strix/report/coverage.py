@@ -599,6 +599,98 @@ def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _validator_rechecked_reach(report: dict[str, Any]) -> bool:
+    """Whether a validator independently found the weakness real and not reached.
+
+    A bare ``confirmed`` does not count: it agrees the weakness exists and says
+    nothing about the claim that no attacker reaches it, which is the claim a
+    practice rests on. (A validator that recorded facets has already taken the
+    finding out of the sample.)
+    """
+    validation = report.get("validation") or {}
+    verdicts = validation.get("validators")
+    verdicts = verdicts if isinstance(verdicts, list) else [validation]
+    return any(
+        v.get("verdict") == "unreached"
+        or (v.get("verdict") == "refuted" and v.get("claim_correct") == "yes")  # older records
+        for v in verdicts
+        if isinstance(v, dict)
+    )
+
+
+def _rechecked_by_another(report: dict[str, Any], entries: list[dict[str, Any]]) -> bool:
+    """Whether a coverage row by an agent other than the filer names this finding's id."""
+    finding_id = str(report.get("id") or "").lower()
+    filer = str(report.get("agent_id") or report.get("agent_name") or "")
+    if not finding_id:
+        return False
+    for entry in entries:
+        author = str(entry.get("agent_id") or entry.get("agent_name") or "")
+        text = " ".join(
+            str(part)
+            for part in (
+                entry.get("surface"),
+                entry.get("evidence"),
+                *(entry.get("operations") or []),
+            )
+        ).lower()
+        # Split on anything that cannot be part of an id, so vuln-0001 is not vuln-00010.
+        tokens = "".join(c if c.isalnum() or c in "-_" else " " for c in text).split()
+        if author and author != filer and finding_id in tokens:
+            return True
+    return False
+
+
+def practice_recheck_gaps(
+    reports: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    *,
+    scan_mode: str,
+    sample: int = 3,
+) -> list[dict[str, Any]]:
+    """Findings classed as a practice that no second agent has re-checked. Pure.
+
+    A practice is a negative claim about reach, the endpoint-negative of the
+    findings list (:func:`strix.report.endpoints.negative_recheck_gaps`): a
+    standard scan re-checks the first ``sample`` by id, a deep scan all of them,
+    a quick scan none. Findings whose facets a validator confirmed are not
+    candidates; one is re-checked once a validator found it real and unreached,
+    or a coverage row by a different agent names its id. A validator's bare
+    ``confirmed`` is not a re-check of reach.
+    """
+    from strix.report import evidence  # noqa: PLC0415
+
+    mode = scan_mode.lower()
+    if sample <= 0 or mode not in {"standard", "deep"}:
+        return []
+    practices = sorted(
+        (r for r in reports if not r.get("facets_validator") and evidence.kind(r) == "practice"),
+        key=lambda r: str(r.get("id") or ""),
+    )
+    chosen = practices if mode == "deep" else practices[:sample]
+    return [
+        {
+            "kind": "practice_unrechecked",
+            "finding_id": report.get("id"),
+            "surface": f"{report.get('id')}: {report.get('title') or ''}".strip(": "),
+            "risk_area": "practice classification (reach)",
+            "detail": (
+                f"Finding {report.get('id')} is classed as a practice (no attacker reaches "
+                "it) on its filer's word alone. Have a different agent try to reach it and "
+                "record a coverage entry naming the finding id."
+            ),
+        }
+        for report in chosen
+        if not _validator_rechecked_reach(report) and not _rechecked_by_another(report, entries)
+    ]
+
+
+def _practice_sample() -> int:
+    from strix.config import load_settings  # noqa: PLC0415
+
+    return int(load_settings().verification.practice_recheck_sample)
+
+
 def _completeness(
     run_record: dict[str, Any],
     agents: list[dict[str, Any]],
@@ -682,6 +774,7 @@ def build_coverage_document(
             "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
             "evidence": entry.get("evidence", ""),
             **({"operations": entry["operations"]} if entry.get("operations") else {}),
+            **({"identities": entry["identities"]} if entry.get("identities") else {}),
             "recorded_by": entry.get("agent_name", ""),
             "recorded_at": entry.get("created_at", ""),
             "updated_at": entry.get("updated_at", ""),
@@ -701,6 +794,12 @@ def build_coverage_document(
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
         *inventory.endpoint_gaps(endpoints, entries),
+        *practice_recheck_gaps(
+            vulnerability_reports,
+            entries,
+            scan_mode=str(run_record.get("scan_mode") or ""),
+            sample=_practice_sample(),
+        ),
     ]
 
     return {

@@ -255,7 +255,11 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
 
 
 def findings_fail_build(
-    reports: list[dict[str, Any]], fail_on: str | None, *, verified_only: bool = False
+    reports: list[dict[str, Any]],
+    fail_on: str | None,
+    *,
+    verified_only: bool = False,
+    fail_on_practice: str | None = None,
 ) -> bool:
     """Whether headless findings should exit 2 under the ``--fail-on`` threshold.
 
@@ -263,15 +267,33 @@ def findings_fail_build(
     severity is at or above the threshold. A severity outside the known scale
     fails too, so a gate never passes on a value it cannot rank. ``none`` is a
     known level below ``info`` and only fails without a threshold.
+
+    A threshold gates by kind as well: ``--fail-on`` counts vulnerabilities,
+    exposed secrets and unclassified findings. A practice (real, not
+    exploitable now) counts only at or above ``--fail-on-practice``, and a
+    finding the validator disputes does not count.
     """
     if verified_only:
-        from strix.report.verification import VERIFIED_DISPOSITIONS, disposition
+        from strix.report.verification import is_verified
 
-        reports = [r for r in reports if disposition(r) in VERIFIED_DISPOSITIONS]
+        reports = [r for r in reports if is_verified(r)]
     if not reports:
         return False
-    if fail_on is None:
+    if fail_on is None and fail_on_practice is None:
         return True
+    from strix.report import evidence
+
+    counted = [r for r in reports if evidence.counts_toward_fail_on(r)]
+    practices = [r for r in reports if evidence.kind(r) == "practice"]
+    if fail_on is None:
+        # Only --fail-on-practice was given: it sets the bar for practices alone.
+        return bool(counted) or _at_or_above(practices, fail_on_practice)
+    return _at_or_above(counted, fail_on) or _at_or_above(practices, fail_on_practice)
+
+
+def _at_or_above(reports: list[dict[str, Any]], fail_on: str | None) -> bool:
+    if fail_on is None:
+        return False
     threshold = FAIL_ON_SEVERITIES.index(fail_on)
     for report in reports:
         severity = str(report.get("severity") or "").strip().lower()
@@ -405,7 +427,21 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
         report_error("scan_preparation_failed", e)
         _print_error_panel("SCAN PREPARATION FAILED", str(e))
         sys.exit(1)
+    _print_environments(args)
     telemetry_start(args)
+
+
+def _print_environments(args: argparse.Namespace) -> None:
+    """Say which environment each live target is taken to be, and who said so."""
+    from strix.config import run_config
+
+    records = getattr(args, "environments", None) or run_config.environment_records(
+        args.targets_info
+    )
+    console = Console(soft_wrap=True)
+    for line in run_config.environment_lines(records):
+        style = "bold yellow" if line.startswith("WARNING") else "dim"
+        console.print(f"Environment  {line}", style=style, markup=False, highlight=False)
 
 
 def _force_utf8_streams() -> None:
@@ -484,6 +520,11 @@ def main() -> None:
     start_import_warmup()
 
     args = parse_arguments()
+    if getattr(args, "plan", False):
+        wait_for_import_warmup()  # the plan imports the engine too; do not race the thread
+        from strix.interface.plan import run_plan
+
+        sys.exit(run_plan(args))
     _fall_back_to_headless(args)
 
     if args.resume_picker:
@@ -553,10 +594,21 @@ def main() -> None:
 
     if args.non_interactive:
         report_state = get_global_report_state()
+        record = getattr(report_state, "run_record", None) or {}
+        if failed := record.get("preflight_failed"):
+            # A required account or browser was not usable, so the scan did not test what
+            # it was asked to: that is an error, not a clean result.
+            console = Console()
+            console.print(
+                f"[bold red]Preflight failed:[/] required {', '.join(map(str, failed))} "
+                "not ready. See 'preflight' in run.json."
+            )
+            sys.exit(1)
         if report_state and findings_fail_build(
             report_state.vulnerability_reports,
             args.fail_on,
             verified_only=getattr(args, "fail_on_verified", False),
+            fail_on_practice=getattr(args, "fail_on_practice", None),
         ):
             sys.exit(2)
 

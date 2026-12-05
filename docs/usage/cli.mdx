@@ -81,12 +81,22 @@ strix (--target <target> | --target-list <path>) [options]
   `2`: `critical`, `high`, `medium`, `low`, or `info`. Findings below the
   threshold are still written to every report artifact. A finding whose
   severity Strix does not recognize always counts, so the gate never passes on a
-  value it cannot rank. Omit the flag to exit `2` on any finding.
+  value it cannot rank. Omit the flag to exit `2` on any finding. With a
+  threshold, only vulnerabilities, exposed secrets and unclassified findings
+  count; a practice (real, not currently exploitable) and a finding the
+  validator disputes do not. See [Evidence model](/advanced/evidence-model).
+</ParamField>
+
+<ParamField path="--fail-on-practice" type="string">
+  Headless mode only. Also count practices at or above this severity toward
+  exit `2`.
 </ParamField>
 
 <ParamField path="--fail-on-verified" type="boolean">
   Headless mode only. Count only findings the system verified toward exit `2`:
-  the PoC re-run passed, an independent validator confirmed it, or both.
+  the PoC re-run passed against current code, an independent validator
+  confirmed it, or both. A dependency CVE counts once it is shown
+  attacker-reachable. A proof made against code that has since changed does not.
   Combines with `--fail-on`. SARIF results carry the same state under
   `properties.strix.verification`.
 </ParamField>
@@ -137,6 +147,32 @@ strix (--target <target> | --target-list <path>) [options]
 
 <ParamField path="--config" type="string">
   Path to a custom config file (JSON) to use instead of `~/.strix/cli-config.json`.
+</ParamField>
+
+<ParamField path="--run-config" type="string">
+  Path to a run config (JSON): assets and their environments, infrastructure
+  context, test identities, and the browsers, APIs or host commands agents must
+  lease. `STRIX_RUN_CONFIG` can name the file, and `./strix.run.json` is read
+  when neither is given. An unreadable or invalid file stops the run. See
+  [Environments](/advanced/environments) and
+  [Credentialed testing](/advanced/credentialed-testing).
+</ParamField>
+
+<ParamField path="--env" type="string">
+  Declare the tier of the run's live target: `local`, `dev`, `staging` or
+  `production`. Without it the tier is inferred from the address, and a public
+  address is treated as production: action approvals on, and only PoCs that
+  declare `STRIX_POC_SAFETY: read_only` are re-run by the system. With assets
+  in the run config and no `-t`, it selects which environment to test.
+  `production` requires the target to be declared in the run config with an
+  `authorization`.
+</ParamField>
+
+<ParamField path="--plan" type="boolean">
+  Dry run. Prints each live target's tier and restrictions, the prior findings
+  that would be re-tested and whether each PoC would be re-run, and the
+  declared identities and resources. Sends nothing, starts no sandbox and makes
+  no model call. Add `--json` for machine output.
 </ParamField>
 
 <ParamField path="--max-budget" type="number">

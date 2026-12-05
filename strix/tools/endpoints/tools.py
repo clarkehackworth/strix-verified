@@ -77,6 +77,11 @@ def _upsert_locked(
     """Add or merge one endpoint. Returns ``added``, ``updated`` or ``unchanged``."""
     key = inventory.endpoint_key(spec["method"], spec["path"])
     existing = next((e for e in _endpoints.values() if e["key"] == key), None)
+    if spec.get("auth"):
+        parsed = inventory.parse_auth(spec["auth"])
+        # Free text that parses to nothing does not erase what a route declaration showed.
+        if parsed != inventory.AUTH_PARSED_UNKNOWN or not (existing or spec).get("auth_parsed"):
+            spec = {**spec, "auth_parsed": parsed}
     if existing is None:
         endpoint_id = f"EP-{len(_endpoints) + 1:04d}"
         _endpoints[endpoint_id] = {
@@ -90,11 +95,13 @@ def _upsert_locked(
         }
         return "added"
     if not verified:
-        # A seed never overrides what is on record; it only fills a missing handler.
-        if spec.get("handler") and not existing.get("handler"):
-            existing["handler"] = spec["handler"]
-            return "updated"
-        return "unchanged"
+        # A seed never overrides what is on record; it only fills what is missing.
+        filled = False
+        for field in ("handler", "auth_parsed"):
+            if spec.get(field) and existing.get(field) in (None, "", "unknown"):
+                existing[field] = spec[field]
+                filled = True
+        return "updated" if filled else "unchanged"
     changed = {k: v for k, v in spec.items() if v and existing.get(k) != v}
     if not changed and existing.get("verified") and not existing.get("removed"):
         return "unchanged"
@@ -107,15 +114,24 @@ def _upsert_locked(
     return "updated"
 
 
-def observed_source_seed(observed: list[dict[str, str]]) -> dict[str, int]:
+def observed_source_seed(observed: list[dict[str, Any]]) -> dict[str, int]:
     """Fold proxy-observed ``{method, path}`` into the inventory as verified leads.
 
     Observed traffic reached the target, so an endpoint new to the inventory is
     recorded verified (it exists) but with no other fields — an agent still
     confirms its auth and inputs, and it still needs a coverage entry. An
-    endpoint already on record is left untouched.
+    endpoint already on record is left untouched, except for ``identities_seen``.
+
+    A spec may carry ``identities`` (requests the proxy attributed by marker
+    header). They go into the lease registry's per-identity record, the same
+    one ``release_resources(touched=...)`` writes, and every endpoint's
+    ``identities_seen`` is then brought up to date from that record, so the
+    proxy path and the agent-reported path land in one place.
     """
+    from strix.tools.resources import registry
+
     added = 0
+    marked: dict[str, list[str]] = {}
     with _lock:
         known = {e["key"] for e in _endpoints.values()}
         for spec in observed:
@@ -123,6 +139,10 @@ def observed_source_seed(observed: list[dict[str, str]]) -> dict[str, int]:
             path = str(spec.get("path") or "")
             if method not in inventory.METHODS or not path:
                 continue
+            names = spec.get("identities")
+            for name in names if isinstance(names, list) else []:
+                if registry.identity(str(name)) is not None:
+                    marked.setdefault(str(name), []).append(f"{method} {path}")
             key = inventory.endpoint_key(method, path)
             if key in known:
                 continue  # never modify or resurrect an endpoint already on record
@@ -139,9 +159,47 @@ def observed_source_seed(observed: list[dict[str, str]]) -> dict[str, int]:
                 "created_at": _now(),
             }
             added += 1
-        if added:
+        before = registry.touched()
+        for identity, requests in marked.items():
+            registry.note_touched(identity, requests)
+        touched = registry.touched()
+        attributed = _merge_identities_locked(touched)
+        if added or attributed:
             _persist_locked()
-    return {"added": added}
+    if touched != before:
+        _record_identity_requests(touched)
+    return {"added": added, "attributed": attributed}
+
+
+def _merge_identities_locked(touched: dict[str, list[str]]) -> int:
+    """Add each identity to ``identities_seen`` of the endpoints it requested; never removes."""
+    by_key = {e["key"]: e for e in _endpoints.values()}
+    changed = 0
+    for identity, requests in touched.items():
+        for request in requests:
+            method, _, path = request.partition(" ")
+            endpoint = by_key.get(inventory.endpoint_key(method, path))
+            if endpoint is None or identity in (endpoint.get("identities_seen") or []):
+                continue
+            endpoint["identities_seen"] = sorted(
+                [*(endpoint.get("identities_seen") or []), identity]
+            )
+            changed += 1
+    return changed
+
+
+def _record_identity_requests(touched: dict[str, list[str]]) -> None:
+    """Keep ``run.json``'s ``identity_requests`` current when the proxy attributes requests."""
+    from strix.report.state import get_global_report_state
+
+    state = get_global_report_state()
+    if state is None:
+        return
+    state.run_record["identity_requests"] = touched
+    try:
+        state.save_run_data()
+    except Exception:  # noqa: BLE001 - attribution must never fail a phase gate
+        logger.warning("could not save identity_requests to run.json", exc_info=True)
 
 
 def seed_endpoints(found: list[dict[str, Any]], *, source: str) -> dict[str, int]:
@@ -160,6 +218,9 @@ def seed_endpoints(found: list[dict[str, Any]], *, source: str) -> dict[str, int
                     if spec.get(k)
                 }
             )
+            # Static extraction sets this when the route names an auth middleware.
+            if inventory.auth_parsed_of({"auth_parsed": spec.get("auth_parsed")}) != "unknown":
+                clean["auth_parsed"] = str(spec["auth_parsed"])
             counts[_upsert_locked(clean, source=source, verified=False, recorded_by=None)] += 1
         _persist_locked()
     return counts
@@ -321,6 +382,8 @@ def _compact_row(row: dict[str, Any]) -> str:
     line = f"{row['id']} {row.get('method', '')} {row['path']}"
     if row.get("auth"):
         line += f" [auth: {row['auth']}]"
+    elif row.get("auth_parsed") not in (None, "", "unknown"):
+        line += f" [auth: {row['auth_parsed']} (from the route)]"
     if row.get("tested_for"):
         line += " | tested: " + "; ".join(row["tested_for"])
     return line

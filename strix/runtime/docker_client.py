@@ -11,8 +11,12 @@ deltas:
    ``docker-entrypoint.sh`` actually run — without it, ``caido-cli`` never
    starts inside the container and ``bootstrap_caido`` retries against a
    dead port.
-2. Append NET_ADMIN/NET_RAW to ``cap_add`` (required by ``nmap -sS`` and
-   other raw-socket tools).
+2. Append NET_RAW (raw-socket tools: ``nmap -sS``, ping, capture) and
+   NET_ADMIN (tunnels and interfaces brought up in the sandbox) to ``cap_add``.
+   Both are left out, and NET_RAW is dropped, when ``strix_net_admin`` is
+   false: a run with the egress allowlist, whose rules root in the container
+   must be able neither to remove nor to send around (see
+   ``strix.runtime.egress``).
 3. Add ``host.docker.internal`` → host-gateway to ``extra_hosts`` so the
    agent can reach host-served apps.
 
@@ -150,6 +154,21 @@ def _apply_run_labels(create_kwargs: dict[str, Any]) -> None:
         labels["strix-run-type"] = run_type
 
 
+def sandbox_capabilities(*, net_admin: bool) -> tuple[str, ...]:
+    """Capabilities added to the sandbox; without NET_ADMIN nothing in it can alter the firewall."""
+    return ("NET_ADMIN", "NET_RAW") if net_admin else ()
+
+
+def dropped_capabilities(*, net_admin: bool) -> tuple[str, ...]:
+    """Capabilities taken away for a run under the egress allowlist.
+
+    Docker grants NET_RAW by default, and a packet socket (``AF_PACKET``) sends
+    frames that never pass the ``OUTPUT`` chain, so with it the allowlist could
+    be bypassed even though it could not be removed.
+    """
+    return () if net_admin else ("NET_RAW",)
+
+
 class StrixDockerSandboxSession(DockerSandboxSession):
     sandbox_network: str = ""
 
@@ -192,8 +211,10 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     # Host directories to bind-mount into the container, set by the docker
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     strix_bind_mounts: list[dict[str, Any]] | None = None
+    # False for a run with the egress allowlist; set before ``create()``.
+    strix_net_admin: bool = True
 
-    async def _create_container(
+    async def _create_container(  # noqa: PLR0912 - SDK body copied verbatim, see module docstring
         self,
         image: str,
         *,
@@ -252,9 +273,12 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if not isinstance(cap_add, list):
             cap_add = list(cap_add)
             create_kwargs["cap_add"] = cap_add
-        for cap in ("NET_ADMIN", "NET_RAW"):
+        for cap in sandbox_capabilities(net_admin=self.strix_net_admin):
             if cap not in cap_add:
                 cap_add.append(cap)
+        if dropped := dropped_capabilities(net_admin=self.strix_net_admin):
+            cap_drop = list(create_kwargs.get("cap_drop") or [])
+            create_kwargs["cap_drop"] = [*cap_drop, *(c for c in dropped if c not in cap_drop)]
 
         extra_hosts = create_kwargs.setdefault("extra_hosts", {})
         extra_hosts["host.docker.internal"] = "host-gateway"

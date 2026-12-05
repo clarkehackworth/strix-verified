@@ -8,7 +8,9 @@ not filtered here; ``audit_proxy_hosts`` reports it after the fact.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -85,3 +87,28 @@ def scope_error(
 def audit_proxy_hosts(hosts: list[str], allowed: frozenset[str]) -> list[str]:
     """Hosts seen in proxy traffic that fall outside scope, sorted."""
     return sorted({h for h in (host_of(x) for x in hosts) if h and not host_in_scope(h, allowed)})
+
+
+# host -> when the next request to it may leave (monotonic seconds).
+_next_send: dict[str, float] = {}
+
+
+async def throttle(ctx_inner: dict[str, Any], url: str | None) -> float:
+    """Hold a request Strix sends itself to the environment's ``max_requests_per_second``.
+
+    ``rate_limits`` (host -> requests per second) comes from the run config's
+    ``safety`` block. Returns the seconds waited. Traffic an agent sends from
+    its shell does not pass here; the limit is also stated in its scope.
+    """
+    host = host_of(url)
+    rate = (ctx_inner.get("rate_limits") or {}).get(host or "")
+    if not host or not rate or rate <= 0:
+        return 0.0
+    now = time.monotonic()
+    # Claimed before sleeping, so concurrent agents queue instead of leaving together.
+    send_at = max(now, _next_send.get(host, 0.0))
+    _next_send[host] = send_at + 1.0 / float(rate)
+    wait = send_at - now
+    if wait > 0:
+        await asyncio.sleep(wait)
+    return wait

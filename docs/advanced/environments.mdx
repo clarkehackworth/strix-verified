@@ -1,0 +1,342 @@
+---
+title: "Environments and Deployment"
+description: "Local, dev, staging and production proofs, the run config, and reading how the application is deployed"
+---
+
+A finding proven against a container on a laptop and one proven against
+production are different claims. This page covers how Strix records where a
+proof happened, against which build, and how it reads the deployment that
+decides whether a code path is exposed at all.
+
+## Assets
+
+Without an asset, the cross-run fingerprint includes the target, and for a live
+finding the target is the URL: the same finding on `localhost`, staging and
+production would get three identities and never merge.
+
+- An **asset** is one application: optionally a source tree, plus any number of
+  deployments.
+- The fingerprint uses the asset name in place of the URL.
+- A plain `--target` keeps today's behaviour: each target is its own asset.
+
+## Tiers: inferred, declarable, always labelled
+
+Four tiers: `local`, `dev`, `staging`, `production`. `dev` (a shared remote
+environment at an unknown commit) differs from `local` (Strix knows the exact
+commit), and both rank below `staging` as evidence.
+
+The tier is inferred from the URL by default and a declaration overrides it.
+The report prints the source beside the tier: `production (inferred)` or
+`production (declared)`.
+
+Why both. Requiring a declaration breaks the one-line `strix -t URL` use.
+Guessing alone is wrong often enough to matter: "a regular domain is
+production" fails for `dev.example.com`, `qa.`, `uat.`, preview deployments and
+internal tools on real-looking domains. The two errors cost differently:
+
+- For **safety behaviour**, guessing production too often only makes Strix more careful.
+- For **evidence claims**, guessing production wrongly overstates the result.
+
+So the inferred tier drives safety at once, and one hard rule covers the rest:
+a target that is `production` by inference alone runs in restricted mode with a
+warning, and lifting any restriction requires a declaration.
+
+Inference, first match wins:
+
+1. `local`: `localhost`, loopback, RFC 1918 addresses, `host.docker.internal`,
+   the TLDs `.local` `.localhost` `.test` `.internal` `.lan`, and any service
+   Strix started from the source tree.
+2. `staging`: a host label or path segment matching
+   `stage|staging|stg|preprod|pre-prod|uat`.
+3. `dev`: a label matching `dev|qa|test|sandbox|preview|pr-\d+|demo`.
+4. `production`: everything else.
+
+## The run config
+
+One JSON file, passed with `--run-config PATH` or `STRIX_RUN_CONFIG`, and read
+from `./strix.run.json` when neither is given. CLI flags override it.
+
+- `--env TIER` declares the tier of the run's live target. With assets declared
+  and no `-t`, it also selects which environment's URL to test; without
+  `--env`, assets yield only their source as a code target (a live URL is never
+  guessed).
+- `--plan` prints what the run would do and sends nothing (`--json` for
+  machine output).
+- `project` names the project when `--project` is not given.
+
+```json
+{
+  "project": "shop",
+  "assets": [
+    {
+      "name": "shop-api",
+      "source": "./api",
+      "environments": {
+        "staging": {
+          "url": "https://staging.shop.example.com",
+          "deployed_ref": "v2.14.0-rc3",
+          "authorization": "SEC-1432, owner: platform team, valid to 2026-12-31"
+        },
+        "production": {
+          "url": "https://shop.example.com",
+          "deployed_ref": "v2.13.1",
+          "authorization": "SEC-1432",
+          "safety": {"poc_rerun": "read_only", "max_requests_per_second": 5},
+          "real_user_data": true
+        }
+      }
+    }
+  ],
+  "context": [{"source": "./infra", "role": "infrastructure"}],
+  "identities": [],
+  "resources": []
+}
+```
+
+Secrets are never inline. The file names an environment variable, and a config
+with an inline `password`, `secret` or `token` under `auth` is rejected.
+
+## Signed proofs
+
+Each PoC run the system makes is recorded as an entry in the finding's
+`proofs[]` (the single `poc_verification` field is still written for older
+readers):
+
+```json
+{"environment": "staging", "environment_source": "declared",
+ "target": "https://staging.shop.example.com",
+ "result": "positive | negative | not_attempted", "status": "verified",
+ "at": "2026-12-04T10:12:00Z", "commit": "a1b2c3d",
+ "position": "identity:alice", "safety": "read_only", "privileged": false}
+```
+
+- **Positive** adds the environment to `proven_in` and sets the facets with
+  basis `runtime`. A positive against an externally reachable deployment makes
+  the finding a vulnerability there, whatever an earlier static judgement said.
+- **Negative** is recorded for that environment and lowers its urgency. It
+  never changes `claim_correct`, never removes a proof from another
+  environment, and never marks the finding refuted.
+- **A proof needs evidence behind it.** `strix knowledge verify` reports a
+  `proven_in` environment with no positive, current proof (K009), a positive
+  proof with no PoC output, captured exchange or evidence text (K010), and an
+  unknown tier (K011).
+- **Privileged proofs do not count.** A PoC run as an identity whose declared
+  role is admin, owner or similar proves the weakness, not attacker control,
+  and does not add to `proven_in`.
+- The consolidated `vulnerabilities.json` gains `proven_in`, highest tier
+  first. "Proven locally, not yet tested in staging" becomes a visible state.
+- **Ambiguous matches are not auto-merged.** A finding with no code location
+  that matches more than one existing entry is kept on its own with
+  `possibly_same_as`.
+
+A scan of a git project gets the branch's consolidated findings as leads and
+re-tests each, so testing staging after local is a second run against the
+staging URL of the same asset.
+
+## A proof belongs to a version
+
+Live testing against a deployment at a different commit than the analysed
+source can prove a behaviour the source no longer contains, leaving a proof
+with no finding to attach to.
+
+- **Scan the deployed ref.** When an environment declares `deployed_ref`, the
+  white-box side of that run uses it (`--ref` already scans a ref from its own
+  checkout). A working tree on a different commit is reported in `run.json` and
+  the report header.
+- **Record the commit on every proof.** `local` is known. Other tiers use
+  `deployed_ref`, else `commit: unknown`. Without it, "fixed in main, still
+  live in production" and "not fixed" look the same.
+- **Carry a proof forward only if the code is unchanged.** If none of the
+  finding's `code_locations` files changed between the proven commit and the
+  new one, the proof is marked `carried_from`. Otherwise it is marked `stale`,
+  stops counting toward `proven_in`, and the finding is queued for re-test. A
+  proof with an unknown commit is never carried or marked stale.
+- **Optional version probe.** `version_url` plus a pattern lets preflight read
+  the running version, so a redeploy during a long scan is noticed.
+
+## Proof ceiling
+
+Each finding gets `proof_ceiling`, the highest level it can meaningfully reach,
+from its exposure and precondition:
+
+| Finding shape | Ceiling |
+|---|---|
+| Externally reachable (`perimeter`) | production |
+| Internal-network or service-to-service only | the highest environment Strix can reach it in |
+| Existence class (`exposed`) | inspection |
+| Build / supply chain | build integrity |
+| Practice (not currently exploitable) | isolation |
+
+Reports show achieved against ceiling. A finding proven at its ceiling reads as
+complete, and no live attempt is made above the ceiling.
+
+## Production safety
+
+A target is **restricted** when its tier is `staging` or `production`,
+declared or inferred. For a restricted target:
+
+- **Dry run first.** `--plan` lists what would be sent to each live environment
+  (prior findings to re-test, their PoC safety class, identities needed) and
+  sends nothing.
+- **Only `read_only` PoCs are re-run** by the system and the validator. Others
+  get the existing `not_rerun` status with the reason.
+- **Action approvals default to on** unless explicitly disabled, and the judge
+  is given the tier.
+- **Egress allowlist.** Outbound traffic from the sandbox is limited to the
+  authorized hosts and their subdomains (never a parent domain), the host
+  gateway and loopback. A DNS forwarder in the sandbox adds each address it
+  resolves for an allowed name to the firewall set, so address changes during
+  a long scan are followed. The sandbox is created without the `NET_ADMIN` and
+  `NET_RAW` capabilities and the rules are loaded from the host, so root inside
+  it can neither remove them nor send around them. If the rules cannot be
+  loaded the scan does not start. `STRIX_EGRESS_ALLOWLIST=0` turns it off,
+  `=1` forces it on for any tier.
+- **Rate limit.** `safety.max_requests_per_second` is enforced exactly on
+  `repeat_request`, and for all other traffic as a firewall ceiling on new
+  connections per second to that host.
+- **Authorization.** The `authorization` text is required for a declared
+  `production` environment and printed in the report's "Environments tested"
+  table. `--env production` on a target the run config does not declare is
+  refused, since there is no authorization to print.
+- **Privacy.** A signed-in real account shows real user data to the agent and
+  so to the model provider. `real_user_data: true` is an explicit
+  acknowledgement; a run that declares identities against a production
+  environment without it is refused at start.
+
+## Cleanup ledger
+
+Live testing leaves objects behind (accounts, API keys, records). Strix has a
+test-object registry (`test_objects.json`). For non-local environments:
+
+- `register_test_object` takes a `removal` note per object (how to remove it);
+- `mark_test_object_removed` records that it was removed, with evidence;
+- the report gets a "Left on target" section listing what was created and not
+  removed;
+- `finish_scan` on a `production` target is refused while a created object has
+  neither been removed nor acknowledged with `acknowledge_test_object_left`.
+
+## Deployment model
+
+Level 4 asks whether a path is open as the application is actually deployed.
+The answer lives in an infrastructure repository and a cloud account, which is
+a deep hole. The plan is three steps, each useful alone and each optional.
+
+### Step 1: the infrastructure repository as context
+
+A `context` entry with `"role": "infrastructure"` is mounted read-only. It is
+**not** an authorized target and white-box coverage gates do not apply to it,
+or the scan would demand dependency and crypto coverage of Terraform modules.
+The root agent is told where it is and to build the deployment model from it.
+
+### Step 2: an agent-written deployment model
+
+There are no parsers. A recon agent loads the `deployment_model` skill, reads
+the infrastructure repository (Terraform, Helm values per environment,
+Kubernetes manifests, compose files, reverse-proxy configs, Dockerfiles) and
+saves `deployment.json` with `save_deployment_model` (`amend_deployment_model`
+adds to it). Like the threat model it is validated on save, stored in the
+branch's knowledge folder, and given to the next run as `deployment.md` with
+the list of files changed since; that run re-saves it after checking.
+
+`get_deployment_model(route=..., flag=...)` returns the model plus the derived
+per-environment exposure and gate entries, ready to put in a finding's
+`facets`.
+
+```json
+{
+  "environments": {
+    "production": {
+      "components": [
+        {"name": "api", "exposure": "internet", "edge_auth": "none",
+         "routes": ["/api/*"], "evidence": "infra/k8s/prod/ingress.yaml:12"},
+        {"name": "admin", "exposure": "vpn", "evidence": "infra/tf/prod/sg.tf:40"}
+      ],
+      "flags": {"ENABLE_LEGACY_EXPORT": {"value": "false",
+                "evidence": "infra/helm/values-prod.yaml:88"}},
+      "edge_controls": [{"kind": "waf", "evidence": "infra/tf/prod/waf.tf:1"}]
+    }
+  }
+}
+```
+
+Every fact needs an `evidence` location, shaped `path:line` or
+`cloud:<what was queried>`, or the save is rejected. Finding gates
+then cite the model (`verified_by: deployment_model`), which is what makes the
+per-environment kind real. Environment names must match the asset's.
+
+Seeding: the static pre-pass runs `trivy config` and opens a candidate per
+infrastructure misconfiguration it finds (class `misconfiguration`). It is
+best-effort and never fails the pre-pass.
+
+### Step 3: read-only cloud access over MCP
+
+The MCP client supports per-connection tool allowlists. A cloud connection
+(AWS, GCP or Kubernetes MCP server) limited to describe, list and get tools
+lets the agent confirm a gate against the live account (`verified_by: cloud`)
+and record `drift` entries on the model when the repository and the account
+disagree. Strix holds no cloud credentials; the MCP server does. There is no
+cloud-specific code in Strix: this step is an MCP connection you configure.
+
+Guardrails for all three: read-only mounts and allowlists; state files and
+values files often hold secrets, so the secret scrub applies before anything
+from them reaches a report; cloud accounts are named in the run config and
+anything outside them is out of scope.
+
+## Where it is in the code
+
+| Area | Files |
+|---|---|
+| Run config, tiers, assets | `strix/config/run_config.py`, `strix/interface/cli_args.py`, `strix/interface/scan_setup.py` |
+| `--plan` | `strix/interface/plan.py` |
+| Fingerprint, aliases | `strix/report/history.py` |
+| Proof merge, carry-over, tripwires | `strix/report/knowledge.py`, `strix/report/delta.py`, `strix/report/invariants.py` |
+| Proofs at filing, PoC re-run rule | `strix/tools/reporting/tool.py`, `strix/report/poc_verify.py` |
+| Deployment model | `strix/tools/deployment/`, `strix/skills/reconnaissance/deployment_model.md` |
+| Safety | `strix/runtime/egress.py`, `strix/core/action_approvals.py`, `strix/core/scope_guard.py`, `strix/tools/test_objects/`, `strix/tools/finish/` |
+
+## Implementation notes and limits
+
+- **Plain scans of public URLs are restricted.** `strix -t https://example.com`
+  is `production (inferred)`: approvals on, and the system re-runs only PoCs
+  that declare `STRIX_POC_SAFETY: read_only` (others are recorded `not_rerun`).
+  Declare the tier to change this.
+- **Egress allowlist.**
+  - The sandbox image must be rebuilt: it needs `iptables`, `ipset` and
+    `dnsmasq-base`, which the Dockerfile now installs. On an older image a
+    restricted run refuses to start (or set `STRIX_EGRESS_ALLOWLIST=0`).
+  - Lost on a restricted run, because the capabilities are gone: SYN and other
+    raw scans (`nmap -sS`, masscan), packet capture, tunnels and interface
+    changes inside the sandbox, and tools that use their own resolvers
+    (`dig @8.8.8.8`, DNS-over-HTTPS). `nmap` falls back to connect scans.
+  - What it does not stop: data leaving through DNS queries to an allowed
+    resolver (tunnelling), and any port on an allowed address.
+  - A reused sandbox that still holds the capabilities gets the rules with
+    `tamper_resistant: false` in `run.json`.
+  - Verified in real sandbox containers (allowed host and subdomain reachable,
+    others rejected, rules unremovable with sudo, packet sockets denied). Not
+    yet verified through a complete scan.
+  - `strix reprove` starts its sandbox without the allowlist.
+- **Rate limit.** The firewall ceiling counts new connections, not requests:
+  many requests over one kept-alive connection are not limited by it.
+- **Deployed ref.** The white-box side is pinned to `deployed_ref` when the
+  asset has a git source (`--ref` wins). The version probe (`version_url`,
+  `version_pattern`) is untested against a live service.
+- **Proof commit.** A proof records the declared `deployed_ref`; a `local` or
+  `code` proof records the run's source commit; anything else is unknown.
+- **Carry-over needs the diff.** A proof is aged only when the files changed
+  since its commit are known to the run.
+- **Tripwires.** A changed gate source file reopens a practice for re-test,
+  including a file in the infrastructure repository: each context source's
+  commit (or a content hash for a non-git directory) is recorded per run and
+  compared on the next. Untracked files in a git context repository are not
+  seen, short file names can over-match (extra re-tests, never fewer), and the
+  first run after this was added has no earlier record to compare with.
+- **Newly exposed.** The callout in `pentest_report.md` lasts until the next
+  scan of the branch starts.
+- **Live-only runs** (no git source) are not consolidated across runs, so
+  `proven_in` across environments needs an asset with a source.
+- **Context sources.** Read-only is a bind-mount flag where sources are
+  mounted and a chmod where they are copied; the copied path is untested.
+- **`--plan`** reads the consolidated findings and the run config. It starts no
+  sandbox and makes no model call.
+- **`strix reprove`** has no run config, so it infers tiers.

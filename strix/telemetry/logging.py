@@ -43,6 +43,19 @@ class _StrixContextFilter(logging.Filter):
         return True
 
 
+class _ScrubbingFormatter(logging.Formatter):
+    """Replaces the credentials the run handed out in every line, tracebacks included.
+
+    strix.log is the first file attached to a bug report.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        # Deferred: strix.report imports this package.
+        from strix.report.secrets import scrub
+
+        return scrub(super().format(record))
+
+
 _FORMAT = "%(asctime)s.%(msecs)03d %(levelname)-7s %(scan_id)s %(agent_id)s %(name)s: %(message)s"
 _DATEFMT = "%Y-%m-%d %H:%M:%S"
 
@@ -137,7 +150,7 @@ def _debug_enabled(debug: bool | None) -> bool:
 
 def _stream_handler(debug: bool) -> logging.Handler:
     handler = _CurrentStderrHandler(logging.DEBUG if debug else logging.ERROR)
-    handler.setFormatter(logging.Formatter(_FORMAT, datefmt=_DATEFMT))
+    handler.setFormatter(_ScrubbingFormatter(_FORMAT, datefmt=_DATEFMT))
     handler.addFilter(_StrixContextFilter())
     handler.addFilter(_StdoutQuietFilter())
     setattr(handler, _STREAM_TAG, True)
@@ -183,7 +196,7 @@ def setup_scan_logging(run_dir: Path, *, debug: bool | None = None) -> Callable[
 
     file_handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(logging.Formatter(_FORMAT, datefmt=_DATEFMT))
+    file_handler.setFormatter(_ScrubbingFormatter(_FORMAT, datefmt=_DATEFMT))
     file_handler.addFilter(_StrixContextFilter())
     setattr(file_handler, _HANDLER_TAG, True)
 

@@ -200,6 +200,54 @@ def _path_matches(template: str, concrete: str) -> bool:
     )
 
 
+AUTH_PARSED_UNKNOWN = "unknown"
+_AUTH_NONE = re.compile(
+    r"\b(none|public|anonymous|unauthenticated|unprotected|open|optional|"
+    r"no[t ]+(?:auth\w*|login|required|protected)|without auth\w*)\b"
+)
+_AUTH_ROLE = re.compile(r"\broles?\s*[:=]?\s+([a-z][\w.-]*)|\b([a-z][\w.-]*)[- ]only\b")
+_AUTH_ADMIN = re.compile(r"\b(admin\w*|superuser|super[- ]admin|root|staff)\b")
+_AUTH_USER = re.compile(
+    r"\b(user|users|bearer|session|login|logged|jwt|token|cookie|api[- _]?key|basic|oauth\w*|"
+    r"authenticated|authentication|auth|required|sso|saml|mtls|signed)\b"
+)
+_AUTH_ROLE_NOISE = frozenset({"user", "users", "authenticated", "login", "logged", "read", "write"})
+_AUTH_PARSED = re.compile(r"^(none|user|unknown|role:[\w.-]+)$")
+
+
+def parse_auth(text: Any) -> str:
+    """Parse the free-text ``auth`` field: ``none``, ``user``, ``role:<name>`` or ``unknown``.
+
+    Agents write "bearer token", "admin only" or "public"; the join from a
+    static candidate to an endpoint's exposure needs one of four values. An
+    explicit "no auth" wins over a role named in passing ("none (should be
+    admin)"), because the field records what the server requires today.
+    """
+    flat = " ".join(str(text or "").lower().split()).strip(" .-?")
+    if not flat or flat in {"unknown", "n/a", "tbd"}:
+        return AUTH_PARSED_UNKNOWN
+    if _AUTH_NONE.search(flat):
+        return "none"
+    role = _AUTH_ROLE.search(flat)
+    name = (role.group(1) or role.group(2)) if role else ""
+    if name and name not in _AUTH_ROLE_NOISE:
+        return f"role:{'admin' if name.startswith('admin') else name}"
+    if _AUTH_ADMIN.search(flat):
+        return "role:admin"
+    if _AUTH_USER.search(flat):
+        return "user"
+    # The field may hold a bare role name ("accounting"); anything longer is prose.
+    return f"role:{flat}" if re.fullmatch(r"[a-z][\w.-]*", flat) else AUTH_PARSED_UNKNOWN
+
+
+def auth_parsed_of(endpoint: dict[str, Any]) -> str:
+    """The endpoint's parsed auth; inventories written before the field existed are parsed here."""
+    stored = str(endpoint.get("auth_parsed") or "")
+    if _AUTH_PARSED.match(stored) and stored != AUTH_PARSED_UNKNOWN:
+        return stored
+    return parse_auth(endpoint.get("auth"))
+
+
 def parse_endpoint_line(line: str) -> tuple[list[dict[str, Any]], str | None]:
     """Parse ``METHOD /path | auth | inputs | outputs | handler | notes``.
 
@@ -402,7 +450,103 @@ _GAP_DETAIL: dict[str, str] = {
 }
 
 
-def _endpoint_gap_kinds(endpoint: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
+def required_pairs() -> list[dict[str, Any]]:
+    """The identity pairs this run must test access control across; ``[]`` for most runs.
+
+    From the lease registry and the run's scan mode, so every caller of
+    :func:`endpoint_gaps` agrees without passing them.
+    """
+    from strix.report.state import get_global_report_state  # noqa: PLC0415
+    from strix.tools.resources import registry  # noqa: PLC0415
+
+    record = getattr(get_global_report_state(), "run_record", None) or {}
+    return registry.required_pairs(str(record.get("scan_mode") or ""))
+
+
+def _identity_sets(row: dict[str, Any]) -> list[set[str]]:
+    """The identities each revision of a row says it was tested as."""
+    revisions = [row, *(h for h in row.get("history") or [] if isinstance(h, dict))]
+    return [{str(n) for n in r.get("identities") or []} for r in revisions]
+
+
+def missing_pairs(
+    endpoint: dict[str, Any], rows: list[dict[str, Any]], pairs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Required identity pairs no access-control row on this endpoint names. Pure.
+
+    A public endpoint has nothing to tell two accounts apart. A ``blocked``
+    access-control row closes the endpoint: it says why the pair cannot be used.
+    """
+    if not pairs or endpoint["method"] == "SPA" or auth_parsed_of(endpoint) == "none":
+        return []
+    checks = [r for r in rows if r.get("outcome") != "needs_follow_up" and is_access_control_row(r)]
+    if any(r.get("outcome") == "blocked" for r in checks):
+        return []
+    tested = [names for row in checks for names in _identity_sets(row)]
+    return [p for p in pairs if not any(set(p["identities"]) <= names for names in tested)]
+
+
+def pair_label(pair: dict[str, Any]) -> str:
+    return f"{'+'.join(pair['identities'])} ({pair['kind']})"
+
+
+def marker_identities() -> set[str]:
+    """Identities whose requests the proxy can attribute (a resource declares ``proxy_marker``)."""
+    from strix.tools.resources import registry  # noqa: PLC0415
+
+    return registry.marker_identities()
+
+
+def one_sided_pairs(
+    endpoint: dict[str, Any],
+    rows: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+    markers: set[str],
+) -> list[dict[str, Any]]:
+    """Pairs a row claims tested here, of which only one identity was seen sending. Pure.
+
+    Only when both identities' resources declare a proxy marker, so traffic
+    from either would have been attributed. A consistency note, not a gate: the
+    other identity may have been tested with a handed-off session outside its
+    browser, which carries no marker.
+    """
+    seen = {str(n) for n in endpoint.get("identities_seen") or []}
+    if not seen or not markers:
+        return []
+    checks = [r for r in rows if r.get("outcome") != "needs_follow_up" and is_access_control_row(r)]
+    tested = [names for row in checks for names in _identity_sets(row)]
+    return [
+        p
+        for p in pairs
+        if set(p["identities"]) <= markers
+        and len(seen & set(p["identities"])) == 1
+        and any(set(p["identities"]) <= names for names in tested)
+    ]
+
+
+def one_sided_note(endpoint: dict[str, Any], pairs: list[dict[str, Any]]) -> str:
+    """The sentence for :func:`one_sided_pairs` results; ``""`` for none."""
+    seen = {str(n) for n in endpoint.get("identities_seen") or []}
+    parts = [
+        f"{pair_label(p)}: only {next(n for n in p['identities'] if n in seen)} was seen, "
+        f"not {next(n for n in p['identities'] if n not in seen)}"
+        for p in pairs
+    ]
+    if not parts:
+        return ""
+    return (
+        "A coverage entry names both identities of a pair, but the requests attributed to "
+        "identities on this endpoint (proxy marker, `touched`) come from one of them "
+        f"({'; '.join(parts)}). "
+        "Both declare a proxy marker, so this is evidence only one actually sent a request."
+    )
+
+
+def _endpoint_gap_kinds(
+    endpoint: dict[str, Any],
+    rows: list[dict[str, Any]],
+    pairs: list[dict[str, Any]] | None = None,
+) -> list[str]:
     """The gap kinds open on one endpoint, in report order. Pure.
 
     A ``needs_follow_up`` row is not a result: "not probed, siblings cover it"
@@ -417,7 +561,9 @@ def _endpoint_gap_kinds(endpoint: dict[str, Any], rows: list[dict[str, Any]]) ->
     if endpoint["method"] == "SPA":
         return []
     kinds: list[str] = []
-    if not any(is_access_control_row(row) for row in rows):
+    if not any(is_access_control_row(row) for row in rows) or missing_pairs(
+        endpoint, rows, pairs or []
+    ):
         kinds.append("endpoint_access_control_unchecked")
     if endpoint["method"] in _WRITE_METHODS and not any(is_payload_row(row) for row in rows):
         kinds.append("endpoint_input_unchecked")
@@ -425,7 +571,10 @@ def _endpoint_gap_kinds(endpoint: dict[str, Any], rows: list[dict[str, Any]]) ->
 
 
 def endpoint_gaps(
-    endpoints: list[dict[str, Any]], entries: list[dict[str, Any]]
+    endpoints: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    pairs: list[dict[str, Any]] | None = None,
+    markers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Inventoried endpoints the ledger does not account for.
 
@@ -436,19 +585,40 @@ def endpoint_gaps(
     ``endpoint_input_unchecked``: a state-changing endpoint whose access
     control was checked but whose input never was (injection, validation,
     mass assignment, business logic).
+
+    With identity ``pairs`` to test (default: :func:`required_pairs`), the
+    access-control gap on an endpoint that requires sign-in also stays open
+    until its access-control rows name both identities of every pair.
+
+    Every gap on an endpoint also carries ``identity_evidence`` (and says so in
+    its detail) when a row names a pair that only one identity was seen using
+    (:func:`one_sided_pairs`). That opens no gap of its own.
     """
+    pairs = required_pairs() if pairs is None else pairs
+    markers = (marker_identities() if pairs else set()) if markers is None else markers
     linked = links(endpoints, entries)
     gaps: list[dict[str, Any]] = []
     for endpoint in live(endpoints):
-        gaps.extend(
-            {
+        rows = linked[str(endpoint["id"])]
+        for kind in _endpoint_gap_kinds(endpoint, rows, pairs):
+            gap = {
                 "kind": kind,
                 "endpoint_id": endpoint["id"],
                 "surface": label(endpoint),
                 "detail": f"{label(endpoint)} {_GAP_DETAIL[kind]}",
             }
-            for kind in _endpoint_gap_kinds(endpoint, linked[str(endpoint["id"])])
-        )
+            missing = missing_pairs(endpoint, rows, pairs)
+            if kind == "endpoint_access_control_unchecked" and missing:
+                gap["missing_pairs"] = [pair_label(p) for p in missing]
+                gap["detail"] += (
+                    " This run declares several identities, so the check is per identity pair "
+                    "and the entry names both (`identities`). Not yet tested as: "
+                    f"{', '.join(gap['missing_pairs'])}."
+                )
+            if note := one_sided_note(endpoint, one_sided_pairs(endpoint, rows, pairs, markers)):
+                gap["identity_evidence"] = note
+                gap["detail"] += f" {note}"
+            gaps.append(gap)
     return gaps
 
 
@@ -615,6 +785,8 @@ def render_markdown(
         for rows in linked.values()
         if rows and all(row.get("outcome") == "needs_follow_up" for row in rows)
     )
+    pairs = required_pairs()
+    markers = marker_identities() if pairs else set()
     lines = [
         "# Endpoints",
         "",
@@ -637,8 +809,20 @@ def render_markdown(
         if not endpoint.get("verified"):
             origin = "static analysis" if endpoint.get("source") == "static" else "an earlier run"
             notes = f"(unverified, from {origin}) {'' if notes == '-' else notes}".strip()
+        auth = _cell(endpoint.get("auth") or "unknown")
+        parsed = auth_parsed_of(endpoint)
+        if parsed not in (AUTH_PARSED_UNKNOWN, auth.lower()):
+            auth = (
+                f"{auth} (`{parsed}`)" if endpoint.get("auth") else f"`{parsed}` (from the route)"
+            )
+        if seen := endpoint.get("identities_seen"):
+            # Only shown when a request was attributed, so other runs' documents are unchanged.
+            rows = linked[str(endpoint["id"])]
+            note = one_sided_note(endpoint, one_sided_pairs(endpoint, rows, pairs, markers))
+            seen_text = _cell(f"Seen used by: {', '.join(str(n) for n in seen)}. {note}")
+            notes = seen_text if notes == "-" else f"{notes} {seen_text}"
         lines.append(
-            f"| `{_cell(label(endpoint))}` | {_cell(endpoint.get('auth') or 'unknown')} "
+            f"| `{_cell(label(endpoint))}` | {auth} "
             f"| {_cell(endpoint.get('inputs'))} | {_cell(endpoint.get('outputs'))} "
             f"| {_cell(endpoint.get('handler'))} | {_cell(tested) if tested else '**not tested**'} "
             f"| {notes} |"

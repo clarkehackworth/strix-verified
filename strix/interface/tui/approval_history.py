@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from strix.report.secrets import scrub
 from strix.utils.secret_files import SECRET_FILE_MODE
 
 
@@ -33,7 +34,7 @@ def record_approval_history(
         record["summary"] = summary
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, SECRET_FILE_MODE)
     with os.fdopen(fd, "a", encoding="utf-8") as stream:
-        stream.write(json.dumps(record) + "\n")
+        stream.write(scrub(json.dumps(record)) + "\n")
 
 
 def read_approval_history(run_dir: Path) -> list[dict[str, str]]:

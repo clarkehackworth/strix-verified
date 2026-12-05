@@ -57,8 +57,9 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from strix.report import evidence, secrets
 from strix.report.proof import proof_fidelity
-from strix.report.verification import disposition
+from strix.report.verification import disposition, reachable_tiers, shown_verdict
 
 
 logger = logging.getLogger(__name__)
@@ -336,7 +337,8 @@ def write_sarif_report(
     tmp_path = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as sarif_file:
-            json.dump(sarif, sarif_file, ensure_ascii=False, indent=2)
+            # Scrubbed like every other artifact; this one does not go through the writer.
+            sarif_file.write(secrets.scrub(json.dumps(sarif, ensure_ascii=False, indent=2)))
             sarif_file.write("\n")
         tmp_path.replace(output_path)  # atomic on the same filesystem
     finally:
@@ -489,7 +491,7 @@ def _build_result(
     result: dict[str, Any] = {
         "ruleId": rule_id,
         "ruleIndex": rule_index,
-        "level": _sarif_level(report.get("severity")),
+        "level": _result_level(report),
         "message": {"text": message_text},
     }
     if locations:
@@ -601,13 +603,25 @@ def _result_properties(
         strix["priority_score"] = report["priority_score"]
 
     poc_status = (report.get("poc_verification") or {}).get("status")
-    verdict = (report.get("validation") or {}).get("verdict")
+    verdict = shown_verdict(report.get("validation"))
+    facets = evidence.facets_of(report)
+    progress = evidence.proof_progress(report, reachable_tiers(report))
     strix["verification"] = {
         "disposition": disposition(report),
         "proof_fidelity": proof_fidelity(report),
         **({"poc_status": poc_status} if poc_status else {}),
         **({"validator_verdict": verdict} if verdict else {}),
         **({"reachability": report["reachability"]} if report.get("reachability") else {}),
+        "kind": evidence.kind(report) or "disputed",
+        "action": evidence.action(report),
+        **{
+            key: facets[key]
+            for key in ("precondition", "input_control", "exposure", "gates")
+            if facets.get(key)
+        },
+        "proven_in": evidence.positive_environments(report),
+        "proof_achieved": progress["achieved"],
+        "proof_ceiling": progress["ceiling"],
     }
 
     if strix:
@@ -1150,6 +1164,13 @@ def _help_uri_for(rule_id: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _result_level(report: dict[str, Any]) -> str:
+    """A practice is real but not exploitable now: a note, whatever its latent severity."""
+    if evidence.kind(report) == "practice":
+        return "note"
+    return _sarif_level(report.get("severity"))
+
+
 def _sarif_level(severity: Any) -> str:
     """Map Strix severity labels to SARIF result levels."""
     normalised = (_string_value(severity) or "").lower()
@@ -1159,8 +1180,13 @@ def _sarif_level(severity: Any) -> str:
 def _security_severity(report: dict[str, Any]) -> str:
     """GitHub-compatible ``security-severity`` string in 0.0-10.0.
 
-    Uses CVSS when present, otherwise falls back to the severity label.
+    Uses CVSS when present, otherwise falls back to the severity label. A
+    practice scores as ``info`` (its current severity), so a code-scanning
+    severity gate treats it as ``--fail-on`` does; the latent severity stays in
+    ``properties.strix``.
     """
+    if evidence.kind(report) == "practice":
+        return _SEVERITY_TO_SCORE["info"]
     cvss = report.get("cvss")
     if cvss is not None:
         try:

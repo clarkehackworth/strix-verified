@@ -1,0 +1,8 @@
+{
+  "site_name": "Kind Fixture Shop",
+  "archive_dir": "data/archive",
+  "order_index": "data/orders.idx",
+  "features": {
+    "legacy_export": false
+  }
+}

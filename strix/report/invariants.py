@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strix.report import history, knowledge
+from strix.report import evidence, history, knowledge
 
 
 if TYPE_CHECKING:
@@ -182,6 +182,69 @@ def _history_is_well_formed() -> list[str]:
     return out
 
 
+def _findings_with_proofs() -> Iterator[tuple[str, dict[str, Any], list[dict[str, Any]]]]:
+    """``(where, finding, stored proofs)`` for every run snapshot and consolidated set."""
+    paths = [snap / "vulnerabilities.json" for snap in _snapshot_dirs()]
+    paths += sorted(knowledge.findings_root().glob("*/branches/*/vulnerabilities.json"))
+    for path in paths:
+        findings = _read(path)
+        for finding in findings if isinstance(findings, list) else []:
+            if not isinstance(finding, dict):
+                continue
+            stored = finding.get("proofs")
+            proofs = [
+                p for p in (stored if isinstance(stored, list) else []) if isinstance(p, dict)
+            ]
+            name = finding.get("finding_fingerprint") or finding.get("id")
+            yield f"{path.parent}: finding {name}", finding, proofs
+
+
+def _proven_in_is_backed() -> list[str]:
+    out: list[str] = []
+    for where, finding, proofs in _findings_with_proofs():
+        claimed = finding.get("proven_in")
+        backed = {
+            str(p.get("environment") or "code")
+            for p in proofs
+            if p.get("result") == "positive" and not p.get("stale") and not p.get("privileged")
+        }
+        out.extend(
+            f"{where}: proven_in names {env!r} with no positive, current proof for it"
+            for env in (claimed if isinstance(claimed, list) else [])
+            if env not in backed
+        )
+    return out
+
+
+def _has_artifact(finding: dict[str, Any], proof: dict[str, Any]) -> bool:
+    poc = finding.get("poc_verification")
+    poc = poc if isinstance(poc, dict) else {}
+    return any(
+        str(value or "").strip()
+        for value in (proof.get("artifact"), poc.get("output_tail"), poc.get("evidence_line"))
+    ) or bool(finding.get("http_exchange_ids") or str(finding.get("evidence") or "").strip())
+
+
+def _positive_proofs_have_evidence() -> list[str]:
+    return [
+        f"{where}: positive proof in {proof.get('environment')!r} has no PoC output, HTTP "
+        "exchange or evidence text behind it"
+        for where, finding, proofs in _findings_with_proofs()
+        for proof in proofs
+        if proof.get("result") == "positive" and not _has_artifact(finding, proof)
+    ]
+
+
+def _proofs_name_known_tiers() -> list[str]:
+    return [
+        f"{where}: proof names environment {proof.get('environment')!r}, "
+        f"not one of {list(evidence.TIERS)}"
+        for where, _, proofs in _findings_with_proofs()
+        for proof in proofs
+        if proof.get("environment") not in evidence.TIERS
+    ]
+
+
 REGISTRY: tuple[Invariant, ...] = (
     Invariant(
         "K001",
@@ -238,6 +301,27 @@ REGISTRY: tuple[Invariant, ...] = (
         "A scan finds its project by the set of repositories in project.json; one missing "
         "there starts a second project and loses what the first one knew.",
         _projects_name_their_repositories,
+    ),
+    Invariant(
+        "K009",
+        "Every environment in a finding's proven_in has a positive proof that is not stale.",
+        "proven_in is what reports print as 'proven in production'; without a proof entry "
+        "behind it, or with one made against code that has since changed, that line is false.",
+        _proven_in_is_backed,
+    ),
+    Invariant(
+        "K010",
+        "Every positive proof has its artifact: PoC output, an HTTP exchange or evidence text.",
+        "A positive proof makes the finding a vulnerability in that environment whatever the "
+        "static judgement said; with nothing stored, nobody can check that it ever fired.",
+        _positive_proofs_have_evidence,
+    ),
+    Invariant(
+        "K011",
+        "Every proof names a known environment tier.",
+        "Proofs are ranked by tier; an unknown one is ranked as local, so a typo can stand "
+        "in for, or hide, a production proof.",
+        _proofs_name_known_tiers,
     ),
 )
 

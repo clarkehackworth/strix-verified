@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from strix.core.paths import FINDINGS_DIR_NAME
+from strix.report.secrets import scrub
 
 
 logger = logging.getLogger(__name__)
@@ -31,16 +32,79 @@ _STORE_PATH = _STORE_DIR / "history.json"
 _lock = threading.Lock()
 
 
-def fingerprint(report: dict[str, Any]) -> str:
-    """Content-addressed identity: same weakness on the same target → same hash."""
-    target = str(report.get("target") or "").strip().lower()
+_ORIGIN = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s?#]+")
+
+
+def _hash(target: str, report: dict[str, Any], endpoint: str) -> str:
     cwe = str(report.get("cwe") or "").strip().lower()
-    endpoint = str(report.get("endpoint") or "").strip().lower()
     # Normalize title to sorted lowercase keywords to survive rephrasing
     title = str(report.get("title") or "").strip().lower()
     keywords = " ".join(sorted(re.findall(r"[a-z0-9]+", title)))
     raw = f"{target}|{cwe}|{endpoint}|{keywords}"
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def legacy_fingerprint(report: dict[str, Any]) -> str:
+    """The identity before assets: the target as written, so one per URL."""
+    target = str(report.get("target") or "").strip().lower()
+    endpoint = str(report.get("endpoint") or "").strip().lower()
+    return _hash(target, report, endpoint)
+
+
+def _asset(report: dict[str, Any]) -> str | None:
+    from strix.config import run_config  # noqa: PLC0415 - it imports strix.report
+
+    target = str(report.get("target") or "").strip()
+    return run_config.asset_for(target) if target else None
+
+
+def fingerprint(report: dict[str, Any]) -> str:
+    """Content-addressed identity: same weakness on the same target → same hash.
+
+    When the run config declares an asset for the target, the asset stands in
+    for the URL and an absolute endpoint is reduced to its path, so one finding
+    on localhost, staging and production is one identity. With no asset
+    declared this is :func:`legacy_fingerprint`, byte for byte.
+    """
+    asset = _asset(report)
+    if not asset:
+        return legacy_fingerprint(report)
+    endpoint = str(report.get("endpoint") or "").strip().lower()
+    if endpoint:
+        endpoint = _ORIGIN.sub("", endpoint) or "/"
+    return _hash(f"asset:{asset.lower()}", report, endpoint)
+
+
+def _resolve(store: dict[str, Any], fp: str) -> str:
+    """The fingerprint ``fp`` goes by now: an entry re-keyed to an asset points at its successor."""
+    seen = {fp}
+    while isinstance(store.get(fp), dict) and store[fp].get("superseded_by"):
+        fp = str(store[fp]["superseded_by"])
+        if fp in seen:
+            break
+        seen.add(fp)
+    return fp
+
+
+def _link_legacy(store: dict[str, Any], fp: str, entry: dict[str, Any], legacy: str) -> None:
+    """Carry what was recorded under the URL-based fingerprint over to the asset one.
+
+    Once per legacy entry: it stays in the store, pointing here, so a
+    fingerprint someone wrote down still resolves.
+    """
+    old = store.get(legacy)
+    if legacy == fp or not isinstance(old, dict) or legacy in (entry.get("aliases") or []):
+        return
+    entry["aliases"] = [*(entry.get("aliases") or []), legacy]
+    if str(old.get("first_seen") or "~") <= str(entry.get("first_seen") or "~"):
+        entry["first_seen"] = old["first_seen"]
+        if old.get("first_seen_commit"):
+            entry["first_seen_commit"] = old["first_seen_commit"]
+    entry["runs"] = list(dict.fromkeys([*(old.get("runs") or []), *(entry.get("runs") or [])]))
+    if old.get("disposition") and not entry.get("disposition"):
+        for key in ("disposition", "disposition_reason", "disposition_by"):
+            entry[key] = old.get(key)
+    old["superseded_by"] = fp
 
 
 def load_history() -> dict[str, Any]:
@@ -61,7 +125,7 @@ def _save_locked(data: dict[str, Any]) -> None:
     try:
         _STORE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = _STORE_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(scrub(json.dumps(data, ensure_ascii=False, indent=1)), encoding="utf-8")
         tmp.replace(_STORE_PATH)
     except OSError:
         logger.exception("failed to save finding history to %s", _STORE_PATH)
@@ -86,6 +150,7 @@ def record_finding(
             "disposition_reason": None,
             "disposition_by": None,
         }
+        _link_legacy(store, fp, entry, legacy_fingerprint(report))
         entry["last_seen"] = now
         rid = run_id or "unknown"
         if rid not in entry.get("runs", []):
@@ -104,6 +169,7 @@ def set_disposition(fp: str, disposition: str | None, reason: str = "", by: str 
     """Set or clear a human disposition. Returns True if the fingerprint exists."""
     with _lock:
         store = _load_locked()
+        fp = _resolve(store, fp)
         if fp not in store:
             return False
         if disposition is None:
@@ -140,8 +206,9 @@ def set_corroboration(fp: str, seen: int, of: int) -> None:
 
 
 def get_entry(fp: str) -> dict[str, Any] | None:
-    """Return the history entry for a fingerprint, or None."""
-    return load_history().get(fp)
+    """Return the history entry for a fingerprint (or one it was re-keyed from), or None."""
+    store = load_history()
+    return store.get(_resolve(store, fp))
 
 
 def findings_with_disposition(disposition: str | None = None) -> dict[str, Any]:

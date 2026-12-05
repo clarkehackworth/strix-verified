@@ -34,6 +34,11 @@ from strix.tools.agents_graph.tools import (
 )
 from strix.tools.coverage.inventory import inventory_graphql_operations
 from strix.tools.coverage.tools import list_coverage, record_coverage, update_coverage
+from strix.tools.deployment.tools import (
+    amend_deployment_model,
+    get_deployment_model,
+    save_deployment_model,
+)
 from strix.tools.endpoints.tools import list_endpoints, record_endpoints, remove_endpoints
 from strix.tools.finish.tool import check_finish, finish_scan
 from strix.tools.load_skill.tool import load_skill
@@ -72,7 +77,12 @@ from strix.tools.reporting.tool import (
 )
 from strix.tools.static_candidates.callgraph import code_callees, code_callers
 from strix.tools.static_candidates.tools import close_static_candidates, list_static_candidates
-from strix.tools.test_objects.tools import register_test_object, with_registration_reminder
+from strix.tools.test_objects.tools import (
+    acknowledge_test_object_left,
+    mark_test_object_removed,
+    register_test_object,
+    with_registration_reminder,
+)
 from strix.tools.thinking.tool import think
 from strix.tools.threat_model.tools import (
     amend_threat_model,
@@ -722,6 +732,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     update_note,
     delete_note,
     register_test_object,
+    mark_test_object_removed,
+    acknowledge_test_object_left,
     record_coverage,
     update_coverage,
     list_coverage,
@@ -732,6 +744,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     get_threat_model,
     save_threat_model,
     amend_threat_model,
+    get_deployment_model,
+    save_deployment_model,
+    amend_deployment_model,
     list_static_candidates,
     close_static_candidates,
     web_search,
@@ -796,6 +811,7 @@ _VALIDATOR_TOOLS: tuple[Tool, ...] = (
     list_notes,
     get_note,
     get_threat_model,
+    get_deployment_model,
     web_search,
     web_get_contents,
     list_requests,

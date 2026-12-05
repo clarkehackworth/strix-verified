@@ -17,7 +17,7 @@ from agents.tool import default_tool_timeout_error_message
 from caido_sdk_client import BaseError
 
 from strix.core.action_approvals import check_action
-from strix.core.scope_guard import audit_proxy_hosts, scope_error
+from strix.core.scope_guard import audit_proxy_hosts, scope_error, throttle
 from strix.runtime.caido_handle import CaidoBootstrapHandle
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy import caido_api
@@ -550,6 +550,7 @@ async def repeat_request(
         blocked = await check_action(ctx, "repeat_request", arguments)
         if blocked is not None:
             return blocked
+        await throttle(inner, arguments["url"])  # the environment's max_requests_per_second
         async with asyncio.timeout(remaining):
             replay = await _call(
                 client,
@@ -615,7 +616,48 @@ def _is_asset_path(path: str) -> bool:
     return dot != -1 and tail[dot:] in _ASSET_EXTENSIONS
 
 
-async def observed_endpoints(inner: dict[str, Any]) -> list[dict[str, str]] | None:
+def _marker_filter(header: str, value: str) -> str:
+    """HTTPQL for requests carrying ``header: value``; ``cont`` is case-insensitive."""
+    needle = f"{header.strip()}: {value.strip()}".replace("\\", "\\\\").replace('"', '\\"')
+    return f'req.raw.cont:"{needle}"'
+
+
+async def _observed_keys(
+    client: Client, hosts: set[str], httpql_filter: str | None = None
+) -> set[tuple[str, str]]:
+    """Distinct in-scope, non-asset ``(method, path)`` in the proxy log, optionally filtered."""
+    from strix.report import endpoints as inventory
+
+    seen: set[tuple[str, str]] = set()
+    after: str | None = None
+    while len(seen) < _OBSERVED_MAX_REQUESTS:
+        cursor = after
+
+        async def _page(c: Client, cursor: str | None = cursor) -> Any:
+            return await caido_api.list_requests_with_client(
+                c, httpql_filter=httpql_filter, first=_OBSERVED_PAGE, after=cursor
+            )
+
+        connection = await _call(client, _page)
+        for edge in connection.edges:
+            req = edge.node.request
+            method = str(getattr(req, "method", "") or "").upper()
+            path = str(getattr(req, "path", "") or "")
+            if not method or not path.startswith("/") or _is_asset_path(path):
+                continue
+            if inventory.is_probe_path(path):
+                continue
+            if hosts and str(getattr(req, "host", "") or "").lower() not in hosts:
+                continue
+            seen.add((method, inventory.normalize_observed_path(path)))
+        page = connection.page_info
+        if not page.has_next_page or not page.end_cursor:
+            break
+        after = page.end_cursor
+    return seen
+
+
+async def observed_endpoints(inner: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Distinct ``{method, path}`` the scan actually sent, from the proxy.
 
     Every request a shell, browser or replay made passes through the proxy, so
@@ -624,49 +666,51 @@ async def observed_endpoints(inner: dict[str, Any]) -> list[dict[str, str]] | No
     hosts are kept, static assets are dropped, and id-valued path segments are
     collapsed so ``/api/Products/1`` and ``/api/Products/2`` are one endpoint.
 
+    When a run-config resource declares a ``proxy_marker``, the requests
+    carrying that header are found with one filtered query per marker and the
+    entry gains ``identities``: who was seen using the endpoint.
+
     Best-effort: returns ``None`` when the proxy cannot be read (no client, a
     transport error), never raises, so a proxy hiccup cannot block a scan.
     """
-    from strix.report import endpoints as inventory
+    from strix.tools.resources import registry
 
     client = await _inner_client(inner)
     if client is None:
         return None
     targets = inner.get("scope_target_values") or ()
     hosts = {h for t in targets if (h := _host_of(str(t)))}
-    seen: set[tuple[str, str]] = set()
-    after: str | None = None
     try:
-        while len(seen) < _OBSERVED_MAX_REQUESTS:
-            cursor = after
-
-            async def _page(c: Client, cursor: str | None = cursor) -> Any:
-                return await caido_api.list_requests_with_client(
-                    c, first=_OBSERVED_PAGE, after=cursor
-                )
-
-            connection = await _call(client, _page)
-            for edge in connection.edges:
-                req = edge.node.request
-                method = str(getattr(req, "method", "") or "").upper()
-                path = str(getattr(req, "path", "") or "")
-                if not method or not path.startswith("/") or _is_asset_path(path):
-                    continue
-                if inventory.is_probe_path(path):
-                    continue
-                if hosts and str(getattr(req, "host", "") or "").lower() not in hosts:
-                    continue
-                seen.add((method, inventory.normalize_observed_path(path)))
-            page = connection.page_info
-            if not page.has_next_page or not page.end_cursor:
-                break
-            after = page.end_cursor
+        seen = await _observed_keys(client, hosts)
     except Exception:  # noqa: BLE001 - a proxy read must never fail the scan
         logger.warning(
             "could not read the proxy request log for endpoint reconciliation", exc_info=True
         )
         return None
-    return [{"method": method, "path": path} for method, path in sorted(seen)]
+    identities: dict[tuple[str, str], list[str]] = {}
+    for marker in registry.proxy_markers():
+        try:
+            marked = await _observed_keys(
+                client, hosts, _marker_filter(marker["header"], marker["value"])
+            )
+        except Exception:  # noqa: BLE001 - attribution is extra; the inventory seed still stands
+            logger.warning(
+                "could not read proxy requests marked %s for identity %s",
+                marker["header"],
+                marker["identity"],
+                exc_info=True,
+            )
+            continue
+        for key in marked:
+            names = identities.setdefault(key, [])
+            if marker["identity"] not in names:
+                names.append(marker["identity"])
+    # A marked request past the unfiltered page cap is still an observed endpoint.
+    return [
+        {"method": method, "path": path, **({"identities": names} if names else {})}
+        for method, path in sorted(seen | set(identities))
+        for names in [sorted(identities.get((method, path), []))]
+    ]
 
 
 async def _inner_client(inner: dict[str, Any]) -> Client | None:

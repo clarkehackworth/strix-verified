@@ -1341,6 +1341,40 @@ def collect_local_sources(targets_info: list[dict[str, Any]]) -> list[dict[str, 
     return local_sources
 
 
+def context_local_sources(
+    entries: list[dict[str, Any]], base: Path, taken: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Local sources for the run config's ``context`` entries, mounted read-only.
+
+    A context source (an infrastructure repository) is read for what it says
+    about the deployment. It is not a target: it never enters ``targets_info``,
+    so it carries no authorized scope and no white-box coverage rows. ``role``
+    marks the entry so the runner can tell the agents where it is.
+    """
+    used = {str(src.get("workspace_subdir") or "") for src in taken}
+    sources: list[dict[str, Any]] = []
+    for entry in entries:
+        path = Path(str(entry["source"])).expanduser()
+        path = (path if path.is_absolute() else base / path).resolve()
+        check_mountable_dir(path)
+        name = base_name = derive_local_base_name(str(path))
+        count = 1
+        while name in used:
+            count += 1
+            name = f"{base_name}-{count}"
+        used.add(name)
+        sources.append(
+            {
+                "source_path": str(path),
+                "workspace_subdir": name,
+                "protect_metadata": False,
+                "read_only": True,
+                "role": str(entry.get("role") or "infrastructure"),
+            }
+        )
+    return sources
+
+
 # Refused along with everything under them.
 _FORBIDDEN_MOUNT_TREES = frozenset(
     {

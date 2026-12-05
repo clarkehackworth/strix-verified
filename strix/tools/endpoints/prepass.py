@@ -80,6 +80,10 @@ async def seed_inventory(session: Any, trees: list[dict[str, Any]]) -> str:
             seeded_rows += int(bool(result.get("success")))
     if seeded_rows:
         logger.info("seeded %d per-instance class coverage row(s)", seeded_rows)
+    # The candidates were labelled before the inventory existed: join them now.
+    from strix.tools.static_candidates.tools import refresh_facets_hints
+
+    logger.info("static candidates with a facets hint: %d", refresh_facets_hints())
     return inventory_note()
 
 

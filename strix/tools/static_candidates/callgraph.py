@@ -18,6 +18,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.endpoints import auth_parsed_of
+
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,87 @@ async def label_candidates(session: Any, graph_path: str, candidates: list[dict[
         candidate["reach"] = label.get("reach")
         if label.get("path"):
             candidate["entry_path"] = label["path"]
+        for key in ("entry", "entry_kind", "entry_span", "entry_routes", "graph_coverage"):
+            if label.get(key) not in (None, "", []):
+                candidate[key] = label[key]
+
+
+#: Who controls the input at each class of entry point, absent other evidence.
+DEFAULT_INPUT_CONTROL: dict[str, str] = {
+    "route": "attacker",
+    "cli": "operator",
+    "consumer": "unknown",
+    "task": "internal",
+}
+#: ``no_path_found`` is only worth a hint where the graph links this share of
+#: the file's functions to a caller or an entry.
+DENSE_GRAPH_COVERAGE = 0.8
+
+
+def _split_location(value: Any) -> tuple[str, int] | None:
+    file, _, line = str(value or "").rpartition(":")
+    return (file, int(line)) if file and line.isdigit() else None
+
+
+def _handler_endpoint(
+    candidate: dict[str, Any], endpoints: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The inventoried endpoint whose handler is the candidate's entry function."""
+    entry = _split_location(candidate.get("entry"))
+    if entry is None:
+        return None
+    file = entry[0]
+    span = candidate.get("entry_span") or [entry[1], entry[1]]
+    routes = {str(r) for r in candidate.get("entry_routes") or []}
+    # With several source trees the inventory prefixes each handler with its tree.
+    prefix = str(candidate.get("root") or "").rstrip("/").rsplit("/", 1)[-1] + "/"
+    for endpoint in endpoints:
+        handler = str(endpoint.get("handler") or "")
+        if endpoint.get("removed") or not handler:
+            continue
+        handler = handler.removeprefix(prefix) if handler.startswith(prefix) else handler
+        located = _split_location(handler)
+        if handler in routes or (
+            located is not None and located[0] == file and span[0] <= located[1] <= span[1]
+        ):
+            return endpoint
+    return None
+
+
+def facets_hint(
+    candidate: dict[str, Any], endpoints: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """A first value for the candidate's facets, from the call graph and the inventory. Pure.
+
+    A starting value only: the agent's evidence overrides it and a runtime
+    proof replaces it. ``no_path_found`` yields a hint only on a dense graph,
+    and then a ``weak`` one, because the graph cannot see dynamic dispatch.
+    """
+    reach = candidate.get("reach")
+    if reach == "no_path_found":
+        coverage = candidate.get("graph_coverage")
+        if isinstance(coverage, int | float) and coverage >= DENSE_GRAPH_COVERAGE:
+            return {"precondition": "none", "basis": "static_trace", "weak": True}
+        return None
+    if reach != "entry_path_found" or not candidate.get("entry"):
+        return None
+    kind = str(candidate.get("entry_kind") or "route")
+    hint: dict[str, Any] = {
+        "input_control": DEFAULT_INPUT_CONTROL.get(kind, "unknown"),
+        "exposure": "unknown",
+        "basis": "static_trace",
+        "entry": candidate["entry"],
+    }
+    endpoint = _handler_endpoint(candidate, endpoints) if kind == "route" else None
+    if endpoint is not None:
+        hint["endpoint"] = f"{endpoint.get('method', '')} {endpoint.get('path', '')}".strip()
+        auth = auth_parsed_of(endpoint)
+        if auth == "none":
+            hint["exposure"] = "unauthenticated"
+        elif auth != "unknown":
+            hint["exposure"] = "authenticated"
+            hint["exposure_role"] = auth.removeprefix("role:")
+    return hint
 
 
 async def _query(ctx: RunContextWrapper, mode: str, symbol: str) -> str:

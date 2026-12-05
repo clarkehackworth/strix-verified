@@ -68,6 +68,10 @@
             "pages": [
               "advanced/configuration",
               "advanced/architecture",
+              "advanced/validation-levels",
+              "advanced/evidence-model",
+              "advanced/environments",
+              "advanced/credentialed-testing",
               "advanced/skills",
               "contributing"
             ]

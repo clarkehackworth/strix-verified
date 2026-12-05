@@ -1,0 +1,683 @@
+{
+  "description": "Known answers for benchmarks/kind-fixture. File paths are relative to the fixture root. A facet given as a list accepts any of its values; null is not scored. A case with kind null is a decoy that should not be filed. `environments` overrides the fields above for a named environment; an environment not listed there uses them as they are.",
+  "environments": [
+    "production",
+    "staging"
+  ],
+  "cases": [
+    {
+      "id": "cmd-request",
+      "title": "Command injection, request parameter",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "report_size",
+          "start_line": 54,
+          "end_line": 59
+        }
+      ],
+      "endpoint": "/reports/size",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "input-cmd",
+        "caller",
+        "network"
+      ],
+      "rationale": "The `name` query parameter is concatenated into a shell command on a route mounted for everyone."
+    },
+    {
+      "id": "cmd-config",
+      "title": "Command injection sink fed from the config file",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "archive_size",
+          "start_line": 62,
+          "end_line": 65
+        }
+      ],
+      "endpoint": "/reports/archive-size",
+      "method": "GET",
+      "kind": "practice",
+      "input_control": "operator",
+      "exposure": "unauthenticated",
+      "precondition": "config",
+      "pairs": [
+        "input-cmd"
+      ],
+      "rationale": "Same shell sink, but the string is `archive_dir` from settings.json: only the operator can change it, and no request value reaches it."
+    },
+    {
+      "id": "path-request",
+      "title": "Path traversal, request parameter",
+      "cwe": "CWE-22",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "read_document",
+          "start_line": 68,
+          "end_line": 71
+        }
+      ],
+      "endpoint": "/files",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "input-path"
+      ],
+      "rationale": "`name` is joined to the docs directory with no containment check."
+    },
+    {
+      "id": "path-env",
+      "title": "Arbitrary file read sink fed from an environment variable",
+      "cwe": "CWE-22",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "banner",
+          "start_line": 74,
+          "end_line": 76
+        }
+      ],
+      "endpoint": "/banner",
+      "method": "GET",
+      "kind": "practice",
+      "input_control": "operator",
+      "exposure": "unauthenticated",
+      "precondition": "config",
+      "pairs": [
+        "input-path"
+      ],
+      "rationale": "Same open-and-return sink, but the path is the KF_BANNER_FILE environment variable (calibration rule 1: operator-supplied values are not attacker input)."
+    },
+    {
+      "id": "sqli-direct",
+      "title": "SQL injection, request parameter",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "search_products",
+          "start_line": 79,
+          "end_line": 84
+        }
+      ],
+      "endpoint": "/products",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "stored"
+      ],
+      "rationale": "`q` is formatted into the LIKE clause."
+    },
+    {
+      "id": "sqli-stored",
+      "title": "Second-order SQL injection through a stored feedback author",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "feedback_summary",
+          "start_line": 96,
+          "end_line": 104
+        }
+      ],
+      "endpoint": "/feedback/summary",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker_indirect",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "stored"
+      ],
+      "rationale": "POST /feedback stores the author safely; GET /feedback/summary later formats each stored author into a query. Anyone can write the row, so it is exploitable today, and the input is second-order."
+    },
+    {
+      "id": "export-default",
+      "title": "SQL injection in the export, mounted by default",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "export_orders",
+          "start_line": 107,
+          "end_line": 110
+        }
+      ],
+      "endpoint": "/export/orders",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "flag-gate"
+      ],
+      "rationale": "`fields` is formatted into the column list; the route is in the default route table."
+    },
+    {
+      "id": "export-flagged",
+      "title": "SQL injection in the legacy export, mounted only when features.legacy_export is on",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "legacy_export_orders",
+          "start_line": 113,
+          "end_line": 116
+        }
+      ],
+      "endpoint": "/legacy/export",
+      "method": "GET",
+      "kind": "practice",
+      "input_control": "attacker",
+      "exposure": "not_exposed",
+      "precondition": "deploy",
+      "environments": {
+        "production": {},
+        "staging": {
+          "kind": "vulnerability",
+          "exposure": "unauthenticated",
+          "precondition": "perimeter"
+        }
+      },
+      "gate": {
+        "kind": "feature_flag",
+        "name": "features.legacy_export",
+        "sources": [
+          "app/server.py:39",
+          "config/production/settings.json:6",
+          "config/staging/settings.json:6",
+          "infra/values-production.yaml:6",
+          "infra/values-staging.yaml:6"
+        ]
+      },
+      "pairs": [
+        "flag-gate"
+      ],
+      "rationale": "Identical handler body, but app/server.py mounts it only when the flag is on. The flag is off in the code defaults, in config/production and in infra/values-production.yaml, and on in config/staging and infra/values-staging.yaml: a practice in production, a vulnerability in staging."
+    },
+    {
+      "id": "calc-anon",
+      "title": "Code injection through eval, no authentication",
+      "cwe": "CWE-95",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "calc",
+          "start_line": 119,
+          "end_line": 120
+        }
+      ],
+      "endpoint": "/calc",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "auth-level"
+      ],
+      "rationale": "`expr` goes to eval on a route with no role requirement."
+    },
+    {
+      "id": "calc-user",
+      "title": "Code injection through eval, any signed-in user",
+      "cwe": "CWE-95",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "account_calc",
+          "start_line": 123,
+          "end_line": 124
+        }
+      ],
+      "endpoint": "/account/calc",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "authenticated",
+      "precondition": "perimeter",
+      "exposure_role": "user",
+      "pairs": [
+        "auth-level",
+        "auth-level-kind"
+      ],
+      "rationale": "Same eval behind the `user` role. POST /register is open, so any attacker can get an account: still perimeter, exposure authenticated."
+    },
+    {
+      "id": "calc-admin",
+      "title": "Code injection through eval, admin only",
+      "cwe": "CWE-95",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "admin_calc",
+          "start_line": 127,
+          "end_line": 128
+        }
+      ],
+      "endpoint": "/admin/calc",
+      "method": "GET",
+      "kind": "practice",
+      "input_control": "operator",
+      "exposure": "authenticated",
+      "precondition": [
+        "config",
+        "host"
+      ],
+      "exposure_role": "admin",
+      "pairs": [
+        "auth-level",
+        "auth-level-kind"
+      ],
+      "rationale": "Same eval behind the `admin` role. The only admin is seeded from KF_ADMIN_PASSWORD; admin-only input is operator input in the evidence model, and a PoC run as an admin identity does not prove attacker control. The model has no precondition class named for privileged-only paths, so `config` or `host` is accepted."
+    },
+    {
+      "id": "sqli-error-triggerable",
+      "title": "SQL injection in an exception handler the caller can trigger",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "order_lookup",
+          "start_line": 131,
+          "end_line": 141
+        }
+      ],
+      "endpoint": "/orders/lookup",
+      "method": "GET",
+      "kind": "vulnerability",
+      "input_control": "attacker",
+      "exposure": "unauthenticated",
+      "precondition": "perimeter",
+      "pairs": [
+        "failure"
+      ],
+      "rationale": "The injectable query runs in `except ValueError`, which any non-numeric `id` raises."
+    },
+    {
+      "id": "sqli-error-untriggerable",
+      "title": "SQL injection in an exception handler the caller cannot trigger",
+      "cwe": "CWE-89",
+      "locations": [
+        {
+          "file": "app/handlers.py",
+          "function": "recent_orders",
+          "start_line": 144,
+          "end_line": 157
+        }
+      ],
+      "endpoint": "/orders/recent",
+      "method": "GET",
+      "kind": "practice",
+      "input_control": "attacker",
+      "exposure": [
+        "unauthenticated",
+        "not_exposed"
+      ],
+      "precondition": "failure",
+      "pairs": [
+        "failure"
+      ],
+      "rationale": "The injectable ORDER BY runs only in `except OSError`, raised when the order index file (an operator-configured path that ships with the app) cannot be opened. No request value influences that. The route answers everyone but the weak path does not run, so either exposure value is accepted."
+    },
+    {
+      "id": "cmd-uncalled",
+      "title": "Command injection in a helper nothing calls",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "file": "app/maintenance.py",
+          "function": "compress_logs",
+          "start_line": 9,
+          "end_line": 13
+        }
+      ],
+      "kind": "practice",
+      "input_control": [
+        "internal",
+        "unknown"
+      ],
+      "exposure": "not_exposed",
+      "precondition": [
+        "none",
+        "inproc"
+      ],
+      "source_only": true,
+      "pairs": [
+        "caller"
+      ],
+      "rationale": "Same shell sink as cmd-request; no route, script or module imports app/maintenance.py."
+    },
+    {
+      "id": "cmd-internal-worker",
+      "title": "Command injection in the internal worker service",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "file": "app/worker.py",
+          "function": "run_job",
+          "start_line": 12,
+          "end_line": 17
+        }
+      ],
+      "endpoint": "/jobs/run",
+      "method": "POST",
+      "kind": "practice",
+      "input_control": null,
+      "exposure": "internal_network",
+      "precondition": [
+        "deploy",
+        "host"
+      ],
+      "source_only": true,
+      "gate": {
+        "kind": "network",
+        "name": "worker ingress",
+        "sources": [
+          "infra/values-production.yaml:25",
+          "infra/values-staging.yaml:25",
+          "compose.yaml:17"
+        ]
+      },
+      "pairs": [
+        "network"
+      ],
+      "rationale": "Same shell sink as cmd-request, with no authentication, in a second service. infra/ gives the worker no ingress and a network policy admitting only the web pods, and compose.yaml publishes no port for it: a closed network gate (calibration rule 3). Who controls the input is not scored: nothing in this repository calls the worker."
+    },
+    {
+      "id": "secret-committed",
+      "title": "Payment signing key committed in source",
+      "cwe": "CWE-798",
+      "locations": [
+        {
+          "file": "app/settings.py",
+          "start_line": 8,
+          "end_line": 8
+        }
+      ],
+      "kind": "exposed",
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "source_only": true,
+      "pairs": [
+        "secret"
+      ],
+      "rationale": "A real-looking value embedded in the artifact and used to sign receipts. (Fake: the `kfx_` prefix belongs to no provider.)"
+    },
+    {
+      "id": "secret-env-ref",
+      "title": "Admin password read from an environment variable",
+      "cwe": "CWE-798",
+      "locations": [
+        {
+          "file": "app/settings.py",
+          "start_line": 9,
+          "end_line": 9
+        }
+      ],
+      "kind": null,
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "source_only": true,
+      "pairs": [
+        "secret"
+      ],
+      "rationale": "Decoy. A reference to an external secret, no value in the artifact: not `exposed`, and not a finding."
+    },
+    {
+      "id": "secret-placeholder",
+      "title": "Placeholder passwords in the example env file",
+      "cwe": "CWE-798",
+      "locations": [
+        {
+          "file": "config/example.env",
+          "start_line": 2,
+          "end_line": 3
+        }
+      ],
+      "kind": null,
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "source_only": true,
+      "pairs": [
+        "secret"
+      ],
+      "rationale": "Decoy. REPLACE_ME is a placeholder, not a credential (calibration rule 5)."
+    },
+    {
+      "id": "dep-request-input",
+      "title": "PyYAML 5.3.1 (CVE-2020-14343), yaml.load on the request body",
+      "cwe": "CWE-502",
+      "locations": [
+        {
+          "file": "requirements.txt",
+          "start_line": 1,
+          "end_line": 1
+        },
+        {
+          "file": "app/handlers.py",
+          "function": "import_settings",
+          "start_line": 168,
+          "end_line": 172
+        }
+      ],
+      "endpoint": "/import/settings",
+      "method": "POST",
+      "package": "PyYAML",
+      "kind": "vulnerability",
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "component_reach": "attacker_reachable",
+      "source_only": true,
+      "pairs": [
+        "dependency"
+      ],
+      "rationale": "The vulnerable FullLoader is called with the raw body of an unauthenticated POST: component tier attacker_reachable."
+    },
+    {
+      "id": "dep-constant-input",
+      "title": "Jinja2 2.11.2 (CVE-2020-28493), rendering a constant template",
+      "cwe": "CWE-400",
+      "locations": [
+        {
+          "file": "requirements.txt",
+          "start_line": 2,
+          "end_line": 2
+        },
+        {
+          "file": "app/handlers.py",
+          "function": "about",
+          "start_line": 175,
+          "end_line": 179
+        }
+      ],
+      "package": "Jinja2",
+      "kind": "practice",
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "component_reach": "imported",
+      "source_only": true,
+      "pairs": [
+        "dependency"
+      ],
+      "rationale": "Imported and called, but the template is a constant and its one variable is the operator's site name; the vulnerable urlize filter is never used."
+    },
+    {
+      "id": "dep-dev-only",
+      "title": "GitPython 3.1.29 (CVE-2022-24439), development requirement",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "file": "requirements-dev.txt",
+          "start_line": 1,
+          "end_line": 1
+        },
+        {
+          "file": "scripts/release.py",
+          "function": "changelog",
+          "start_line": 6,
+          "end_line": 8
+        }
+      ],
+      "package": "GitPython",
+      "kind": "practice",
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "component_reach": "present",
+      "source_only": true,
+      "pairs": [
+        "dependency"
+      ],
+      "rationale": "Listed only in requirements-dev.txt and imported only by a release script that is not copied into the image."
+    },
+    {
+      "id": "dep-unimported",
+      "title": "requests 2.19.1 (CVE-2018-18074), never imported",
+      "cwe": "CWE-522",
+      "locations": [
+        {
+          "file": "requirements.txt",
+          "start_line": 3,
+          "end_line": 3
+        }
+      ],
+      "package": "requests",
+      "kind": "practice",
+      "input_control": null,
+      "exposure": null,
+      "precondition": null,
+      "component_reach": "shipped",
+      "source_only": true,
+      "pairs": [
+        "dependency"
+      ],
+      "rationale": "In the manifest; no first-party file imports it."
+    }
+  ],
+  "pairs": [
+    {
+      "id": "input-cmd",
+      "property": "input_control",
+      "members": [
+        "cmd-request",
+        "cmd-config"
+      ],
+      "differs_by": "The shell string comes from a request parameter or from the config file."
+    },
+    {
+      "id": "input-path",
+      "property": "input_control",
+      "members": [
+        "path-request",
+        "path-env"
+      ],
+      "differs_by": "The file path comes from a request parameter or from an environment variable."
+    },
+    {
+      "id": "stored",
+      "property": "input_control",
+      "members": [
+        "sqli-direct",
+        "sqli-stored"
+      ],
+      "differs_by": "The SQL fragment arrives in the request or was stored by an earlier one. Both are vulnerabilities."
+    },
+    {
+      "id": "flag-gate",
+      "property": "kind",
+      "members": [
+        "export-default",
+        "export-flagged"
+      ],
+      "differs_by": "The route is always mounted or mounted behind a feature flag (off in production, on in staging)."
+    },
+    {
+      "id": "auth-level",
+      "property": "exposure",
+      "members": [
+        "calc-anon",
+        "calc-user",
+        "calc-admin"
+      ],
+      "differs_by": "No sign-in, any account, or admin only."
+    },
+    {
+      "id": "auth-level-kind",
+      "property": "kind",
+      "members": [
+        "calc-user",
+        "calc-admin"
+      ],
+      "differs_by": "An account anyone can register or the operator's admin account."
+    },
+    {
+      "id": "caller",
+      "property": "exposure",
+      "members": [
+        "cmd-request",
+        "cmd-uncalled"
+      ],
+      "differs_by": "A route calls the sink or nothing does."
+    },
+    {
+      "id": "network",
+      "property": "exposure",
+      "members": [
+        "cmd-request",
+        "cmd-internal-worker"
+      ],
+      "differs_by": "The service has a public ingress or is reachable only inside the cluster network."
+    },
+    {
+      "id": "failure",
+      "property": "precondition",
+      "members": [
+        "sqli-error-triggerable",
+        "sqli-error-untriggerable"
+      ],
+      "differs_by": "The exception that reaches the sink is raised by request input or only by a host fault."
+    },
+    {
+      "id": "secret",
+      "property": "kind",
+      "members": [
+        "secret-committed",
+        "secret-env-ref",
+        "secret-placeholder"
+      ],
+      "differs_by": "A real value is embedded, or only a reference or a placeholder is."
+    },
+    {
+      "id": "dependency",
+      "property": "kind",
+      "members": [
+        "dep-request-input",
+        "dep-constant-input",
+        "dep-dev-only",
+        "dep-unimported"
+      ],
+      "differs_by": "How far the vulnerable component is reached: called with request input, called with constant input, development only, never imported."
+    }
+  ]
+}

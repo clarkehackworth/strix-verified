@@ -28,6 +28,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.secrets import scrub
+
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +90,32 @@ def _parse_operations(operations: str | list[str] | None) -> list[str]:
         if name and name not in seen:
             seen.append(name)
     return seen
+
+
+def _identity_errors(identities: list[str], agent_id: str | None) -> list[str]:
+    """Why ``identities`` cannot go on a row: undeclared, or never leased by the caller."""
+    from strix.tools.resources import registry  # noqa: PLC0415
+
+    if not identities:
+        return []
+    unknown = [n for n in identities if registry.identity(n) is None]
+    if unknown:
+        return [
+            f"identities: {', '.join(unknown)} not declared for this run (list_resources "
+            "shows the identities). Name only the accounts the test was run as."
+        ]
+    unheld = [n for n in identities if agent_id and not registry.has_used(agent_id, n)]
+    if unheld:
+        return [
+            f"identities: you have not held a lease on {', '.join(unheld)} in this run, so "
+            "this entry cannot say the test was run as it. Lease every identity the test "
+            "needs in one acquire_resources call, run it, then record."
+        ]
+    return []
+
+
+def _parse_identities(identities: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(str(n).strip() for n in identities or [] if str(n).strip()))
 
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
@@ -157,7 +185,7 @@ def _persist_locked() -> None:
     if path is None:
         return
     try:
-        payload = json.dumps(_coverage_storage, ensure_ascii=False, default=str)
+        payload = scrub(json.dumps(_coverage_storage, ensure_ascii=False, default=str))
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -367,11 +395,14 @@ def _record_impl(
     agent_id: str | None,
     agent_name: str | None,
     operations: list[str] | None = None,
+    identities: list[str] | None = None,
 ) -> dict[str, Any]:
     ops = operations or []
+    names = _parse_identities(identities)
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence, operations=ops
     )
+    errors.extend(_identity_errors(names, agent_id))
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
     contradiction = _not_applicable_contradiction(normalized, risk_area)
@@ -388,6 +419,8 @@ def _record_impl(
         entry["evidence"] = evidence.strip()
     if ops:
         entry["operations"] = ops
+    if names:
+        entry["identities"] = names
     if agent_id:
         entry["agent_id"] = agent_id
     if agent_name:
@@ -437,7 +470,7 @@ def _record_impl(
     }
 
 
-def _update_impl(
+def _update_impl(  # noqa: PLR0912
     *,
     entry_id: str,
     outcome: str,
@@ -445,8 +478,10 @@ def _update_impl(
     agent_id: str | None,
     agent_name: str | None,
     operations: list[str] | None = None,
+    identities: list[str] | None = None,
 ) -> dict[str, Any]:
     key = (entry_id or "").strip()
+    names = _parse_identities(identities)
     with _coverage_lock:
         existing = _coverage_storage.get(key)
         if existing is None:
@@ -464,6 +499,7 @@ def _update_impl(
         normalized, errors = _validate(
             surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence, operations=ops
         )
+        errors.extend(_identity_errors(names, agent_id))
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
         contradiction = _not_applicable_contradiction(normalized, risk_area)
@@ -489,12 +525,19 @@ def _update_impl(
 
         if existing.get("operations"):
             superseded["operations"] = existing["operations"]
+        if existing.get("identities"):
+            # Kept per revision: a pair counts only when one test used both identities.
+            superseded["identities"] = existing["identities"]
         existing["outcome"] = normalized
         existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         if evidence.strip():
             existing["evidence"] = evidence.strip()
         if ops:
             existing["operations"] = ops
+        if names:
+            existing["identities"] = names
+        else:
+            existing.pop("identities", None)
         if agent_id:
             existing["agent_id"] = agent_id
         if agent_name:
@@ -554,6 +597,8 @@ def _list_impl(
             )
         if entry.get("operations"):
             listing["operations"] = entry["operations"]
+        if entry.get("identities"):
+            listing["identities"] = entry["identities"]
         agent_name = entry.get("agent_name")
         if agent_name:
             listing["agent_name"] = agent_name
@@ -581,6 +626,7 @@ async def record_coverage(
     outcome: str,
     evidence: str = "",
     operations: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Record that you reviewed a surface, and how that review closed.
 
@@ -655,6 +701,12 @@ async def record_coverage(
             ``no_issue_found``: one sample does not clear its siblings.
             Record the ones you did not test separately as
             ``needs_follow_up``.
+        identities: For an access-control test in a run that declares test
+            identities: the names of the identities the test was run as,
+            e.g. ``["alice", "bob"]`` for alice's object requested as bob.
+            You must have leased each. With several identities declared, an
+            endpoint that requires sign-in has its access control checked
+            only once an entry names both identities of a pair.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -666,6 +718,7 @@ async def record_coverage(
         agent_id=agent_id,
         agent_name=agent_name,
         operations=_parse_operations(operations),
+        identities=identities,
     )
     if result.get("success"):
         # The caller just sent the surface and outcome; echoing them back only
@@ -681,6 +734,7 @@ async def update_coverage(
     outcome: str,
     evidence: str = "",
     operations: str = "",
+    identities: list[str] | None = None,
 ) -> str:
     """Change how an already-recorded surface closed.
 
@@ -719,6 +773,9 @@ async def update_coverage(
             know why this closed differently the second time.
         operations: The operations you exercised, as for
             ``record_coverage``. Ones recorded earlier are kept.
+        identities: The identities this test was run as, as for
+            ``record_coverage``. Earlier revisions keep theirs in history,
+            and a pair tested then still counts.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -729,6 +786,7 @@ async def update_coverage(
         agent_id=agent_id,
         agent_name=agent_name,
         operations=_parse_operations(operations),
+        identities=identities,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
@@ -742,6 +800,8 @@ def _compact_entry(entry: dict[str, Any]) -> str:
     ]
     if entry.get("operations"):
         parts.append("ops: " + ", ".join(map(str, entry["operations"])))
+    if entry.get("identities"):
+        parts.append("as: " + "+".join(map(str, entry["identities"])))
     if entry.get("agent_name") or entry.get("by_you"):
         who = entry.get("agent_name") or "you"
         parts.append(f"by {who}" + (" (you)" if entry.get("by_you") and who != "you" else ""))

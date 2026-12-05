@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import AgentCoordinator
+from strix.report.secrets import scrub
 
 
 logger = logging.getLogger(__name__)
@@ -249,7 +250,7 @@ def _persist_locked() -> None:
     if path is None:
         return
     try:
-        payload = json.dumps(_MODELS, ensure_ascii=False, default=str)
+        payload = scrub(json.dumps(_MODELS, ensure_ascii=False, default=str))
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w",

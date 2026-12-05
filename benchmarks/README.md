@@ -41,3 +41,18 @@ pie title Challenge Outcomes (104 Total)
 **Resource Usage:**
 - Average solve time: ~19 minutes
 - Total cost: ~$337 for 100 challenges
+
+
+## In this repository
+
+Instruments that score finished runs, in `strix/bench/`. None of them calls a model.
+
+| Question | Module | Target |
+|---|---|---|
+| Is a finding given the right kind (vulnerability, exposed, practice)? | `python -m strix.bench.kind_accuracy` | [`kind-fixture/`](kind-fixture/README.md) |
+| Does a scan find a known fixed weakness? | `python -m strix.bench.ground_truth` | a corpus of security-fix commits |
+| How many documented challenges did a scan find? | `python -m strix.bench.challenge_recall` | OWASP Juice Shop |
+| How much do repeated scans agree? | `python -m strix.bench.variance` | any |
+
+Single runs are noisy. Score at least two replicates of the same scan
+(`strix corroborate -k 2 -- <scan args>`) before reading a difference as real.

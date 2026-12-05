@@ -64,6 +64,7 @@ async def run_static_baseline(
 ) -> str:
     """Run the static tools, seed the ledger, and return the note for the root's task."""
     from strix.agents.fingerprint import prompt_fingerprint
+    from strix.tools.static_candidates.components import mark_deepen
     from strix.tools.static_candidates.prepass import order_for_cap, run_static_prepass
     from strix.tools.static_candidates.tools import seed_candidates
 
@@ -73,6 +74,8 @@ async def run_static_baseline(
     cap = settings.verification.static_max_candidates
     if scan_mode == "quick":
         cap = min(cap, _QUICK_MODE_CANDIDATE_CAP)
+    # Scan mode decides which dependency CVEs are taken past `imported`.
+    mark_deepen(found, scan_mode)
     found = order_for_cap(found, cap)
     report_state = get_global_report_state()
     counts = seed_candidates(
@@ -86,8 +89,8 @@ async def run_static_baseline(
         return ""
     notes = [
         "STATIC BASELINE (run by the system before you started): opengrep, gitleaks (working "
-        f"tree and every git ref) and trivy produced {counts['tracked']} candidate(s) in the "
-        "static candidate ledger."
+        f"tree and every git ref) and trivy (dependency advisories and configuration checks) "
+        f"produced {counts['tracked']} candidate(s) in the static candidate ledger."
     ]
     if any("only_files" in tree for tree in trees):
         notes.append("Only hits in the changed files are tracked (diff scope).")
@@ -109,7 +112,9 @@ async def run_static_baseline(
         "Raw output is in /workspace/.source-aware/. Every open candidate must be closed with "
         "close_static_candidates (confirmed / ruled_out / open_proof_gap / not_applicable) "
         "before finish_scan will accept. Each candidate's `reach` says whether the call graph "
-        "found a path from an entry point (`no_path_found` is a lead, not proof). Assign "
+        "found a path from an entry point (`no_path_found` is a lead, not proof); `facets_hint`, "
+        "`component_reach` and `deepen` are starting values explained in the tool's `notes`. "
+        "Assign "
         "candidates to subagents with list_static_candidates; do not re-run the baseline tools."
     )
     return " ".join(notes)

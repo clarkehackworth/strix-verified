@@ -1,0 +1,7 @@
+# The fixture is deliberately vulnerable, and its source carries no `noqa` (a
+# suppression comment would tell the scanner where the weaknesses are).
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = ["E9"]

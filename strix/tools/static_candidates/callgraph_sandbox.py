@@ -28,16 +28,85 @@ MAX_PY_FILES = 20000
 AMBIGUOUS_AT = 4  # a name defined this many times is linked only within its own file
 MAX_DEPTH = 12
 
-ENTRY_NAME = re.compile(
-    r"(handler|controller|route|endpoint|webhook|servlet|resolver|listener|consumer|"
-    r"^main$|^serve|^handle|^do(get|post|put|delete)$|^on[A-Z_])",
+# Entry points by class, most specific first. The class decides who controls
+# the input by default (a route's caller is an attacker, a CLI's is the
+# operator), so one mixed pattern would lose exactly what the label is for.
+ENTRY_DECORATORS = (
+    (
+        "route",
+        re.compile(
+            r"(route|\.get|\.post|\.put|\.delete|\.patch|api_view|websocket|mapping|rpc)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("task", re.compile(r"(task|periodic|scheduled?|cron|job)\b", re.IGNORECASE)),
+    ("consumer", re.compile(r"(listener|subscribe|consumer|receiver|tool)\b", re.IGNORECASE)),
+    ("cli", re.compile(r"(command|click|typer)\b", re.IGNORECASE)),
+)
+ENTRY_NAMES = (
+    ("cli", re.compile(r"^main$", re.IGNORECASE)),
+    ("task", re.compile(r"(_task|_job|Task|Job)$|^cron|^scheduled")),
+    ("consumer", re.compile(r"(?i:listener|consumer|subscriber)|^on[A-Z_]")),
+    (
+        "route",
+        re.compile(
+            r"(handler|controller|route|endpoint|webhook|servlet|resolver|"
+            r"^serve|^handle|^do(get|post|put|delete)$)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+# Tests and mocks call everything; a path that starts in one says nothing
+# about what a deployed entry point can reach.
+TEST_DIRS = {
+    "test", "tests", "__tests__", "spec", "specs", "e2e", "cypress", "fixtures", "__mocks__",
+    "mocks", "testdata",
+}  # fmt: skip
+TEST_FILE = re.compile(r"^(test_|mock|conftest\.)|(_test|\.test|\.spec)\.[A-Za-z]+$", re.IGNORECASE)
+
+# A route registered by naming its handler: `router.get('/x', auth, listUsers)`,
+# `r.GET("/x", h.List)`, `app.post('/login', login())`.
+ROUTE_CALL = re.compile(
+    r"\.(get|post|put|patch|delete|head|options|all|any|handle|handlefunc)\(\s*[\"'`]/",
     re.IGNORECASE,
 )
-ENTRY_DECORATOR = re.compile(
-    r"(route|\.get|\.post|\.put|\.delete|\.patch|api_view|websocket|command|task|"
-    r"mapping|listener|subscribe|rpc|tool)\b",
-    re.IGNORECASE,
+ROUTE_EXT = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go")
+IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+STRING = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`")
+# Middleware named on a route line guards the handler; it is not the handler.
+GUARD_NAME = re.compile(
+    r"^(is|ensure|require|verify|check)[A-Z_]"
+    r"|(?i:authenticate|authorize|auth(middleware|guard|required)?$|jwt|login_?required)"
 )
+MAX_ROUTES_PER_FN = 5
+
+
+def is_test_path(rel):
+    parts = rel.replace(os.sep, "/").split("/")
+    return any(p.lower() in TEST_DIRS for p in parts[:-1]) or bool(TEST_FILE.search(parts[-1]))
+
+
+def entry_kind(name, decorators=""):
+    """``route``, ``cli``, ``consumer``, ``task``, or ``None`` when it is no entry point."""
+    decorators = STRING.sub("", decorators)  # a path such as "/tasks" is not a decorator name
+    for kind, pattern in ENTRY_DECORATORS:
+        if decorators and pattern.search(decorators):
+            return kind
+    for kind, pattern in ENTRY_NAMES:
+        if pattern.search(name):
+            return kind
+    return None
+
+
+def _function(name, rel, start, end, decorators="", decl=None):
+    kind = None if is_test_path(rel) else entry_kind(name, decorators)
+    fn = {"name": name, "file": rel, "start": start, "end": end, "entry": bool(kind)}
+    if kind:
+        fn["kind"] = kind
+    if decl is not None and decl < start:
+        fn["decl"] = decl  # first decorator line: where a route declaration points
+    return fn
+
 
 SG_RULES = """
 id: def
@@ -86,15 +155,14 @@ def _python(root, functions, calls):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     decorators = " ".join(ast.unparse(d) for d in node.decorator_list)
                     functions.append(
-                        {
-                            "name": node.name,
-                            "file": rel,
-                            "start": node.lineno,
-                            "end": node.end_lineno or node.lineno,
-                            "entry": bool(
-                                ENTRY_DECORATOR.search(decorators) or ENTRY_NAME.search(node.name)
-                            ),
-                        }
+                        _function(
+                            node.name,
+                            rel,
+                            node.lineno,
+                            node.end_lineno or node.lineno,
+                            decorators,
+                            min((d.lineno for d in node.decorator_list), default=None),
+                        )
                     )
                 elif isinstance(node, ast.Call):
                     func = node.func
@@ -135,26 +203,64 @@ def _sg(root, functions, calls):
                 head = text.split("{", 1)[0]
                 found = (GO_DEF if lang == "Go" else ANY_DEF).search(head)
                 if found and found.group(1) not in KEYWORDS:
-                    name = found.group(1)
-                    functions.append(
-                        {
-                            "name": name,
-                            "file": rel,
-                            "start": start,
-                            "end": end,
-                            "entry": bool(ENTRY_NAME.search(name)),
-                        }
-                    )
+                    # Java annotations and TS decorators sit in the node's head.
+                    annotations = " ".join(re.findall(r"@[\w.]+", head))
+                    functions.append(_function(found.group(1), rel, start, end, annotations))
             else:
                 found = CALLEE.search(text.split("(", 1)[0])
                 if found and found.group(1) not in KEYWORDS:
                     calls.append({"callee": found.group(1), "file": rel, "line": start})
 
 
+def _route_handlers(root, functions):  # noqa: PLR0912
+    """Mark functions named on a route registration line as ``route`` entries.
+
+    The name patterns miss `listUsers`; the registration line does not. Each
+    marked function records the line (``routes``), which is the ``handler`` the
+    endpoint inventory holds for the same declaration.
+    """
+    by_name = {}
+    for fn in functions:
+        by_name.setdefault(fn["name"], []).append(fn)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, name), root)
+            if not name.endswith(ROUTE_EXT) or is_test_path(rel):
+                continue
+            try:
+                with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError:
+                continue
+            for index, line in enumerate(lines):
+                match = ROUTE_CALL.search(line)
+                if not match:
+                    continue
+                statement = line[match.start() :]
+                for extra in lines[index + 1 : index + 4]:
+                    if statement.count("(") <= statement.count(")"):
+                        break
+                    statement += " " + extra
+                for ident in set(IDENT.findall(STRING.sub("", statement))):
+                    defs = by_name.get(ident, [])
+                    if len(defs) >= AMBIGUOUS_AT:
+                        defs = [d for d in defs if d["file"] == rel]
+                    for fn in defs:
+                        if is_test_path(fn["file"]) or GUARD_NAME.search(ident):
+                            continue
+                        fn["entry"], fn["kind"] = True, "route"
+                        routes = fn.setdefault("routes", [])
+                        where = "%s:%d" % (rel, index + 1)
+                        if where not in routes and len(routes) < MAX_ROUTES_PER_FN:
+                            routes.append(where)
+
+
 def build(root, out):
     functions, calls = [], []
     _python(root, functions, calls)
     _sg(root, functions, calls)
+    _route_handlers(root, functions)
     by_file = {}
     for index, fn in enumerate(functions):
         fn["id"] = index
@@ -184,6 +290,7 @@ class Graph:
             self.by_name.setdefault(fn["name"], []).append(fn)
         self.calls_from = {}
         self.callers_of = {}
+        self._coverage = {}
         for caller, callee, line in data["edges"]:
             self.calls_from.setdefault(caller, []).append((callee, line))
             self.callers_of.setdefault(callee, []).append((caller, line))
@@ -212,6 +319,23 @@ class Graph:
         ]
         return min(holders, key=lambda f: f["end"] - f["start"]) if holders else None
 
+    def file_coverage(self, file):
+        """Share of the file's functions the graph links to a caller or an entry.
+
+        ``no_path_found`` only means something where the graph resolves most
+        calls; in a file whose functions mostly have no known caller it is noise.
+        """
+        if file not in self._coverage:
+            fns = [f for f in self.functions if f["file"] == file]
+            linked = sum(
+                1
+                for f in fns
+                # Callers in tests do not count: the path search cannot use them either.
+                if f["entry"] or any(not is_test_path(c["file"]) for c, _ in self.callers(f))
+            )
+            self._coverage[file] = round(linked / len(fns), 2) if fns else 0.0
+        return self._coverage[file]
+
     def entry_path(self, fn):
         """Shortest caller chain from ``fn`` up to an entry point, or None."""
         seen = {fn["id"]}
@@ -222,7 +346,8 @@ class Graph:
                 if current["entry"]:
                     return path
                 for caller, _line in self.callers(current):
-                    if caller["id"] not in seen:
+                    # A chain through test code is rooted in the test, not the app.
+                    if caller["id"] not in seen and not is_test_path(caller["file"]):
                         seen.add(caller["id"])
                         following.append((caller, [*path, caller]))
             frontier = following
@@ -271,13 +396,22 @@ def reach(graph_path):
             out.append({"reach": "not_in_graph"})
             continue
         path = graph.entry_path(fn)
-        out.append(
-            {
-                "function": graph.label(fn),
-                "reach": "entry_path_found" if path else "no_path_found",
-                "path": [graph.label(p) for p in path] if path else [],
-            }
-        )
+        label = {
+            "function": graph.label(fn),
+            "reach": "entry_path_found" if path else "no_path_found",
+            "path": [graph.label(p) for p in path] if path else [],
+        }
+        if path:
+            entry = path[-1]
+            label["entry"] = "%s:%d" % (entry["file"], entry["start"])
+            # Old graphs (built before entries were classed) carry no kind.
+            label["entry_kind"] = entry.get("kind") or "route"
+            label["entry_span"] = [entry.get("decl", entry["start"]), entry["end"]]
+            if entry.get("routes"):
+                label["entry_routes"] = entry["routes"]
+        else:
+            label["graph_coverage"] = graph.file_coverage(file)
+        out.append(label)
     print(json.dumps(out))
 
 

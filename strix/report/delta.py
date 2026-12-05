@@ -17,12 +17,13 @@ AI-free and read-only over the two runs. Fork code.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from strix.bench.common import same_defect
 from strix.core.paths import runtime_state_dir
-from strix.report import history
+from strix.report import evidence, history
 from strix.report.funnel import STAGES, stage_reached
 from strix.report.writer import atomic_write_text
 
@@ -57,6 +58,19 @@ def _files(finding: dict[str, Any]) -> list[str]:
     ]
 
 
+def gate_sources(finding: dict[str, Any]) -> list[str]:
+    """Where a finding's closed gates are closed: the files that would expose it if changed.
+
+    A ``source`` is ``path:line`` or a deployment-model reference; the line is dropped.
+    """
+    gates = evidence.facets_of(finding).get("gates")
+    return [
+        re.sub(r":\d+(-\d+)?$", "", str(gate["source"]))
+        for gate in (gates if isinstance(gates, list) else [])
+        if isinstance(gate, dict) and gate.get("state") == "closed" and gate.get("source")
+    ]
+
+
 def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     fp_a = a.get("finding_fingerprint") or history.fingerprint(a)
     fp_b = b.get("finding_fingerprint") or history.fingerprint(b)
@@ -74,6 +88,19 @@ def _changed(record: dict[str, Any]) -> set[str] | None:
             changed.update(repo.get(key) or [])
         changed.update(str(r.get("old_path")) for r in repo.get("renamed_files") or [])
     return changed
+
+
+def _context_touched(finding: dict[str, Any], record: dict[str, Any]) -> bool:
+    """Whether a closed gate of the finding cites a context file that changed.
+
+    A gate source is written as the agent saw the path (``/workspace/infra/...``
+    or ``infra/...``) and the record lists paths relative to the context
+    source, so this is a substring match, like ``knowledge._touched``.
+    """
+    baseline = record.get("baseline")
+    changed = (baseline.get("context_changed") if isinstance(baseline, dict) else None) or []
+    cited = " ".join(gate_sources(finding))
+    return any(str(path) in cited for path in changed)
 
 
 def _exists(file: str, record: dict[str, Any]) -> bool | None:
@@ -97,7 +124,13 @@ def _classify(
     files = _files(prior)
     if files and all(_exists(file, record) is False for file in files):
         return "deleted", ", ".join(files)
-    if changed is not None and files and not changed.intersection(files):
+    # A practice is carried only while what keeps it closed is unchanged too.
+    if (
+        changed is not None
+        and files
+        and not changed.intersection([*files, *gate_sources(prior)])
+        and not _context_touched(prior, record)
+    ):
         return "carried", ", ".join(files)
 
     needles = [*files, str(prior.get("endpoint") or "")]

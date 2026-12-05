@@ -15,7 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from strix.report import history
+from strix.report import evidence, history
+from strix.report.verification import proof_line, shown_verdict, why_not_exploitable
 
 
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -60,8 +61,9 @@ def _rank(finding: dict[str, Any]) -> tuple[int, float, str]:
 
 
 def _verdict(finding: dict[str, Any]) -> str:
-    validation = finding.get("validation")
-    return str(validation.get("verdict") or "") if isinstance(validation, dict) else ""
+    # "unreached" for a weakness the validator found real but not reached, whichever way
+    # the record spells it: it is never printed as refuted.
+    return shown_verdict(finding.get("validation"))
 
 
 def _date(value: Any) -> str:
@@ -82,9 +84,9 @@ def _status(finding: dict[str, Any], entry: dict[str, Any]) -> str:
         return "disposition"
     if finding.get("remediated"):
         return "remediated"
-    if _verdict(finding) == "refuted":
-        return "refuted"
-    return "open"
+    # The section is the derived kind. Only a finding whose weakness the validator
+    # disputes is "refuted"; real but unreached is a practice and stays open.
+    return evidence.kind(finding) or "refuted"
 
 
 def _repo_names(project: dict[str, Any]) -> dict[str, str]:
@@ -115,12 +117,16 @@ def _where(finding: dict[str, Any], repos: dict[str, str]) -> str:
 
 
 def _finding_section(
-    finding: dict[str, Any], entry: dict[str, Any], repos: dict[str, str], runs: dict[str, str]
+    finding: dict[str, Any],
+    entry: dict[str, Any],
+    repos: dict[str, str],
+    runs: dict[str, str],
+    level: int = 3,
 ) -> list[str]:
     first, last = finding.get("first_seen_run"), finding.get("last_seen_run")
     filed = finding.get("runs") or []
     lines = [
-        f"### [{_severity(finding).upper()}] {_one_line(finding.get('title'), 160)}",
+        f"{'#' * level} [{_severity(finding).upper()}] {_one_line(finding.get('title'), 160)}",
         "",
         f"- **Where:** {_where(finding, repos)}",
     ]
@@ -133,8 +139,18 @@ def _finding_section(
         facts.append(f"validation: {_verdict(finding)}")
     if finding.get("reachability"):
         facts.append(f"reachability: {_one_line(finding.get('reachability'), 30)}")
-    if facts:
-        lines.append(f"- **Assessment:** {', '.join(facts)}")
+    if evidence.kind(finding):
+        facts.append(f"action: {evidence.action(finding)}")
+    proven = finding.get("proven_in") or evidence.positive_environments(finding)
+    facts.append(f"proven in: {', '.join(str(env) for env in proven) or 'nowhere yet'}")
+    facts.append(f"proof (achieved / ceiling): {proof_line(finding)}")
+    lines.append(f"- **Assessment:** {', '.join(facts)}")
+    if evidence.kind(finding) == "practice":
+        lines.append(f"- **Not exploitable now:** {_one_line(why_not_exploitable(finding), 400)}")
+    matrix = evidence.kind_matrix(finding)
+    if len(matrix) > 1:
+        per_env = ", ".join(f"{env}: {found or 'disputed'}" for env, found in matrix.items())
+        lines.append(f"- **By environment:** {per_env}")
     lines.append(
         f"- **History:** first seen in `{first}` ({_date(runs.get(str(first)))}), last seen in "
         f"`{last}` ({_date(runs.get(str(last)))}); filed by {len(filed)} run(s)"
@@ -155,8 +171,11 @@ def _finding_section(
 
 
 def _summary(rows: list[tuple[dict[str, Any], dict[str, Any], str]]) -> list[str]:
+    def column(status: str) -> str:
+        return "open" if status in evidence.KINDS else status
+
     statuses = ("open", "refuted", "remediated", "disposition")
-    counts = Counter((_severity(finding), status) for finding, _, status in rows)
+    counts = Counter((_severity(finding), column(status)) for finding, _, status in rows)
     lines = [
         "| Severity | Open | Refuted | Remediated | Closed by disposition |",
         "|---|---|---|---|---|",
@@ -165,8 +184,12 @@ def _summary(rows: list[tuple[dict[str, Any], dict[str, Any], str]]) -> list[str
         if any(counts[severity, status] for status in statuses):
             cells = " | ".join(str(counts[severity, status]) for status in statuses)
             lines.append(f"| {severity.capitalize()} | {cells} |")
-    totals = " | ".join(str(sum(1 for *_, s in rows if s == status)) for status in statuses)
+    totals = " | ".join(str(sum(1 for *_, s in rows if column(s) == status)) for status in statuses)
     lines.append(f"| **Total** | {totals} |")
+    kinds = Counter(status for *_, status in rows if status in evidence.KINDS)
+    if kinds:
+        by_kind = ", ".join(f"{kinds[kind]} {kind}" for kind in evidence.KINDS if kinds[kind])
+        lines.extend(["", f"Open findings by kind: {by_kind}."])
     return lines
 
 
@@ -264,6 +287,54 @@ def _cost(cost: Any, tokens: Any) -> str:
     return f"${cost:.2f}"
 
 
+def _open_sections(
+    rows: list[tuple[dict[str, Any], dict[str, Any], str]],
+    repos: dict[str, str],
+    started: dict[str, str],
+) -> list[str]:
+    """Newly exposed, then open findings by kind, then the ones the validator disputes."""
+    lines: list[str] = []
+    exposed = [
+        (finding, finding["newly_exposed"])
+        for finding, _, status in rows
+        if isinstance(finding.get("newly_exposed"), dict) and status in evidence.KINDS
+    ]
+    if exposed:
+        lines.extend([f"## Newly exposed ({len(exposed)})", ""])
+        lines.append(
+            "These were not exploitable in an earlier run and are now. Something that kept "
+            "them out of reach changed in the commit range shown."
+        )
+        lines.append("")
+        lines.extend(
+            f"- **[{_severity(finding).upper()}] {_one_line(finding.get('title'), 160)}**: "
+            f"{_one_line(change.get('from_kind'), 30)} to {_one_line(change.get('to_kind'), 30)}"
+            f" in `{_one_line(change.get('commit_range'), 90) or 'unknown range'}`"
+            for finding, change in exposed
+        )
+        lines.append("")
+    open_rows = [row for row in rows if row[2] in evidence.KINDS]
+    lines.extend([f"## Open findings ({len(open_rows)})", ""])
+    if not open_rows:
+        lines.extend(["None.", ""])
+    for kind, heading in evidence.KIND_TITLES.items():
+        members = [row for row in open_rows if row[2] == kind]
+        if not members:
+            continue
+        lines.extend([f"### {heading} ({len(members)})", ""])
+        for finding, entry, _ in members:
+            lines.extend(_finding_section(finding, entry, repos, started, level=4))
+
+    # Only a finding whose weakness the validator disputes. Real but unreached is a practice.
+    refuted = [row for row in rows if row[2] == "refuted"]
+    lines.extend([f"## Refuted by validation ({len(refuted)})", ""])
+    if not refuted:
+        lines.extend(["None.", ""])
+    for finding, entry, _ in refuted:
+        lines.extend(_finding_section(finding, entry, repos, started))
+    return lines
+
+
 def render(
     *,
     project: dict[str, Any],
@@ -315,17 +386,7 @@ def render(
             ]
         )
     lines.extend(["## Summary", "", *_summary(rows), ""])
-    groups = [
-        ("Open findings", "open"),
-        ("Refuted by validation", "refuted"),
-    ]
-    for heading, status in groups:
-        members = [row for row in rows if row[2] == status]
-        lines.extend([f"## {heading} ({len(members)})", ""])
-        if not members:
-            lines.extend(["None.", ""])
-        for finding, entry, _ in members:
-            lines.extend(_finding_section(finding, entry, repos, started))
+    lines.extend(_open_sections(rows, repos, started))
 
     remediated = [row for row in rows if row[2] == "remediated"]
     lines.extend([f"## Remediated ({len(remediated)})", ""])

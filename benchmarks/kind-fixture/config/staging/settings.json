@@ -1,0 +1,8 @@
+{
+  "site_name": "Kind Fixture Shop (staging)",
+  "archive_dir": "data/archive",
+  "order_index": "data/orders.idx",
+  "features": {
+    "legacy_export": true
+  }
+}

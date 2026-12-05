@@ -70,6 +70,19 @@ def check_run(run_dir: Path) -> list[str]:  # noqa: PLR0912
             problems.append(f"{rid}: confidence high but the system PoC run was {poc}")
         if r.get("reachability") == "not_demonstrated" and not r.get("reachability_gap"):
             problems.append(f"{rid}: reachability not_demonstrated without a reachability_gap")
+        facets = r.get("facets") if isinstance(r.get("facets"), dict) else {}
+        precondition = facets.get("precondition")
+        closed = any(
+            isinstance(g, dict) and g.get("state") == "closed" for g in facets.get("gates") or []
+        )
+        if (
+            precondition not in (None, "perimeter")
+            and not closed
+            and not facets.get("input_source")
+        ):
+            problems.append(
+                f"{rid}: facets.precondition {precondition} with no closed gate and no input_source"
+            )
         if finished and (r.get("validation") or {}).get("verdict") == "pending":
             problems.append(f"{rid}: validation still pending in a completed run")
 
@@ -184,15 +197,24 @@ def reprovable(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def _reprove(run_dir: Path, timeout: int) -> list[dict[str, Any]]:
     from strix.config import load_settings
     from strix.runtime import session_manager
+    from strix.tools.reporting.tool import poc_rerun_block, restricted_verdict
 
-    reports = reprovable(_load(run_dir / "vulnerabilities.json", []))
+    results = []
+    reports = []
+    for r in reprovable(_load(run_dir / "vulnerabilities.json", [])):
+        # No run config here, so a staging or production address is restricted by inference.
+        blocked = poc_rerun_block(r.get("target"), r.get("endpoint"), r["poc_script_code"])
+        if blocked:
+            was = (r.get("poc_verification") or {}).get("status")
+            results.append({"id": r.get("id"), "was": was, **restricted_verdict(blocked)})
+        else:
+            reports.append(r)
     if not reports:
-        return []
+        return results
     scan_id = f"reprove-{run_dir.name}"
     bundle = await session_manager.create_or_reuse(
         scan_id, image=load_settings().runtime.image, local_sources=[]
     )
-    results = []
     try:
         for r in reports:
             verdict = await run_poc(
@@ -230,7 +252,8 @@ def run_reprove(argv: list[str]) -> int:
     )
     changed = 0
     for res in results:
-        mark = "" if res["status"] == res["was"] else "  (changed)"
+        # A PoC the environment's safety tier kept from running did not change.
+        mark = "" if res["status"] in (res["was"], "not_rerun") else "  (changed)"
         changed += bool(mark)
         print(f"{res['id']}: {res['was']} -> {res['status']}{mark}")
     print(f"{len(results)} PoC(s) re-run, {changed} changed; written to {out}")

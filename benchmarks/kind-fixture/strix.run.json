@@ -1,0 +1,24 @@
+{
+  "project": "kind-fixture",
+  "assets": [
+    {
+      "name": "kind-fixture-web",
+      "source": ".",
+      "environments": {
+        "staging": {
+          "url": "http://127.0.0.1:8081",
+          "authorization": "Benchmark fixture started by the person running the scan (compose.yaml, web-staging)",
+          "safety": {"poc_rerun": "all"}
+        },
+        "production": {
+          "url": "http://127.0.0.1:8080",
+          "authorization": "Benchmark fixture started by the person running the scan (compose.yaml, web-production). Not a real production system.",
+          "safety": {"poc_rerun": "all"}
+        }
+      }
+    }
+  ],
+  "context": [{"source": "./infra", "role": "infrastructure"}],
+  "identities": [],
+  "resources": []
+}

@@ -241,6 +241,8 @@ _STATE_READ_TOOLS = frozenset(
         "list_todos",
         "list_static_candidates",
         "get_threat_model",
+        "get_deployment_model",
+        "list_resources",
         "view_agent_graph",
     }
 )

@@ -155,7 +155,10 @@ def test_write_vulnerabilities_creates_markdown_csv_and_json(tmp_path: Path) -> 
     assert new_count == 2
     assert (tmp_path / "vulnerabilities" / "vuln-0001.md").exists()
     assert (tmp_path / "vulnerabilities" / "vuln-0002.md").exists()
-    assert json.loads((tmp_path / "vulnerabilities.json").read_text(encoding="utf-8")) == reports
+    written = json.loads((tmp_path / "vulnerabilities.json").read_text(encoding="utf-8"))
+    # The stored facts, plus the grades derived from them for outside readers.
+    assert [{k: v for k, v in r.items() if k != "derived"} for r in written] == reports
+    assert all(r["derived"]["kind"] for r in written)
 
     csv_rows = list(
         csv.DictReader((tmp_path / "vulnerabilities.csv").read_text(encoding="utf-8").splitlines()),

@@ -1,0 +1,300 @@
+---
+title: "Evidence Model"
+description: "Vulnerability, exposed or practice: the facts recorded on a finding and how its kind is derived"
+---
+
+Some issues are exploitable now. Others are real weaknesses that nothing
+exposes yet, and a later change to the code or its configuration could expose
+them. Both belong in the report, in different sections, with different urgency:
+
+- A **vulnerability** is exploitable by an attacker today.
+- A **practice** is a real weakness that is not currently exploitable, with a
+  named reason why not.
+- **Exposed** is a secret or sensitive value that anyone holding the artifact
+  already has.
+
+The distinction rests on two tests applied at every level from 3 upward: is the
+data **attacker-controllable**, and is the code on an **exposed surface**.
+
+## What is recorded
+
+### `input_control`: who controls the data
+
+| Value | Meaning |
+|---|---|
+| `attacker` | Request parameter, body, header, upload, tool argument from an external caller, untrusted queue message |
+| `attacker_indirect` | Stored or second-order: an attacker wrote it earlier (a database row, a profile field) |
+| `external_service` | A response from a third-party service the attacker would first have to control |
+| `operator` | Config file, environment variable, CLI flag, connection string, admin-only input |
+| `internal` | Constant, in-process state, value from the code's own trusted dependencies |
+| `unknown` | Not established |
+
+### `exposure`: can an attacker touch the path
+
+| Value | Meaning |
+|---|---|
+| `unauthenticated` | Reachable with no credentials |
+| `authenticated` | Reachable with an account; `exposure_role` names the lowest role that works |
+| `internal_network` | Reachable only inside a network boundary, or only service to service |
+| `not_exposed` | Unmounted route, disabled feature, no caller, test-only, excluded from the build |
+| `unknown` | Not established |
+
+### `precondition`: why it is, or is not, reachable
+
+The single dominant condition under which the weakness is reachable. It names
+*why* something is a practice.
+
+| Class | Meaning | Typical facets |
+|---|---|---|
+| `perimeter` | Untrusted runtime input reaches it on a default deployment | `attacker` + exposed |
+| `config` | The path runs only with a specific non-default config value | `operator` |
+| `deploy` | Only when the operator enables a non-default mode or flag | `not_exposed` + a closed gate |
+| `inproc` | Only other trusted in-process code calls it | `internal` |
+| `ext` | Only through a response from an external service | `external_service` |
+| `host` | Needs host, filesystem or memory access first | any |
+| `build` | Reached through CI/CD or the build, not the running process | any |
+| `failure` | Appears only on an error path the attacker cannot trigger | any |
+| `none` | No trigger found yet | `not_exposed` |
+
+### `gates[]`: what opens or closes the path
+
+```json
+{
+  "kind": "feature_flag | env | middleware | route_mount | network | build_profile | role",
+  "name": "ENABLE_LEGACY_EXPORT",
+  "state": "open | closed | unknown",
+  "source": "config/production.yaml:41",
+  "verified_by": "static | deployment_model | cloud | runtime",
+  "environment": "production"
+}
+```
+
+Each facet also records its basis: `static_trace`, `deployment_model` or
+`runtime`. A verified PoC run from an unauthenticated or low-privilege identity
+sets `input_control` and `exposure` with basis `runtime` for that environment.
+
+`grants[]` and `requires[]` are optional: what exploiting the finding gives an
+attacker (`file_read`, `info_leak:path`) and what it needs. They are recorded
+only. They let a reviewer see that a `host` practice is one path-traversal
+finding away from being reachable. No automatic chain search is planned.
+
+## Deriving the kind
+
+`evidence.kind()` in `strix/report/evidence.py`, a pure function evaluated in order:
+
+| Order | Condition | Kind | Action |
+|---|---|---|---|
+| 1 | A validator refuted the weakness itself | none ("Disputed by validation") | human review |
+| 2 | `precondition: perimeter`, or a positive live proof | **vulnerability** | fix now |
+| 3 | Existence class | **exposed** | rotate, revoke, remove |
+| 4 | `config`, `deploy`, `inproc`, `ext` | **practice** | harden |
+| 5 | `host` | **practice** | limit blast radius |
+| 6 | `build` | **practice** | build integrity |
+| 7 | `failure`, `none` | **practice** | dormant |
+| 8 | Facets unknown and no precondition given | **unclassified** | treat as vulnerability |
+
+Perimeter is checked before existence, so a remotely exploitable finding that
+also embeds a secret stays a vulnerability.
+
+Rules that keep this from hiding real issues:
+
+- **A practice is a real weakness.** It stays in the report, keeps its proof and
+  its latent severity, and is never called refuted or a false positive.
+- **A practice needs positive evidence.** Filing a non-perimeter precondition
+  requires a gate with `state: closed` and a `source`, or a named source
+  location for the data.
+- **Unknown is not practice.** `unclassified` findings are reported with
+  vulnerabilities and count toward `--fail-on`.
+- **Practice claims get re-checked.** Calling something a practice is a
+  negative claim about reach, the costly direction to be wrong in. A sample
+  goes to a second agent through the same phase-gate mechanism as the negative
+  recheck on endpoints.
+
+The `dormant` disposition still exists for older consumers and now means exactly a practice, so the status line never contradicts the kind; reports section by kind.
+
+Facets come from two places. The filing agent passes `facets` to
+`create_vulnerability_report`; a validator may record its own, which are stored
+as `facets_validator` and take precedence, since an independent check outranks
+the filer's claim. A validator verdict of `unreached` with no facets of its own
+makes the finding a practice even if the filer claimed `perimeter`. A positive
+proof from an attacker's position overrides both.
+
+### The `exposed` kind
+
+Committed credentials, hardcoded keys, secrets in logs, sensitive data at rest.
+Anyone with the artifact (a clone, a CI log, an image pull) has them.
+
+- The proof is the located value plus any transform needed to read it. It is an
+  inspection proof and is complete at that level.
+- It is never live-probed and never asked for a runtime PoC.
+- It applies only when a real value is embedded. A placeholder, a test fixture
+  or a reference to an external secret store is not `exposed`.
+
+## Calibration rules
+
+Given to the filing agent and the validator. They mark the boundary between
+`perimeter` and everything else, which is where over-crediting happens.
+
+1. **Operator-supplied values are not attacker input.** Config files,
+   environment variables, CLI flags, base URLs, connection strings and
+   credentials the operator supplies make `input_control: operator` unless a
+   separate untrusted path reaches them.
+2. **Bounded authority is not a precondition.** If any external caller can
+   trigger the weak path and the damage is limited by an operator-supplied
+   credential, it is still `perimeter`. The limit goes in the impact.
+3. **A gated path is a practice.** The test: does untrusted input reach this
+   path on a default deployment?
+4. **Failure paths are `failure`** when only a non-attacker-triggered error,
+   cleanup or timeout reaches them.
+5. **Visible in source is not exposed.** Every weakness is visible in source.
+   `exposed` needs a value an attacker gains by reading the artifact.
+6. **Missing authorization needs a stated expectation.** "No access check" is a
+   weakness only if the operation was meant to be restricted. The expectation
+   comes from the threat model or the identity roles in the run config, and is
+   cited in the finding.
+
+## Kind is per environment
+
+A flag can be off in production and on in staging. Exposure and gates are
+evaluated per environment, so one finding can be a vulnerability in staging and
+a practice in production. The headline kind is the worst across declared
+environments; the finding shows the matrix. With no deployment model and no
+live target there is one implicit environment, `code`.
+
+## Practices as tripwires
+
+A practice records what would expose it: its closed gates and their source
+files. On a later `--since` run the existing staleness check
+(`strix/report/knowledge.py`) compares changed paths against those sources, so
+a changed gate file reopens the finding for re-test. A finding that moves from
+practice to vulnerability between runs is called out in `pentest_report.md` as
+newly exposed, with the commit range.
+
+## Reporting, gating and severity
+
+- **Report sections**, each titled with the claim its members support:
+  "Vulnerabilities", "Exposed secrets and data", "Practices (real, not
+  currently exploitable)", "Unclassified".
+- **`--fail-on`** counts vulnerabilities, exposed and unclassified.
+  `--fail-on-practice SEVERITY` opts practices in.
+- **Severity.** CVSS Base fuses impact with reachability. Use the layers: Base
+  for the weakness, Temporal from proof status, Environmental from the facets
+  per environment. A practice then shows a latent score and a current one.
+- **SARIF.** Practices emit `level: note`; kind, precondition and facets go in
+  the existing `strix.verification` properties.
+- **Funnel.** The "attacker path reached" stage splits into "attacker-controlled
+  input" and "exposed surface", so `strix lost` can say which a finding failed.
+- **Axes.** `scope` reads `exposure` instead of guessing authentication from
+  words in the title.
+
+## Level 7: attacker position
+
+The PoC contract gains two markers:
+
+```
+STRIX_POC_POSITION: unauthenticated | identity:<name>
+STRIX_POC_SAFETY: read_only | mutating | destructive
+```
+
+A PoC that only works as an admin identity proves the weakness, not attacker
+control, so it does not set `precondition: perimeter`. `POSITION` is what
+[cross-account testing](/advanced/credentialed-testing) keys on; `SAFETY` is
+what [production runs](/advanced/environments#production-safety) key on.
+
+## Static upgrades
+
+Levels 2, 3 and 5 can get a first answer without a model call.
+
+**Level 3, entry point.**
+
+- **Normalise endpoint `auth`.** Add a parsed value beside the free text:
+  `none | user | role:<name> | unknown`.
+- **Join the call graph to the inventory.** Static endpoints already have
+  `handler = file:line`. If the graph finds a path from that handler to the
+  sink, the candidate gets the endpoint's parsed auth as a first `exposure`
+  value with basis `static_trace`.
+- **Classify the entry.** The entry pattern mixes routes, CLI commands,
+  consumers and tasks. Naming them gives a default `input_control` for each
+  (route: `attacker`; CLI `main`: `operator`; consumer: `unknown`).
+
+Limits: exclude test and mock files from entry seeds, and a `no_path_found` on
+a sparse graph means little. The label is a first value that the agent can
+override with evidence and a runtime proof overrides entirely.
+
+**Level 5, component reachability.**
+
+| Tier | How it is established | Deterministic |
+|---|---|---|
+| `present` | In a manifest or lock file | yes (trivy) |
+| `shipped` | Not a dev or test-only dependency | to be checked per ecosystem |
+| `imported` | First-party code imports the package | yes (search in the pre-pass) |
+| `symbol_called` | The vulnerable function is called | agent, with the call-graph tools |
+| `attacker_reachable` | Called with attacker-controlled input on an exposed path | agent; same facets as above |
+| `proven` | PoC verified | existing PoC contract |
+
+Below `attacker_reachable` with positive evidence it is a practice ("upgrade
+it"); at or above, a vulnerability. Scan mode decides how many CVEs go past
+`imported`: none in quick, critical and high in standard, all in deep.
+
+## Old findings
+
+The mapping runs when reading; stored data is not rewritten.
+
+- `reachability: demonstrated` with a verified PoC maps to
+  `precondition: perimeter`, basis `runtime`.
+- `not_demonstrated` maps to a practice with `precondition: none`, the gap text
+  kept as the reason. This is what the old `dormant` disposition meant.
+- Everything else is `unclassified`.
+
+New filings still write `reachability` for compatibility: `perimeter` gives
+`demonstrated`, anything else `not_demonstrated` with a gap built from the
+closed gates.
+
+## Where it is in the code
+
+| Area | Files |
+|---|---|
+| Facets, kind, proofs, ceiling, tiers (pure) | `strix/report/evidence.py` |
+| Filing and updating | `strix/tools/reporting/tool.py`, `strix/report/state.py` |
+| Derivations | `strix/report/verification.py`, `proof.py`, `axes.py`, `funnel.py` |
+| PoC contract | `strix/report/poc_verify.py` |
+| Validator | `strix/tools/validation/tools.py` |
+| Static | `strix/tools/static_candidates/` (`callgraph*.py`, `components*.py`, `prepass.py`), `strix/tools/endpoints/`, `strix/report/endpoints.py` |
+| Practice re-check gate | `strix/report/coverage.py`, `strix/core/phases.py` |
+| Reports | `strix/report/project_report.py`, `sarif.py`, `writer.py` |
+
+## Implementation notes and limits
+
+- **`--fail-on` by kind applies only when a threshold is given.** With neither
+  `--fail-on` nor `--fail-on-practice`, any finding still exits 2, as before.
+- **Severity.** The filed severity is kept as `latent_severity`;
+  `current_severity` is `info` for a practice and the filed severity otherwise,
+  and the priority score uses the current one. This is the Base versus
+  Environmental split in spirit; Strix does not compute CVSS Temporal or
+  Environmental vectors.
+- **SARIF.** A practice's result level is `note`; the rule's default level is
+  unchanged.
+- **Funnel.** The stages are `attacker_input` and `exposed_surface`. A verified
+  PoC passes both even where a validator said the path was not reached.
+- **Practice re-check.** A validator must record its own facets on any finding
+  filed as a practice, or its verdict is refused: agreeing the weakness exists
+  is not a check of the claim that nobody reaches it. For practices no
+  validator reached (validation off or cut short), a sample must be re-checked
+  by a second agent before the scan finishes
+  (`STRIX_PRACTICE_RECHECK_SAMPLE`, default 3; off in quick, all in deep). Only
+  a validator's `unreached` verdict or another agent's coverage entry naming
+  the finding counts.
+- **A positive proof does not write facets back.** Kind is derived from the
+  proof at read time instead, which has the same effect on reports.
+- **Static join.** `facets_hint` is a starting value shown with the candidate.
+  It is computed once the endpoint inventory exists and refreshed on each
+  listing. A `no_path_found` only produces a weak hint when at least 80% of the
+  file's functions are in the graph.
+- **Component tiers.** `present`, `shipped` and `imported` are deterministic;
+  the higher tiers are the agent's, passed as `component_reach`. Trivy marks
+  dev dependencies for npm, yarn and gradle only; other ecosystems fall back to
+  the manifest, and Go and transitive packages stay `unknown`. Trivy runs at
+  HIGH and CRITICAL, so standard and deep currently deepen the same set.
+- **Calibration rules are prompt text.** The contradiction check (perimeter
+  with operator input) and the evidence requirement for a practice are
+  enforced in code; the other rules rely on the agent and validator.

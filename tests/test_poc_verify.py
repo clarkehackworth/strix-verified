@@ -119,7 +119,10 @@ def test_create_refuses_a_poc_that_does_not_demonstrate() -> None:
     async def runner(_code: str) -> dict[str, Any]:
         return classify_poc_run(3, "STRIX_POC_START\n")
 
-    result = asyncio.run(_do_create(**_create_kwargs(), poc_runner=runner, poc_mode="enforce"))
+    # A local target: an undeclared public address is inferred production, where a
+    # PoC with no STRIX_POC_SAFETY: read_only line is not re-run at all.
+    kwargs = _create_kwargs(target="http://localhost:3000")
+    result = asyncio.run(_do_create(**kwargs, poc_runner=runner, poc_mode="enforce"))
     assert result["success"] is False
     assert result["poc_verification"]["status"] == "not_reproduced"
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from strix.core.sessions import session_write_lock
+from strix.tools.resources import registry as resource_registry
 
 
 if TYPE_CHECKING:
@@ -679,6 +680,9 @@ class AgentCoordinator:
         self, agent_id: str, status: Status | str, *, error: str | None = None
     ) -> None:
         self.statuses[agent_id] = status  # type: ignore[assignment]
+        if status in TERMINAL_STATUSES:
+            # A stopped agent must not keep a browser or an account locked.
+            resource_registry.release_all(agent_id)
         if self.action_approvals is not None:
             if status in TERMINAL_STATUSES:
                 self.action_approvals.block_pending(agent_id)

@@ -6,22 +6,28 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-from strix.config import apply_config_override
+from strix.config import apply_config_override, run_config
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
 from strix.core.phases import resolve_skipped
 from strix.interface import git_state
-from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
+from strix.interface.scan_setup import (
+    attach_context_sources,
+    attach_workspace_mount,
+    build_targets_info,
+)
 from strix.interface.utils import (
     check_mountable_dir,
     collect_local_sources,
     resolve_workspace_files,
     validate_config_file,
 )
+from strix.report.evidence import LIVE_TIERS
 from strix.report.runs import list_run_summaries
 from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
+from strix.tools.resources.registry import RUN_CONFIG_ENV
 
 
 # Severities ``--fail-on`` accepts, most severe first.
@@ -242,7 +248,21 @@ Strix Cloud:
         action="store_true",
         help=(
             "Headless mode only: count only findings the system verified (PoC re-run passed "
-            "and/or an independent validator confirmed) toward exit 2. Combines with --fail-on."
+            "against current code and/or an independent validator confirmed; a dependency once "
+            "shown attacker-reachable) toward exit 2. Combines with --fail-on."
+        ),
+    )
+    parser.add_argument(
+        "--fail-on-practice",
+        dest="fail_on_practice",
+        type=str.lower,
+        choices=FAIL_ON_SEVERITIES,
+        default=None,
+        metavar="SEVERITY",
+        help=(
+            "Headless mode only: also exit 2 for a practice (a real weakness that is not "
+            "exploitable now) at or above this severity. By default --fail-on counts "
+            "vulnerabilities, exposed secrets and unclassified findings, and no practice."
         ),
     )
 
@@ -296,6 +316,46 @@ Strix Cloud:
         type=str,
         metavar="PATH",
         help="Path to an MCP servers JSON file to use instead of ~/.strix/mcp-servers.json.",
+    )
+
+    parser.add_argument(
+        "--run-config",
+        type=str,
+        metavar="PATH",
+        help="Path to a run config (JSON): the project's assets and their environments "
+        "(local, dev, staging, production), read-only context sources, test identities, and "
+        "the browsers, APIs or commands agents must lease before use. Default: "
+        "./strix.run.json when it exists. See docs: advanced/environments, "
+        "advanced/credentialed-testing.",
+    )
+
+    parser.add_argument(
+        "--env",
+        dest="env",
+        type=str.lower,
+        choices=LIVE_TIERS,
+        default=None,
+        metavar="TIER",
+        help="What the run's live target is: local, dev, staging or production. Declares the "
+        "tier of a live target the run config does not name (otherwise it is inferred from "
+        "the URL), and, with no --target, picks that environment of the run config's assets "
+        "as the target. staging and production run restricted.",
+    )
+
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Dry run: print what would be sent to each live environment (its tier, the "
+        "restrictions in force, the prior findings to re-test with each PoC's safety class, "
+        "the identities and resources declared) and exit. Sends nothing and starts neither "
+        "a sandbox nor a model.",
+    )
+
+    parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="With --plan: print the plan as JSON.",
     )
 
     parser.add_argument(
@@ -409,6 +469,25 @@ Strix Cloud:
         # setting it here makes the flag win over the default location.
         os.environ["STRIX_MCP_CONFIG"] = str(mcp_config_path)
 
+    # The runner reads both back from the environment, as it does the MCP config.
+    run_config_path = run_config.discover(args.run_config)
+    declared: dict[str, Any] = {}
+    if run_config_path:
+        try:
+            declared = run_config.load(run_config_path)
+        except ValueError as exc:
+            parser.error(f"--run-config: {exc}")
+        os.environ[RUN_CONFIG_ENV] = str(Path(run_config_path).expanduser().resolve())
+    tier = args.env or os.environ.get(run_config.TIER_ENV, "").strip().lower() or None
+    if tier and tier not in LIVE_TIERS:
+        parser.error(f"{run_config.TIER_ENV}: must be one of {', '.join(LIVE_TIERS)}")
+    if tier:
+        os.environ[run_config.TIER_ENV] = tier
+    args.env = tier
+    run_config.configure(declared, tier_override=tier)
+    if declared.get("project") and not getattr(args, "project", None):
+        args.project = str(declared["project"])
+
     # The skill registry reads this env var on every lookup, so writing the flag
     # into it (ahead of any entries the user already set) is enough to register.
     if args.skills_dir:
@@ -431,7 +510,11 @@ Strix Cloud:
     if args.mcp_exclude:
         os.environ["STRIX_MCP_EXCLUDE"] = ",".join(args.mcp_exclude)
 
-    if (args.fail_on or args.fail_on_verified) and not args.non_interactive and terminal_attached():
+    if (
+        (args.fail_on or args.fail_on_verified or args.fail_on_practice)
+        and not args.non_interactive
+        and terminal_attached()
+    ):
         # Without a terminal main() switches to headless anyway, so the
         # flag is only out of place when the TUI would actually open.
         parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
@@ -486,7 +569,17 @@ Strix Cloud:
         except ResumeError as exc:
             parser.error(str(exc))
     else:
+        if not args.target and not args.target_list and declared.get("assets"):
+            # No target named: the run config's assets are the targets.
+            try:
+                args.target = run_config.asset_targets(
+                    declared, tier, run_config.base_dir(run_config_path)
+                )
+            except ValueError as exc:
+                parser.error(str(exc))
         if not args.target and not args.target_list:
+            if getattr(args, "plan", False):
+                parser.error("--plan needs a target: -t/--target, or assets in the run config")
             if args.non_interactive:
                 parser.error(
                     "the following arguments are required: -t/--target or --target-list "
@@ -503,6 +596,9 @@ Strix Cloud:
         except ValueError as e:
             parser.error(str(e))
 
+    # Refused before anything starts: nothing has been sent yet.
+    if problem := run_config.start_problem(run_config.environment_records(args.targets_info)):
+        parser.error(problem)
     return args
 
 
@@ -564,6 +660,12 @@ def load_resume_state(args: argparse.Namespace) -> None:
         raise ResumeError(f"--resume {args.resume}: run.json unreadable: {exc}") from exc
 
     args.targets_info = state.get("targets_info") or []
+    recorded_tier = state.get("env_tier")
+    if recorded_tier in LIVE_TIERS and not getattr(args, "env", None):
+        # The run was started with --env: its targets keep the tier it declared.
+        args.env = recorded_tier
+        os.environ[run_config.TIER_ENV] = recorded_tier
+        run_config.configure(run_config.current(), tier_override=recorded_tier)
     if not getattr(args, "budget_explicit", False):
         persisted_budget = state.get("max_budget_usd")
         if isinstance(persisted_budget, int | float) and persisted_budget > 0:
@@ -633,6 +735,7 @@ def load_resume_state(args: argparse.Namespace) -> None:
                 f"is missing. Restore it before resuming, or start a fresh run."
             )
         attach_workspace_mount(args)
+    attach_context_sources(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
     persisted_scan_mode = state.get("scan_mode")

@@ -1,0 +1,191 @@
+---
+title: "Validation Levels"
+description: "The ladder from a static candidate to a production proof, what Strix records at each level, and the architecture decisions behind it"
+---
+
+A security finding can be validated to very different depths. "The scanner
+matched a pattern" and "we exploited it in production as a low-privilege user"
+are both called a finding. This page names the levels, says what Strix does at
+each one today, and records the design for closing the gaps.
+
+It is the hub for three detail pages:
+
+- [Evidence model](/advanced/evidence-model): vulnerability, exposed, practice (levels 2 to 7).
+- [Environments and deployment](/advanced/environments): local, dev, staging, production, and the infrastructure behind them (levels 4, 8, 9, 10).
+- [Credentialed testing](/advanced/credentialed-testing): identities, browsers, leases and sessions.
+
+[Scanning & Verification Architecture](/advanced/architecture) is organised
+around this ladder: it shows which stage of a scan produces each level's
+evidence, and how every grade is derived from it in one place.
+
+<Note>
+The architecture on these pages is implemented. Each page ends with an
+**Implementation notes and limits** section: read it before relying on a
+feature, because several pieces are built but not yet exercised against a real
+deployment, and a few are weaker than the design they came from.
+</Note>
+
+## The ladder
+
+| # | Level | Question it answers | Evidence |
+|---|---|---|---|
+| 0 | Candidate | Did a tool flag something? | Static pre-pass (opengrep, gitleaks, trivy) |
+| 1 | Local | Is the code weak, looking at one file? | Intra-file taint, agent reading the function |
+| 2 | Source to sink | Does data flow from an input to the weak code across files? | Call graph plus an agent trace |
+| 3 | Entry point | Is that input one an attacker controls, on a surface they can touch? | Call graph joined to the endpoint inventory |
+| 4 | Configuration and deployment | Is the path open as the application is actually configured and deployed? | Feature flags, route mounts, network boundaries, the infrastructure repository |
+| 5 | Component reachability | Is the vulnerable part of a dependency actually used, and is the path to it open? | Manifest scope, imports, call graph, level-4 gates |
+| 6 | Runtime trigger | Does it fire against a running instance? | PoC re-run by the system |
+| 7 | Impact with control | Does it fire *and* differ from a benign control, from an attacker's position? | PoC contract with a control case |
+| 8 | Independent reproduction | Does a second party with no shared context agree? | Validator agent |
+| 9 | Staging | Does it hold against a production-like deployment? | Re-test against the staging deployment |
+| 10 | Production | Does it hold against the real thing? | Re-test restricted to read-only PoCs |
+
+Dimensions that cut across the ladder rather than extending it: stability (does
+it reproduce every time), age (was the proof against the current build),
+negative validation (was a "not vulnerable" checked as carefully as a
+"vulnerable"), chaining (does one finding unlock another), and detection
+(would monitoring see the exploit). Chaining and detection are out of scope.
+
+## Where Strix is on each level
+
+| # | Level | What Strix does | Limit |
+|---|---|---|---|
+| 0 | Candidate | Pre-pass seeds candidate rows (code, secrets, dependencies, and infrastructure misconfigurations from `trivy config`) that must each be closed. | Misconfiguration checks confirmed offline for Dockerfiles only. |
+| 1 | Local | Intra-file taint and agent reading. | |
+| 2 | Source to sink | The call graph labels each candidate with a reach result, the entry it found and the entry's class (route, CLI, consumer, task). Test files are never entries. | Inline arrow handlers are not in the graph. |
+| 3 | Entry point | Facets on every finding: `input_control` and `exposure`. A static first value (`facets_hint`) comes from joining the call graph to the endpoint inventory's parsed auth. | Auth applied at a mount, globally or on a class is `unknown`. |
+| 4 | Configuration | `gates[]` on the finding; a deployment model the agent builds from an infrastructure repository; per-environment kind. | The model is agent-written, with no deterministic extractors. |
+| 5 | Component | Dependency candidates get scope (dev or shipped), import sites and a `component_reach` tier; kind follows the tier, and a closed level-4 gate caps it at practice. | "Not imported" is only asserted for JS, Go and Rust. |
+| 6 | Runtime trigger | PoC re-run recorded as a signed proof with environment, commit, position and safety. | |
+| 7 | Impact with control | PoC contract with control case, plus `STRIX_POC_POSITION` and `STRIX_POC_SAFETY`. | |
+| 8 | Independent | Validators answer weakness, reach and facets separately. Real-but-unreached has its own verdict, `unreached`. | |
+| 9 | Staging | Tier declared or inferred, proof recorded per environment, one identity across environments through assets. | Live-only runs (no git source) are not consolidated across runs. |
+| 10 | Production | Restricted mode: read-only PoC re-runs, approvals on, egress allowlist, cleanup gate, authorization required. | Needs a rebuilt sandbox image; raw scans are unavailable. |
+
+## Three axes
+
+Two fields (`reachability` and the PoC status) used to carry several different
+questions. They are now three independent axes, each a pure
+function of facts recorded on the finding:
+
+| Axis | Question | Values |
+|---|---|---|
+| **Kind** | Exploitable now, or only if something else changes? | `vulnerability`, `exposed`, `practice`, `unclassified` |
+| **Fidelity** | How well is it proven? | The existing ladder in `strix/report/proof.py`, plus a ceiling per finding |
+| **Environment** | Where was it proven, and against which build? | A signed proof per environment, bound to a commit |
+
+A finding is then described as, for example, "vulnerability, verified PoC,
+proven in staging at `a1b2c3d`, not yet tested in production" instead of
+"demonstrated".
+
+## Principles
+
+Each of these was adopted after a measured failure in earlier assessment work.
+
+| # | Principle | Consequence |
+|---|---|---|
+| P1 | **Whether code is weak and whether it can be reached are separate questions.** Reachability sets urgency. It never decides whether the weakness is real. | A practice is a risk class, not a weaker truth. A real weakness with no path is never filed as refuted. |
+| P2 | **Reachability is temporary.** Unreachable today can be reachable after the next refactor or config change. | A practice records what would expose it and is reopened when those files change. |
+| P3 | **Live evidence is signed.** A positive live result proves the finding. A negative one lowers urgency for that environment and nothing else. | "Did not reproduce in staging" never downgrades a finding proven elsewhere. |
+| P4 | **A proof describes the code it ran against.** | Every proof records a commit. A live target declares its deployed ref. |
+| P5 | **Not every finding can be proven at every level.** | Each finding has a proof ceiling. At the ceiling means complete, not under-proven. |
+| P6 | **Some findings are proven by existing.** A committed credential has nothing to trigger. | The `exposed` kind, with inspection as its proof. |
+| P7 | **Store the facts, decide the cut when rendering.** | Facets are stored. Kind, report sections and `--fail-on` are derived at report time. Nothing is dropped, only sectioned. |
+| P8 | **A run that did not complete cleanly is not a negative.** | An expired session, a sign-in page or a timeout is never "did not reproduce". |
+| P9 | **An account is one lock.** Its password, a browser signed in to it and session tokens taken from that browser are the same access. | All three are reached only through the identity's lease. |
+
+## The five pieces of work
+
+| # | Work | Levels | Page |
+|---|---|---|---|
+| 1 | **Evidence model.** Facets for attacker control and exposure, a precondition class, named gates. Kind is computed. | 3, 4, 5, 7 | [Evidence model](/advanced/evidence-model) |
+| 2 | **Assets, environments and the run config.** A JSON run file. The tier is inferred from the URL unless declared, and reports say which. | 8, 9, 10 | [Environments](/advanced/environments) |
+| 3 | **Identities, browsers and leases.** Credentialed and cross-account testing. | 6 to 10 | [Credentialed testing](/advanced/credentialed-testing) |
+| 4 | **Static upgrades.** The call-graph label, the join to the endpoint inventory, dependency tiers. | 2, 3, 5 | [Evidence model](/advanced/evidence-model#static-upgrades) |
+| 5 | **Deployment model.** Infrastructure repository as context, an agent-written `deployment.json`, read-only cloud access over MCP. | 4 | [Environments](/advanced/environments#deployment-model) |
+
+```mermaid
+flowchart LR
+    subgraph Recorded on the finding
+      F["Facets<br/>input_control, exposure,<br/>precondition, gates[]"]
+      P["proofs[]<br/>environment, commit,<br/>position, safety, result"]
+    end
+    S["Static: call graph +<br/>endpoint inventory"] --> F
+    D["Deployment model<br/>(infra repo, cloud)"] --> F
+    V["Validator"] --> F
+    R["PoC re-run"] --> P
+    L["Leased identity<br/>or browser"] --> R
+    P -->|positive, basis runtime| F
+    F --> K["Kind"]
+    P --> E["Proven in"]
+    F --> C["Proof ceiling"]
+    K --> REP["Report sections,<br/>--fail-on, SARIF, funnel"]
+    E --> REP
+    C --> REP
+```
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Session tokens stand in for the account's credentials and are held under the identity's lease. A dead session is renewed, never treated as a negative result. | Two agents in one account sign each other out and change each other's state. |
+| 2 | Browsers and other guarded resources are reachable by MCP, by HTTP API and by host command. | Tools differ; the lease is the common part. |
+| 3 | Lease coordination lives in Strix, enforced at the tool call. | Every Strix agent looks like one caller to an external gateway. |
+| 4 | Three kinds (`vulnerability`, `exposed`, `practice`) plus `unclassified`. | Committed secrets are neither unproven nor practices. |
+| 5 | `unclassified` counts toward `--fail-on`. | Unknown is not practice. |
+| 6 | The tier is inferred from the URL and can be declared; the report prints which. A tier that is restricted by inference stays restricted until declared. | Guessing production too often only makes a run more careful; guessing it in a report overstates the result. |
+| 7 | Four tiers: `local`, `dev`, `staging`, `production`. | A shared dev environment at an unknown commit is weaker evidence than a local one at a known commit. |
+| 8 | Findings are identified by asset name when the run config declares one. | One finding, one identity, across environments. |
+| 9 | Egress allowlist for restricted tiers. | Scope as a control rather than a prompt. |
+| 10 | Acting as an identity defaults to going through the browser or gateway; taking the session out is opt-in per identity. | The session otherwise reaches the sandbox and the model provider. |
+| 11 | Validators hold no leases. A credentialed finding is judged from captured exchanges. | A validator must not disturb a signed-in session another agent is using. |
+
+## Gaps that were closed, and what remains
+
+| Was | Now |
+|---|---|
+| A real but unreached weakness was listed as refuted. | Validators record `unreached`; `refuted` requires that the weakness itself is wrong. Reports section by kind, so an unreached finding is a practice. Old records (refuted with the claim marked correct) are read the same way. |
+| Credentials were written to artifacts as typed. | Known secret values (run-config `secret_env` values, passwords handed out, stored sessions, expanded header values) are replaced with `[redacted]` in every artifact, log and telemetry payload Strix writes. Credentials typed into the instruction text are detected and redacted in `run.json`. **Kept unredacted, owner-only, because resume needs them:** the agent session database and `.state/instruction.json` in the run directory. Never share a run's `.state/` folder. |
+| The fingerprint contained the target URL. | It uses the asset name when one is declared, with an alias to the old fingerprint. |
+| The static reach label was unused. | It feeds `facets_hint` on candidates. No gate reads the hint directly; the agent's and validator's facets do. |
+| Endpoint `auth` was free text. | `auth_parsed` sits beside it. |
+| Dependency scope was not read. | Scope, imports and `component_reach` per candidate. |
+| Action approvals knew nothing about the environment. | On by default for restricted tiers; the judge is told the tier. |
+| Scope enforcement was narrow. | Egress allowlist for restricted tiers, covering subdomains, loaded from the host into a sandbox that lacks the capabilities to remove or bypass it, and refusing to start if it cannot be applied. **Residual:** DNS tunnelling, and any port on an allowed address. |
+
+## Measuring it
+
+A classification that is not measured drifts. The instrument is in the
+repository:
+
+- **`benchmarks/kind-fixture/`** is a small deliberately vulnerable application
+  built from matched pairs: the same weakness once fed by a request and once
+  by config, once mounted and once behind a flag that is off in production and
+  on in staging, once open and once admin-only, and so on, with an
+  infrastructure directory and a run config. `ground_truth.json` gives the
+  expected kind and facets of each of its 22 cases. Its tests exploit every
+  vulnerable member and show every gated member is closed, so the ground truth
+  is checked, not asserted.
+- **`python -m strix.bench.kind_accuracy RUN...`** scores finished runs against
+  it: a confusion matrix, the two rates that matter ("vulnerabilities called
+  practices" and "practices called vulnerabilities"), per-facet accuracy and
+  pair consistency. Recall is reported separately from classification.
+
+Single runs are noisy. Score at least two (`strix corroborate -k`), or a prompt
+change will look like signal. See `benchmarks/kind-fixture/README.md`.
+
+## Implementation notes and limits
+
+- **Not measured yet.** The benchmark exists but no scan has been scored with
+  it, so how often an agent calls a vulnerability a practice, or the reverse,
+  is still unknown. The prompt baseline was re-recorded with a note saying so.
+- **Behaviour change for plain scans.** A public URL with no declared tier is
+  `production (inferred)`. It runs restricted: only PoCs that declare
+  `STRIX_POC_SAFETY: read_only` are re-run by the system, and action approvals
+  are on. Declare the tier (`--env staging`, or the run config) to change that.
+- **Unverified against real systems:** a complete scan under the egress
+  allowlist, the version probe, read-only handling of copied (not
+  bind-mounted) context sources, any real browser gateway, marker-header
+  attribution against a live proxy, and trivy misconfiguration checks for
+  Terraform.

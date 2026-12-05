@@ -18,6 +18,11 @@ from itertools import zip_longest
 from typing import Any
 
 from strix.report.writer import atomic_write_text
+from strix.tools.static_candidates.components import (
+    annotate_components,
+    merge_scope,
+    trivy_scope,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -46,12 +51,23 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 fi
 # Installed packages and vendored example apps duplicate the lockfiles and
 # bury the hits that matter; the lockfiles at the project roots cover them.
+# Dev dependencies are listed too, each marked `Dev` on its package entry, so
+# dev-versus-shipped is read from the report instead of being dropped unseen.
 trivy fs --scanners vuln --severity HIGH,CRITICAL --timeout 30m --offline-scan \
+  --include-dev-deps --list-all-pkgs \
   --skip-dirs '**/node_modules' --skip-dirs '**/.venv' --skip-dirs '**/venv' \
   --skip-dirs '**/site-packages' --skip-dirs '**/Pods' --skip-dirs '**/vendor/bundle' \
   --format json --output "$art/trivy-fs.json" . >/dev/null 2>"$art/trivy.log" &
+# Misconfiguration checks (Dockerfile, Kubernetes, Terraform, ...), best effort:
+# a separate run so its failure cannot take the vulnerability scan with it.
+# --skip-check-update keeps it to the checks embedded in the binary, which need
+# no network and no policy cache.
+trivy config --skip-check-update --severity HIGH,CRITICAL --timeout 15m \
+  --skip-dirs '**/node_modules' --skip-dirs '**/.venv' --skip-dirs '**/venv' \
+  --skip-dirs '**/site-packages' --skip-dirs '**/Pods' --skip-dirs '**/vendor/bundle' \
+  --format json --output "$art/trivy-config.json" . >/dev/null 2>"$art/trivy-config.log" &
 wait
-for f in opengrep gitleaks gitleaks-history trivy-fs; do
+for f in opengrep gitleaks gitleaks-history trivy-fs trivy-config; do
   printf '===%s===\n' "$f"; cat "$art/$f.json" 2>/dev/null; printf '\n'
 done
 """
@@ -120,11 +136,56 @@ def _add_history_leaks(
             commits.append(commit)
 
 
+def _add_misconfigurations(report: Any, add: Any) -> None:
+    """Candidates of class ``misconfiguration`` from ``trivy config``, one per (check, file).
+
+    Anything that is not the expected report (scanner missing, crashed, no
+    checks available) yields nothing: this scanner is best effort.
+    """
+    results = report.get("Results") if isinstance(report, dict) else None
+    for result in results if isinstance(results, list) else []:
+        if not isinstance(result, dict):
+            continue
+        target = str(result.get("Target") or "")
+        found = result.get("Misconfigurations")
+        for m in found if isinstance(found, list) else []:
+            if not isinstance(m, dict) or str(m.get("Status") or "FAIL").upper() != "FAIL":
+                continue
+            cause = m.get("CauseMetadata")
+            line = cause.get("StartLine") if isinstance(cause, dict) else None
+            title = str(m.get("Title") or "misconfiguration")
+            detail = str(m.get("Message") or "")
+            add(
+                "trivy-config",
+                str(m.get("ID") or m.get("AVDID") or "misconfiguration"),
+                target,
+                line if isinstance(line, int) and line > 0 else None,
+                severity=str(m.get("Severity") or "medium").lower(),
+                message=(f"{title}: {detail}" if detail else title)[:300],
+                title=title[:200],
+                config_type=str(result.get("Type") or ""),
+                **{"class": "misconfiguration"},
+            )
+
+
+def _trivy_packages(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The result's package list by id, present when trivy ran with ``--list-all-pkgs``."""
+    packages: dict[str, dict[str, Any]] = {}
+    listed = result.get("Packages")
+    for package in listed if isinstance(listed, list) else []:
+        if isinstance(package, dict):
+            name = f"{package.get('Name')}@{package.get('Version')}"
+            packages[str(package.get("ID") or name)] = package
+            packages.setdefault(name, package)
+    return packages
+
+
 def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[str, Any]]:
     """Group raw tool output into candidates. Pure, so it is testable without a sandbox.
 
     opengrep hits group by (rule, file); gitleaks by (rule, file); trivy by
-    package and version. INFO-level opengrep hits are dropped as noise.
+    package and version; trivy misconfigurations by (check, file). INFO-level
+    opengrep hits are dropped as noise.
     """
     grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
 
@@ -178,13 +239,30 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
     # question (is the vulnerable code reachable?) is the same for each copy.
     for result in (outputs.get("trivy-fs") or {}).get("Results") or []:
         target = str(result.get("Target") or "")
+        result_type = str(result.get("Type") or "")
+        packages = _trivy_packages(result)
         for v in result.get("Vulnerabilities") or []:
             pkg = f"{v.get('PkgName')}@{v.get('InstalledVersion')}"
             key = ("trivy", pkg, "")
             severity = str(v.get("Severity") or "high").lower()
             if key not in grouped:
-                add("trivy", pkg, "", None, severity=severity, manifests=[])
+                add(
+                    "trivy",
+                    pkg,
+                    "",
+                    None,
+                    severity=severity,
+                    manifests=[],
+                    package=str(v.get("PkgName") or ""),
+                    ecosystem=result_type,
+                )
             cand = grouped[key]
+            listed = packages.get(str(v.get("PkgID") or pkg)) or packages.get(pkg)
+            cand["scope"] = merge_scope(cand.get("scope"), trivy_scope(result_type, listed))
+            relationship = str((listed or {}).get("Relationship") or "")
+            # Direct in any manifest is direct: that is the one first-party code can import.
+            if relationship and cand.get("relationship") != "direct":
+                cand["relationship"] = relationship
             if _SEVERITY_RANK.get(severity, 3) < _SEVERITY_RANK.get(cand["severity"], 3):
                 cand["severity"] = severity
             if target and target not in cand["manifests"]:
@@ -196,6 +274,8 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
             if vid and vid not in ids:
                 ids.append(vid)
             cand["message"] = f"{pkg} has known advisories: {', '.join(ids[:8])}"
+
+    _add_misconfigurations(outputs.get("trivy-config"), add)
 
     return sorted(
         grouped.values(),
@@ -268,6 +348,7 @@ async def run_static_prepass(
         for candidate in candidates:
             candidate["repo"] = source.get("identity") or root
         await _attach_hashes(session, root, candidates)
+        await annotate_components(session, root, candidates)
         graph_path = source.get("graph_path")
         if graph_path:
             from strix.tools.static_candidates.callgraph import label_candidates
@@ -295,6 +376,8 @@ def order_for_cap(found: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]
     """
     code = [c for c in found if c.get("tool") not in SCA_TOOLS]
     sca = [c for c in found if c.get("tool") in SCA_TOOLS]
+    # Within the dependency share, what ships goes before dev-only packages.
+    sca.sort(key=lambda c: c.get("scope") == "dev")
     sca_slots = max(int(cap * SCA_CAP_SHARE), 1) if sca else 0
     sca_take = min(len(sca), max(sca_slots, cap - len(code)))
     code_take = min(len(code), cap - sca_take)

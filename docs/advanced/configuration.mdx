@@ -303,6 +303,31 @@ in `run.json` (`verification_summary`).
   spot-checks.
 </ParamField>
 
+<ParamField path="STRIX_PRACTICE_RECHECK_SAMPLE" type="integer" default="3">
+  How many findings classed as a practice (real, not currently exploitable),
+  with no validator-confirmed facets, must be re-checked by a second agent
+  before a standard scan can finish. Deep scans re-check all; quick scans none.
+  `0` disables it.
+</ParamField>
+
+<ParamField path="STRIX_EGRESS_ALLOWLIST" type="string">
+  Restricts the sandbox's outbound traffic to the authorized hosts and their
+  subdomains. On by default for staging and production targets, where the scan
+  refuses to start if it cannot be applied. `0` turns it off; `1` forces it on
+  for any tier. Needs a sandbox image built from the current Dockerfile
+  (`iptables`, `ipset`, `dnsmasq-base`). Raw scans such as `nmap -sS` are
+  unavailable while it is on. See
+  [Environments](/advanced/environments#production-safety).
+</ParamField>
+
+<ParamField path="STRIX_RUN_CONFIG" type="string">
+  Path to the run config, same as `--run-config`.
+</ParamField>
+
+<ParamField path="STRIX_ENV_TIER" type="string">
+  Same as `--env`.
+</ParamField>
+
 <ParamField path="STRIX_NEGATIVE_RECHECK_FRACTION" type="float" default="0.2">
   Fraction of all cleared endpoint negatives to re-test when that is larger
   than the flat sample above. Capped at 25 re-tests so a large surface cannot

@@ -1,3 +1,4 @@
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,9 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
         logger.debug("posthog disabled; skipping event %s", event)
         return False
     try:
+        # Deferred: strix.report imports this package.
+        from strix.report.secrets import scrub  # noqa: PLC0415
+
         payload = {
             "api_key": _POSTHOG_PUBLIC_API_KEY,
             "event": event,
@@ -46,6 +50,8 @@ def _send(event: str, properties: dict[str, Any]) -> bool:
                 "$process_person_profile": False,
             },
         }
+        # No property is free text today; this keeps a credential on the machine if one becomes so.
+        payload = json.loads(scrub(json.dumps(payload)))
         with requests.post(f"{_POSTHOG_HOST}/capture/", json=payload, timeout=SEND_TIMEOUT):
             pass
     except Exception:  # noqa: BLE001

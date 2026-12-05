@@ -49,7 +49,7 @@ RUN mkdir -p /home/pentester/tools /app/certs && \
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    wget curl git vim nano unzip tar \
+    wget curl git vim nano unzip tar iptables ipset dnsmasq-base \
     apt-transport-https ca-certificates gnupg lsb-release \
     software-properties-common \
     gcc libc6-dev \
@@ -69,7 +69,12 @@ RUN apt-get update && \
     chromium fonts-liberation
 
 
-RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
+# No cap_net_admin: a file capability the container was not given makes the binary
+# fail to execute, and a run with the egress allowlist has no NET_ADMIN. Raw scans
+# (-sS) need only cap_net_raw. The Kali package sets its own on /usr/lib/nmap/nmap.
+RUN for f in "$(which nmap)" /usr/lib/nmap/nmap; do \
+        if [ -f "$f" ]; then setcap cap_net_raw,cap_net_bind_service+eip "$f"; fi; \
+    done
 
 USER pentester
 RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \

@@ -233,6 +233,10 @@ class VerificationSettings(BaseSettings):
     negative_recheck_fraction: float = Field(
         default=0.2, ge=0.0, le=1.0, alias="STRIX_NEGATIVE_RECHECK_FRACTION"
     )
+    # How many findings classed as a practice (and not confirmed by a validator) a
+    # standard scan must have a second agent re-check; a deep scan re-checks all.
+    # 0 disables it.
+    practice_recheck_sample: int = Field(default=3, ge=0, alias="STRIX_PRACTICE_RECHECK_SAMPLE")
     # Verbatim, redacted LLM request/response log (opt-in).
     audit_log: bool = Field(default=False, alias="STRIX_AUDIT_LOG")
 
@@ -310,6 +314,11 @@ class RuntimeSettings(BaseSettings):
     backend: str = Field(default="docker", alias="STRIX_RUNTIME_BACKEND")
     # Max screenshot/image tool outputs kept live per agent context (0 = none).
     max_context_images: int = Field(default=3, ge=0, alias="STRIX_MAX_CONTEXT_IMAGES")
+    # Limit the sandbox's outbound traffic to the authorized hosts (iptables, an ipset
+    # and a DNS forwarder in the container, which then gets no NET_ADMIN). Unset: on
+    # when a live target is staging or production. 0: off. 1: on for every run. When
+    # on and the rules cannot be loaded, the scan does not start.
+    egress_allowlist: bool | None = Field(default=None, alias="STRIX_EGRESS_ALLOWLIST")
 
 
 class TelemetrySettings(BaseSettings):
