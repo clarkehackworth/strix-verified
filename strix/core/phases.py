@@ -338,8 +338,9 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912
     if seeds:
         failures.append(
             f"{len(seeds)} seeded review target(s) are still open: {_listed(seeds)}. The system "
-            "opened one coverage row per dependency manifest and per weak-crypto sink found in "
-            "source, so these classes are accounted for per artifact, not cleared by one row. "
+            "opened one coverage row per dependency manifest, weak-crypto sink, CI workflow, "
+            "technique sink and security mode it found, so these classes are accounted for per "
+            "artifact, not cleared by one row. "
             "Review each and move it with update_coverage (reported / ruled_out / "
             "not_applicable with the reason)."
         )

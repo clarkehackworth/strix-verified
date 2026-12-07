@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from itertools import zip_longest
 from typing import Any
 
@@ -58,6 +59,19 @@ trivy fs --scanners vuln --severity HIGH,CRITICAL --timeout 30m --offline-scan \
   --skip-dirs '**/node_modules' --skip-dirs '**/.venv' --skip-dirs '**/venv' \
   --skip-dirs '**/site-packages' --skip-dirs '**/Pods' --skip-dirs '**/vendor/bundle' \
   --format json --output "$art/trivy-fs.json" . >/dev/null 2>"$art/trivy.log" &
+# trivy fs reads versions from lockfiles only. A Node project that ships none
+# (`.npmrc package-lock=false`) yields zero results, which reads as "clean".
+# Then the installed tree is the only record of what ships: rootfs mode parses
+# node_modules/*/package.json, so scan that instead of skipping it.
+if [ -n "$(find . -path '*/node_modules' -prune -o -name package.json -print 2>/dev/null \
+       | head -n 1)" ] \
+  && [ -z "$(find . -path '*/node_modules' -prune -o \( -name package-lock.json \
+       -o -name npm-shrinkwrap.json -o -name yarn.lock -o -name pnpm-lock.yaml \) -print \
+       2>/dev/null | head -n 1)" ]; then
+  trivy rootfs --scanners vuln --severity HIGH,CRITICAL --timeout 30m --offline-scan \
+    --list-all-pkgs --skip-dirs '**/.venv' --skip-dirs '**/venv' \
+    --format json --output "$art/trivy-rootfs.json" . >/dev/null 2>"$art/trivy-rootfs.log" &
+fi
 # Misconfiguration checks (Dockerfile, Kubernetes, Terraform, ...), best effort:
 # a separate run so its failure cannot take the vulnerability scan with it.
 # --skip-check-update keeps it to the checks embedded in the binary, which need
@@ -67,7 +81,7 @@ trivy config --skip-check-update --severity HIGH,CRITICAL --timeout 15m \
   --skip-dirs '**/site-packages' --skip-dirs '**/Pods' --skip-dirs '**/vendor/bundle' \
   --format json --output "$art/trivy-config.json" . >/dev/null 2>"$art/trivy-config.log" &
 wait
-for f in opengrep gitleaks gitleaks-history trivy-fs trivy-config; do
+for f in opengrep gitleaks gitleaks-history trivy-fs trivy-rootfs trivy-config; do
   printf '===%s===\n' "$f"; cat "$art/$f.json" 2>/dev/null; printf '\n'
 done
 """
@@ -237,7 +251,12 @@ def candidates_from_outputs(outputs: dict[str, Any], *, root: str) -> list[dict[
 
     # One candidate per package version, however many manifests pin it: the
     # question (is the vulnerable code reachable?) is the same for each copy.
-    for result in (outputs.get("trivy-fs") or {}).get("Results") or []:
+    # rootfs results exist only when the tree has no lockfile (see the script).
+    trivy_results = [
+        *((outputs.get("trivy-fs") or {}).get("Results") or []),
+        *((outputs.get("trivy-rootfs") or {}).get("Results") or []),
+    ]
+    for result in trivy_results:
         target = str(result.get("Target") or "")
         result_type = str(result.get("Type") or "")
         packages = _trivy_packages(result)
@@ -374,16 +393,45 @@ def order_for_cap(found: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]
     over; a share neither side uses goes to the other. Order within each side
     is kept, and everything is returned, so the over-cap count stays true.
     """
-    code = [c for c in found if c.get("tool") not in SCA_TOOLS]
+    code = [c for c in found if c.get("tool") not in SCA_TOOLS | CONFIG_TOOLS]
     sca = [c for c in found if c.get("tool") in SCA_TOOLS]
+    config = [c for c in found if c.get("tool") in CONFIG_TOOLS]
     # Within the dependency share, what ships goes before dev-only packages.
     sca.sort(key=lambda c: c.get("scope") == "dev")
-    sca_slots = max(int(cap * SCA_CAP_SHARE), 1) if sca else 0
-    sca_take = min(len(sca), max(sca_slots, cap - len(code)))
-    code_take = min(len(code), cap - sca_take)
-    head = code[:code_take] + sca[:sca_take]
-    head.sort(key=lambda c: _SEVERITY_RANK.get(c.get("severity", ""), 3))
-    return head + code[code_take:] + sca[sca_take:]
+    # Sample/fixture files and best-practice rules give way to real sinks of any
+    # severity: a HIGH IaC check on a sample .tf must not push out a code sink.
+    code.sort(key=is_low_signal)
+    config.sort(key=is_low_signal)
+    sca_take = min(len(sca), max(int(cap * SCA_CAP_SHARE), 1)) if sca else 0
+    config_take = min(len(config), max(int(cap * CONFIG_CAP_SHARE), 1)) if config else 0
+    code_take = min(len(code), cap - sca_take - config_take)
+    # A share one side leaves unused goes to the others, dependencies first.
+    spare = cap - code_take - sca_take - config_take
+    extra = min(spare, len(sca) - sca_take)
+    sca_take += extra
+    config_take += min(spare - extra, len(config) - config_take)
+    head = code[:code_take] + sca[:sca_take] + config[:config_take]
+    head.sort(key=lambda c: (is_low_signal(c), _SEVERITY_RANK.get(c.get("severity", ""), 3)))
+    return head + code[code_take:] + sca[sca_take:] + config[config_take:]
+
+
+#: Configuration scanners: many near-duplicate hits per IaC file, rarely the bug.
+CONFIG_TOOLS = frozenset({"trivy-config"})
+#: Share of the ledger cap configuration hits may take while code hits are left over.
+CONFIG_CAP_SHARE = 0.1
+#: Paths holding samples, fixtures or docs rather than code that runs.
+_LOW_SIGNAL_PATH = re.compile(
+    r"(^|/)(codefixes|examples?|samples?|fixtures?|tests?|__tests__|specs?|docs?|demo)(/|$)",
+    re.IGNORECASE,
+)
+
+
+def is_low_signal(candidate: dict[str, Any]) -> bool:
+    """A best-practice rule, or a hit in sample/fixture/test/doc code."""
+    rule = str(candidate.get("rule") or "")
+    return ".best-practice." in rule or bool(
+        _LOW_SIGNAL_PATH.search(str(candidate.get("file") or ""))
+    )
 
 
 def merge_by_severity(per_source: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:

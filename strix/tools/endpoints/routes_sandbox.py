@@ -448,6 +448,72 @@ CRYPTO_SINKS = (
 )
 
 
+# Sinks of technique classes a single class row hides (fix for runs that never
+# tried them): each hit becomes its own coverage row. (pattern, kind, risk area)
+TECHNIQUE_SINKS = (
+    (
+        re.compile(
+            r"\bbypassSecurityTrust(?:Html|Script|Url|ResourceUrl)\s*\(|dangerouslySetInnerHTML"
+            r"|\bv-html\b|\.(?:inner|outer)HTML\s*=|\bdocument\.write\s*\("
+        ),
+        "DOM XSS sink",
+        "DOM-based XSS (client-side source reaching an HTML sink)",
+    ),
+    (
+        re.compile(r"\bres\.render\s*\([^;]{0,200}?\breq\.(?:body|query|params)\b"),
+        "template render with request data",
+        "template engine option injection (layout, settings, partials) and SSTI",
+    ),
+    (
+        re.compile(r"\brawBody\b|\bJSON\.parse\s*\(\s*req\."),
+        "request body parsed twice",
+        "JSON parser differential (duplicate keys, check and use reading different parsers)",
+    ),
+    (
+        FINALE,
+        "auto-REST resource",
+        "auto-REST query option injection (scope, include, attributes, where parameters)",
+    ),
+    (
+        re.compile(r"""\bsocket\.on\s*\(\s*['"](?!disconnect['"]|error['"])"""),
+        "socket.io event handler",
+        "websocket event handler authentication, input type validation and crash safety",
+    ),
+)
+SOCKET_EVENT = re.compile(r"""\bsocket\.on\s*\(\s*['"]([\w:.-]+)['"]""")
+MAX_TECHNIQUE_SINKS = 60
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"}
+WORKFLOW_DIR = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$")
+CI_FILES = {".gitlab-ci.yml", "azure-pipelines.yml", "jenkinsfile", "bitbucket-pipelines.yml"}
+
+
+# Vendored libraries and sample/fixture code: their sinks are not the app's.
+VENDORED = re.compile(
+    r"jquery|bootstrap|polyfill|vendor|third[_-]?party|\.bundle\.|(^|/)(assets|codefixes|"
+    r"examples?|samples?|docs?|demo)/",
+    re.IGNORECASE,
+)
+
+
+def _scan_techniques(text, rel):
+    if VENDORED.search(rel):
+        return []
+    sinks = []
+    for pattern, kind, risk in TECHNIQUE_SINKS:
+        for match in pattern.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            sinks.append({"file": rel, "line": line, "kind": kind, "risk_area": risk})
+    return sinks
+
+
+def _socket_events(text, rel, add):
+    for match in SOCKET_EVENT.finditer(text):
+        if match.group(1) in ("disconnect", "error", "connection", "connect"):
+            continue
+        add("EVENT", "/socket.io/" + match.group(1), rel, _line(text, match.start()),
+            "socket.io event handler")  # fmt: skip
+
+
 def _scan_crypto(text, rel):
     sinks = []
     for pattern, kind in CRYPTO_SINKS:
@@ -458,7 +524,7 @@ def _scan_crypto(text, rel):
     return sinks
 
 
-def scan(root):
+def scan(root):  # noqa: PLR0915
     """Everything the recon seed needs from ``root``.
 
     ``{"routes": [...], "manifests": [...], "crypto_sinks": [...]}``: routes for
@@ -468,7 +534,8 @@ def scan(root):
     completed or removed by an agent.
     """
     routes, seen = [], set()
-    manifests, crypto_sinks = [], []
+    manifests, crypto_sinks, technique_sinks, workflows = [], [], [], []
+    lock_dirs = set()
 
     def add(method, path, rel, line, note=""):
         method = method.upper()
@@ -497,6 +564,10 @@ def scan(root):
             rel = os.path.relpath(full, root)
             if name.lower() in MANIFEST_FILES and len(manifests) < MAX_MANIFESTS:
                 manifests.append(rel)
+            if name.lower() in LOCKFILES:
+                lock_dirs.add(os.path.dirname(rel))
+            if WORKFLOW_DIR.search(rel.replace(os.sep, "/")) or name.lower() in CI_FILES:
+                workflows.append(rel)
             ext = os.path.splitext(name)[1].lower()
             if ext not in CODE_EXT and ext not in SPEC_EXT:
                 continue
@@ -521,10 +592,22 @@ def scan(root):
                     route["auth_parsed"] = auth
             if len(crypto_sinks) < MAX_CRYPTO_SINKS:
                 crypto_sinks.extend(_scan_crypto(text, rel))
+            if ext in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"):
+                _socket_events(text, rel, add)
+            if len(technique_sinks) < MAX_TECHNIQUE_SINKS:
+                technique_sinks.extend(_scan_techniques(text, rel))
+    # A package.json with no lockfile beside it: trivy fs resolves no version for it.
+    unlocked = sorted(
+        m for m in manifests
+        if os.path.basename(m).lower() == "package.json" and os.path.dirname(m) not in lock_dirs
+    )  # fmt: skip
     return {
         "routes": routes,
         "manifests": sorted(manifests),
+        "unlocked_manifests": unlocked,
         "crypto_sinks": crypto_sinks[:MAX_CRYPTO_SINKS],
+        "technique_sinks": technique_sinks[:MAX_TECHNIQUE_SINKS],
+        "workflows": sorted(workflows),
     }
 
 

@@ -20,6 +20,12 @@ from typing import Any
 #: Surface prefixes that mark a seeded class row, and the class each belongs to.
 MANIFEST_PREFIX = "dependency manifest:"
 CRYPTO_PREFIX = "crypto sink:"
+WORKFLOW_PREFIX = "ci workflow:"
+TECHNIQUE_PREFIX = "technique sink:"
+MODE_PREFIX = "security mode:"
+#: Appended to a manifest surface with no lockfile beside it.
+NO_LOCKFILE_MARK = "(no lockfile)"
+CI_RISK = "CI/CD pipeline security"
 _COMPONENTS_RISK = "vulnerable components (known CVEs and supply-chain hygiene)"
 _CRYPTO_RISK = "cryptographic weakness"
 
@@ -61,11 +67,22 @@ def open_state_change(entries: list[dict[str, Any]]) -> list[str]:
     ]
 
 
-def manifest_rows(manifests: list[str]) -> list[dict[str, str]]:
+_NO_LOCKFILE_NOTE = (
+    " No lockfile sits beside this manifest, so `trivy fs` resolved no versions for it and "
+    "its silence proves nothing. Read the installed versions from node_modules (the "
+    "system's trivy rootfs scan, /workspace/.source-aware/<repo>/trivy-rootfs.json, did "
+    "this when it could run) or query an advisory database (OSV/GHSA) per package@version, "
+    "and say which source you used in the evidence."
+)
+
+
+def manifest_rows(manifests: list[str], unlocked: list[str] | None = None) -> list[dict[str, str]]:
     """One coverage row per dependency manifest. Pure."""
+    unlocked_set = set(unlocked or [])
     return [
         {
-            "surface": f"{MANIFEST_PREFIX} {path}",
+            "surface": f"{MANIFEST_PREFIX} {path}"
+            + (f" {NO_LOCKFILE_MARK}" if path in unlocked_set else ""),
             "risk_area": _COMPONENTS_RISK,
             "outcome": "needs_follow_up",
             "evidence": (
@@ -77,10 +94,67 @@ def manifest_rows(manifests: list[str]) -> list[dict[str, str]]:
                 "got (present, shipped, imported), and deepen says whether this scan mode "
                 "expects you to trace the vulnerable symbol past that or close it there. Move "
                 "this row with update_coverage once reviewed."
+                + (_NO_LOCKFILE_NOTE if path in unlocked_set else "")
             ),
         }
         for path in manifests
     ]
+
+
+def workflow_rows(workflows: list[str]) -> list[dict[str, str]]:
+    """One coverage row per CI workflow file. Pure.
+
+    One CI/CD row closed not_applicable hid four workflow findings (two command
+    injections) in a run that reviewed none of the sixteen files.
+    """
+    return [
+        {
+            "surface": f"{WORKFLOW_PREFIX} {path}",
+            "risk_area": CI_RISK,
+            "outcome": "needs_follow_up",
+            "evidence": (
+                f"Seeded from source: review {path}. Check every `${{{{ }}}}` expression "
+                "interpolated into a `run:` shell line (event fields, ref and tag names, PR "
+                "titles), triggers that run untrusted code with secrets (pull_request_target, "
+                "issue_comment, workflow_run) and whether the actor is checked, the "
+                "permissions block, action pinning, and what the job publishes. Move this "
+                "row with update_coverage once reviewed."
+            ),
+        }
+        for path in workflows
+    ]
+
+
+def technique_rows(sinks: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """One coverage row per technique sink, capped per kind. Pure.
+
+    These are classes a run cleared by testing something else: DOM XSS on SPA
+    views, template option injection, parser differentials, auto-REST query
+    options and socket.io handlers.
+    """
+    rows: list[dict[str, str]] = []
+    per_kind: dict[str, int] = {}
+    for sink in sinks:
+        kind = str(sink.get("kind") or "technique")
+        per_kind[kind] = per_kind.get(kind, 0) + 1
+        if per_kind[kind] > _MAX_SINKS_PER_KIND:
+            continue
+        location = f"{sink.get('file', '?')}:{sink.get('line', '?')}"
+        risk = str(sink.get("risk_area") or kind)
+        rows.append(
+            {
+                "surface": f"{TECHNIQUE_PREFIX} {location} ({kind})",
+                "risk_area": risk,
+                "outcome": "needs_follow_up",
+                "evidence": (
+                    f"Seeded from source: {kind} at {location}. Trace attacker input to it and "
+                    f"test for {risk} against the live target. Move this row with "
+                    "update_coverage: reported with the finding id, or ruled_out naming the "
+                    "control that stops it."
+                ),
+            }
+        )
+    return rows
 
 
 def crypto_rows(sinks: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -109,12 +183,53 @@ def crypto_rows(sinks: list[dict[str, Any]]) -> list[dict[str, str]]:
     return rows
 
 
-def seed_rows(manifests: list[str], crypto_sinks: list[dict[str, Any]]) -> list[dict[str, str]]:
-    return [*manifest_rows(manifests), *crypto_rows(crypto_sinks)]
+def mode_rows(modes: list[str]) -> list[dict[str, str]]:
+    """One row per runtime security mode, when the target has more than one. Pure.
+
+    A DVGA run tested only the easy mode and missed every bypass of the guards
+    the hard mode switches on (denylists, depth limits, introspection blocks).
+    """
+    names = list(dict.fromkeys(m.strip() for m in modes if m and m.strip()))
+    if len(names) < 2:
+        return []
+    return [
+        {
+            "surface": f"{MODE_PREFIX} {name}",
+            "risk_area": "bypass of the security controls active in this mode",
+            "outcome": "needs_follow_up",
+            "evidence": (
+                f"Opened when the threat model named the target's security modes "
+                f"({', '.join(names)}). Switch the target to '{name}' (on a non-RESTRICTED "
+                "target, or a local replica), list every guard that mode turns on, and try to "
+                "bypass each one (aliases, comments, batching, alternate spellings, unnamed "
+                "operations, whitespace). File each bypass; close this row naming every guard "
+                "tried. Switch the target back when done."
+            ),
+        }
+        for name in names
+    ]
+
+
+def seed_rows(
+    manifests: list[str],
+    crypto_sinks: list[dict[str, Any]],
+    *,
+    unlocked: list[str] | None = None,
+    workflows: list[str] | None = None,
+    technique_sinks: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    return [
+        *manifest_rows(manifests, unlocked),
+        *crypto_rows(crypto_sinks),
+        *workflow_rows(workflows or []),
+        *technique_rows(technique_sinks or []),
+    ]
 
 
 def is_seed_surface(surface: str) -> bool:
-    return surface.startswith((MANIFEST_PREFIX, CRYPTO_PREFIX))
+    return surface.startswith(
+        (MANIFEST_PREFIX, CRYPTO_PREFIX, WORKFLOW_PREFIX, TECHNIQUE_PREFIX, MODE_PREFIX)
+    )
 
 
 def unresolved_seeds(entries: list[dict[str, Any]]) -> list[str]:

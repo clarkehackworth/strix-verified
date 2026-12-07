@@ -68,7 +68,16 @@ async def seed_inventory(session: Any, trees: list[dict[str, Any]]) -> str:
             {**s, "file": prefix + str(s.get("file", ""))}
             for s in (found.get("crypto_sinks") or [])
         ]
-        for row in class_seeds.seed_rows(manifests, sinks):
+        unlocked = [prefix + m for m in (found.get("unlocked_manifests") or [])]
+        workflows = [prefix + w for w in (found.get("workflows") or [])]
+        techniques = [
+            {**s, "file": prefix + str(s.get("file", ""))}
+            for s in (found.get("technique_sinks") or [])
+        ]
+        rows = class_seeds.seed_rows(
+            manifests, sinks, unlocked=unlocked, workflows=workflows, technique_sinks=techniques
+        )
+        for row in rows:
             result = _record_impl(
                 surface=row["surface"],
                 risk_area=row["risk_area"],
@@ -109,6 +118,7 @@ def inventory_note() -> str:
         "read them with list_endpoints(show='unverified'), confirm each real one with "
         "record_endpoints (auth, inputs, outputs), add every endpoint that is missing, and "
         "remove_endpoints the mistaken ones. The system also opened one coverage row per "
-        "dependency manifest and per weak-crypto sink it found — resolve those with "
-        "update_coverage."
+        "dependency manifest, weak-crypto sink, CI workflow file and technique sink (DOM XSS "
+        "sinks, template renders fed request data, re-parsed request bodies, auto-REST "
+        "resources, socket.io handlers) it found — resolve those with update_coverage."
     )

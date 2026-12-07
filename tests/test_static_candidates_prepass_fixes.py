@@ -145,3 +145,26 @@ def test_order_for_cap_gives_unused_share_to_the_other_side() -> None:
 
     assert sum(c["tool"] == "opengrep" for c in head) == 10
     assert sum(c["tool"] == "trivy" for c in head) == 100
+
+
+def test_order_for_cap_keeps_iac_samples_from_displacing_code_sinks() -> None:
+    # The juice-shop_8c6d regression: 30 HIGH trivy-config hits on sample .tf files
+    # and best-practice rules pushed a MEDIUM notevil sink over the cap.
+    config = [
+        {"tool": "trivy-config", "rule": f"AVD-{i}", "severity": "high",
+         "file": f"data/static/codefixes/iac_{i}.tf"}
+        for i in range(30)
+    ]  # fmt: skip
+    samples = [
+        {"tool": "opengrep", "rule": "x.sequelize-raw-query", "severity": "high",
+         "file": f"data/static/codefixes/sqli_{i}.ts"}
+        for i in range(140)
+    ]  # fmt: skip
+    sink = {"tool": "opengrep", "rule": "x.express-detect-notevil-usage", "severity": "medium",
+            "file": "routes/b2bOrder.ts"}  # fmt: skip
+
+    head = order_for_cap([*config, *samples, sink], 150)[:150]
+
+    assert sink in head
+    assert sum(c["tool"] == "trivy-config" for c in head) == 15
+    assert head[0] is sink  # real code first, whatever the severity

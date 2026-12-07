@@ -518,8 +518,30 @@ async def get_threat_model(ctx: RunContextWrapper, target: str) -> str:
     )
 
 
+def seed_mode_rows(modes: list[str] | None, agent_name: str | None) -> list[str]:
+    """Open one coverage row per security mode; return the surfaces opened."""
+    from strix.report import class_seeds  # noqa: PLC0415
+    from strix.tools.coverage.tools import _record_impl  # noqa: PLC0415
+
+    opened: list[str] = []
+    for row in class_seeds.mode_rows(modes or []):
+        result = _record_impl(
+            surface=row["surface"],
+            risk_area=row["risk_area"],
+            outcome=row["outcome"],
+            evidence=row["evidence"],
+            agent_id=None,
+            agent_name=agent_name or "system (threat model)",
+        )
+        if result.get("success"):
+            opened.append(row["surface"])
+    return opened
+
+
 @function_tool(timeout=30)
-async def save_threat_model(ctx: RunContextWrapper, target: str, content: str) -> str:
+async def save_threat_model(
+    ctx: RunContextWrapper, target: str, content: str, security_modes: list[str] | None = None
+) -> str:
     """Share a target-scoped threat model with the other agents on this scan.
 
     The model lives for this run only — it is not written to disk and a
@@ -604,18 +626,32 @@ async def save_threat_model(ctx: RunContextWrapper, target: str, content: str) -
             (``/workspace/myrepo``). Use the same value the scan was
             pointed at.
         content: The full threat model in Markdown.
+        security_modes: Optional. When the target can run in more than one
+            security mode (difficulty or hardening levels, a "secure mode"
+            flag, per-tenant protection toggles, challenge or feature flags
+            that switch controls on), list every mode by name, e.g.
+            ``["easy", "hard"]``. Each gets its own coverage row so the
+            guards a mode enables are tested in that mode, not only in
+            the default one.
     """
+    result = await asyncio.to_thread(
+        _save_impl, target, content, _caller_agent_name(ctx), _scan_targets(ctx)
+    )
+    if result.get("success") and security_modes:
+        opened = seed_mode_rows(security_modes, _caller_agent_name(ctx))
+        if opened:
+            result["mode_rows_opened"] = opened
     return json.dumps(
-        await asyncio.to_thread(
-            _save_impl, target, content, _caller_agent_name(ctx), _scan_targets(ctx)
-        ),
+        result,
         ensure_ascii=False,
         default=str,
     )
 
 
 @function_tool(timeout=30)
-async def amend_threat_model(ctx: RunContextWrapper, target: str, addendum: str) -> str:
+async def amend_threat_model(
+    ctx: RunContextWrapper, target: str, addendum: str, security_modes: list[str] | None = None
+) -> str:
     """Correct or extend the existing threat model without replacing it.
 
     The baseline is written before anyone starts hunting, so it is
@@ -654,11 +690,18 @@ async def amend_threat_model(ctx: RunContextWrapper, target: str, addendum: str)
         addendum: The correction, in Markdown. State what the base
             model says, what is actually true, and the endpoint, host,
             file, or control that proves it.
+        security_modes: Optional, as for save_threat_model: every security
+            mode the target can run in, when you found it has more than one.
     """
+    result = await asyncio.to_thread(
+        _amend_impl, target, addendum, _caller_agent_name(ctx), _scan_targets(ctx)
+    )
+    if result.get("success") and security_modes:
+        opened = seed_mode_rows(security_modes, _caller_agent_name(ctx))
+        if opened:
+            result["mode_rows_opened"] = opened
     return json.dumps(
-        await asyncio.to_thread(
-            _amend_impl, target, addendum, _caller_agent_name(ctx), _scan_targets(ctx)
-        ),
+        result,
         ensure_ascii=False,
         default=str,
     )

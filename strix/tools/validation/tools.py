@@ -177,7 +177,7 @@ def _verdict_errors(verdict: str, claim_correct: str, reached: str) -> list[str]
     return errors
 
 
-def _do_record(  # noqa: PLR0912
+def _do_record(  # noqa: PLR0912, PLR0915
     *,
     assigned_report_id: str | None,
     agent_id: str | None,
@@ -270,7 +270,18 @@ def _do_record(  # noqa: PLR0912
         # Single-validator mode (backwards compat)
         return {"success": False, "error": f"Report {report_id} not found"}
     logger.info("Validation verdict for %s: %s", report_id, verdict)
-    return {"success": True, "report_id": report_id, "verdict": verdict}
+    result: dict[str, Any] = {"success": True, "report_id": report_id, "verdict": verdict}
+    from strix.report.verification import aggregate_verdicts
+
+    # With a panel, one refuting validator is not the verdict: wait for the aggregate.
+    final = aggregate_verdicts(report.get("validation"))["verdict"]
+    if final == "refuted":
+        from strix.tools.coverage.tools import reopen_rows_citing
+
+        reopened = reopen_rows_citing(report_id, "an independent validator refuted")
+        if reopened:
+            result["coverage_reopened"] = reopened
+    return result
 
 
 @function_tool(timeout=30, strict_mode=False)

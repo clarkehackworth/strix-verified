@@ -21,9 +21,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from strix.bench.common import same_defect
 from strix.core.paths import runtime_state_dir
-from strix.report import evidence, history
+from strix.report import evidence, finding_match, history
 from strix.report.funnel import STAGES, stage_reached
 from strix.report.writer import atomic_write_text
 
@@ -71,10 +70,23 @@ def gate_sources(finding: dict[str, Any]) -> list[str]:
     ]
 
 
-def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    fp_a = a.get("finding_fingerprint") or history.fingerprint(a)
-    fp_b = b.get("finding_fingerprint") or history.fingerprint(b)
-    return fp_a == fp_b or same_defect(a, b)
+def _fingerprint(finding: dict[str, Any]) -> str:
+    return str(finding.get("finding_fingerprint") or history.fingerprint(finding))
+
+
+def _matches(
+    prior: list[dict[str, Any]], current: list[dict[str, Any]]
+) -> dict[int, dict[str, Any]]:
+    """Prior index -> the current finding that reports it: same fingerprint, else the
+    endpoint / CWE / sink-location score in :mod:`strix.report.finding_match`."""
+    by_fp = {_fingerprint(f): f for f in current}
+    scored = finding_match.match(prior, current)
+    out: dict[int, dict[str, Any]] = {}
+    for i, finding in enumerate(prior):
+        found = by_fp.get(_fingerprint(finding)) or scored.get(i)
+        if found is not None:
+            out[i] = found
+    return out
 
 
 def _changed(record: dict[str, Any]) -> set[str] | None:
@@ -161,10 +173,10 @@ def trace(run_dir: Path, prior_findings: list[dict[str, Any]]) -> list[dict[str,
     changed = _changed(record)
 
     rows = []
-    for prior in prior_findings:
-        if prior.get("finding_class") == "dependency_cve":
-            continue
-        match = next((f for f in current if _same(prior, f)), None)
+    priors = [p for p in prior_findings if p.get("finding_class") != "dependency_cve"]
+    matched = _matches(priors, current)
+    for index, prior in enumerate(priors):
+        match = matched.get(index)
         if match is None:
             stage, detail = _classify(prior, record, coverage, changed)
         elif stage_reached(match) < stage_reached(prior):

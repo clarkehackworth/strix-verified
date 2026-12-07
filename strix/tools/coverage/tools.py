@@ -330,6 +330,279 @@ def _not_applicable_contradiction(outcome: str, risk_area: str) -> str | None:
     return inventory.not_applicable_contradiction(risk_area, get_endpoints())
 
 
+_VULN_ID = re.compile(r"\bvuln-\d{3,}\b", re.IGNORECASE)
+#: Evidence that the code is present but switched off or unreachable *here*.
+_DEPLOYMENT_GATE = re.compile(
+    r"challenge (?:is )?(?:disabled|not enabled)|isChallengeEnabled|disabledEnv|safetyMode"
+    r"|(?:disabled|not enabled|switched off) (?:in|on|for) (?:this|the|docker|heroku)"
+    r"|feature[- ]flag|behind a (?:feature |config(?:uration)? )?(?:flag|toggle)"
+    r"|(?:backend|service|llm|model|ollama|dependency) (?:is |was )?(?:unreachable|down|not "
+    r"(?:reachable|running|listening|configured)|offline)|ECONNREFUSED"
+    r"|unless (?:the )?\S+(?: \S+){0,3} (?:is |are )?enabled",
+    re.IGNORECASE,
+)
+_HARDCODED_KEY = re.compile(
+    r"hard-?coded (?:\w+ )?(?:key|secret|salt|password)|(?:key|secret) (?:is )?hard-?coded"
+    r"|(?:literal|static|constant) (?:hmac |signing |encryption )?key",
+    re.IGNORECASE,
+)
+#: Where an empty trivy result can be trusted only with another version source.
+_INDEPENDENT_VERSION_SOURCE = re.compile(
+    r"trivy[- ]rootfs|rootfs|\bosv\b|ghsa|advisory database|npm audit (?:ran|reports|found)"
+    r"|snyk|retire\.?js|node_modules/[\w@.-]+/package\.json",
+    re.IGNORECASE,
+)
+_CI_RISK_WORDS = re.compile(r"ci ?/ ?cd|\bci\b|pipeline|github actions|workflow", re.IGNORECASE)
+
+
+def _is_whitebox() -> bool:
+    from strix.core.inputs import WHITEBOX_TARGET_TYPES  # noqa: PLC0415
+    from strix.report.state import get_global_report_state  # noqa: PLC0415
+
+    state = get_global_report_state()
+    targets = (state.run_record.get("targets_info") if state else None) or []
+    return any(isinstance(t, dict) and t.get("type") in WHITEBOX_TARGET_TYPES for t in targets)
+
+
+def _filed_report_ids() -> set[str] | None:
+    """Ids of filed findings, or None when no report state exists (tests, tools)."""
+    from strix.report.state import get_global_report_state  # noqa: PLC0415
+
+    state = get_global_report_state()
+    if state is None:
+        return None
+    return {str(r.get("id")).lower() for r in state.vulnerability_reports if r.get("id")}
+
+
+def _closure_refusal(  # noqa: PLR0911
+    normalized: str, surface: str, risk_area: str, evidence: str
+) -> str | None:
+    """Why this closure is refused, or ``None``. Each rule is a miss seen in a real run."""
+    from strix.report import class_seeds  # noqa: PLC0415
+
+    if normalized == "reported":
+        filed = _filed_report_ids()
+        cited = {m.lower() for m in _VULN_ID.findall(evidence)}
+        if filed is not None and not cited & filed:
+            return (
+                "'reported' must name the finding that reports it: put its id (vuln-XXXX) in "
+                "the evidence. "
+                + (
+                    f"{', '.join(sorted(cited))} is not a filed finding. "
+                    if cited
+                    else "No finding id was given. "
+                )
+                + "If you have not filed it yet, file it with create_vulnerability_report "
+                "first, then record this row with the id it returns."
+            )
+        return None
+    if normalized not in _CLEARING_OUTCOMES and normalized != "not_applicable":
+        return None
+
+    if normalized == "not_applicable" and _CI_RISK_WORDS.search(risk_area):
+        workflows = [
+            str(e.get("surface"))
+            for e in _coverage_storage.values()
+            if str(e.get("surface", "")).startswith(class_seeds.WORKFLOW_PREFIX)
+        ]
+        if workflows:
+            return (
+                f"The repository has {len(workflows)} CI workflow file(s) (e.g. "
+                f"{workflows[0][len(class_seeds.WORKFLOW_PREFIX) :].strip()}), so CI/CD "
+                "pipeline security cannot be not_applicable: what the runner is does not "
+                "decide it. Resolve each 'ci workflow:' row with what you checked in that file."
+            )
+    if normalized not in _CLEARING_OUTCOMES:
+        return None
+
+    if (
+        surface.startswith(class_seeds.MANIFEST_PREFIX)
+        and class_seeds.NO_LOCKFILE_MARK in surface
+        and not _INDEPENDENT_VERSION_SOURCE.search(evidence)
+    ):
+        return (
+            "This manifest has no lockfile, so trivy fs resolved no versions for it: an empty "
+            "trivy result is not evidence here. Check the installed versions (trivy-rootfs.json "
+            "in /workspace/.source-aware/, or node_modules/<pkg>/package.json) against an "
+            "advisory database (OSV/GHSA) and name that source in the evidence."
+        )
+    if surface.startswith(class_seeds.CRYPTO_PREFIX) and _HARDCODED_KEY.search(evidence):
+        return (
+            "The evidence says the key or secret is hard-coded. That is the cryptographic "
+            "weakness, whatever the algorithm: anyone with the source can compute the value. "
+            "File it (precondition: the attacker holds the source or a build) and record "
+            "this row 'reported' with the finding id."
+        )
+    if _DEPLOYMENT_GATE.search(evidence) and _is_whitebox():
+        return (
+            "The evidence clears this because the code is switched off or its backend is "
+            "unreachable in this deployment, not because the code is safe. In a white-box "
+            "scan that is still a finding: file it as a practice (facets: precondition and "
+            "the closed gate with its source, e.g. the flag's file:line) and record this row "
+            "'reported'. If a control in the code itself makes it safe, clear it naming that "
+            "control and not the deployment gate. If the test cannot be run here at all, "
+            "record it 'blocked'."
+        )
+    return None
+
+
+_PREMISE_WORD = re.compile(r"[a-z][a-z0-9_.\-]{2,}")
+_PREMISE_GENERIC = frozenset(
+    [
+        "the",
+        "and",
+        "for",
+        "with",
+        "this",
+        "that",
+        "from",
+        "not",
+        "are",
+        "was",
+        "were",
+        "has",
+        "have",
+        "but",
+        "any",
+        "all",
+        "its",
+        "into",
+        "only",
+        "also",
+        "which",
+        "when",
+        "then",
+        "than",
+        "other",
+        "same",
+        "does",
+        "each",
+        "been",
+        "there",
+        "their",
+        "what",
+        "where",
+        "would",
+        "could",
+        "should",
+        "will",
+        "can",
+        "via",
+        "one",
+        "two",
+        "get",
+        "post",
+        "put",
+        "http",
+        "https",
+        "api",
+        "rest",
+        "json",
+        "true",
+        "false",
+        "null",
+        "user",
+        "users",
+        "request",
+        "requests",
+        "response",
+        "returns",
+        "returned",
+        "endpoint",
+        "live",
+        "source",
+        "code",
+    ]
+)
+#: A shared word counts when at most this share of ledger rows use it (and at most 2 rows
+#: on a small ledger), and a row is worth re-reading when it shares this many such words.
+_PREMISE_RARE_SHARE = 0.05
+_PREMISE_MIN_SHARED = 3
+_PREMISE_LIMIT = 8
+
+
+def _premise_words(text: str) -> set[str]:
+    return {w.strip(".-") for w in _PREMISE_WORD.findall(text.lower())} - _PREMISE_GENERIC
+
+
+def premise_candidates(text: str, *, exclude_id: str | None = None) -> list[dict[str, Any]]:
+    """Cleared rows whose evidence talks about what a new finding talks about.
+
+    A clearance can rest on a fact a later finding disproves: CSRF rows ruled out
+    because "the server never issues a token cookie" sat beside a filed finding
+    proving ``Set-Cookie: token`` live. Ranking by shared rare words is crude but
+    found those rows in the top eight on real data.
+    """
+    # ponytail: IDF word overlap; an LLM premise check would be precise but costs a call.
+    import math  # noqa: PLC0415
+
+    finding = _premise_words(text)
+    with _coverage_lock:
+        entries = list(_coverage_storage.items())
+    if not finding or not entries:
+        return []
+    bags = {
+        eid: _premise_words(f"{e.get('surface', '')} {e.get('evidence', '')}") for eid, e in entries
+    }
+    df: dict[str, int] = {}
+    for bag in bags.values():
+        for word in bag:
+            df[word] = df.get(word, 0) + 1
+    total = len(entries)
+    rare_limit = max(2, int(total * _PREMISE_RARE_SHARE))
+    ranked: list[tuple[float, str, dict[str, Any]]] = []
+    for eid, entry in entries:
+        if entry.get("outcome") not in _CLEARING_OUTCOMES:
+            continue
+        surface = str(entry.get("surface", ""))
+        if surface.startswith("Variant sweep for") or (
+            exclude_id and exclude_id.lower() in f"{surface} {entry.get('evidence', '')}".lower()
+        ):
+            continue
+        rare = [w for w in finding & bags[eid] if df.get(w, 0) <= rare_limit]
+        if len(rare) >= _PREMISE_MIN_SHARED:
+            ranked.append((sum(math.log(1 + total / df[w]) for w in rare), eid, entry))
+    ranked.sort(key=lambda r: -r[0])
+    return [
+        {"entry_id": eid, "surface": e.get("surface"), "risk_area": e.get("risk_area")}
+        for _score, eid, e in ranked[:_PREMISE_LIMIT]
+    ]
+
+
+def rows_citing(report_id: str) -> list[str]:
+    """Ids of cleared rows whose evidence names ``report_id``."""
+    needle = re.compile(rf"\b{re.escape(report_id)}\b", re.IGNORECASE)
+    with _coverage_lock:
+        return [
+            eid
+            for eid, e in _coverage_storage.items()
+            if e.get("outcome") in _CLEARING_OUTCOMES and needle.search(str(e.get("evidence", "")))
+        ]
+
+
+def reopen_rows_citing(report_id: str, reason: str) -> list[str]:
+    """Move every cleared row that leaned on ``report_id`` back to needs_follow_up.
+
+    Called when the finding is refuted: whatever was cleared as "already covered
+    by" or "because of" it no longer has a basis.
+    """
+    reopened: list[str] = []
+    for eid in rows_citing(report_id):
+        result = _update_impl(
+            entry_id=eid,
+            outcome="needs_follow_up",
+            evidence=(
+                f"Reopened by the system: this row's clearance cites {report_id}, which {reason}. "
+                "Re-test the surface on its own evidence and close it again."
+            ),
+            agent_id=None,
+            agent_name="system (premise recheck)",
+        )
+        if result.get("success"):
+            reopened.append(eid)
+    return reopened
+
+
 def _endpoint_feedback(entry: dict[str, Any]) -> dict[str, Any]:
     """Which inventoried endpoints a row counts for, told to the agent as it records.
 
@@ -405,7 +678,9 @@ def _record_impl(
     errors.extend(_identity_errors(names, agent_id))
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
-    contradiction = _not_applicable_contradiction(normalized, risk_area)
+    contradiction = _not_applicable_contradiction(normalized, risk_area) or _closure_refusal(
+        normalized, surface.strip(), risk_area, evidence
+    )
     if contradiction is not None:
         return {"success": False, "error": contradiction}
 
@@ -502,7 +777,11 @@ def _update_impl(  # noqa: PLR0912
         errors.extend(_identity_errors(names, agent_id))
         if errors:
             return {"success": False, "error": "Validation failed", "errors": errors}
-        contradiction = _not_applicable_contradiction(normalized, risk_area)
+        contradiction = _not_applicable_contradiction(normalized, risk_area) or (
+            _closure_refusal(
+                normalized, surface, risk_area, evidence or str(existing.get("evidence", ""))
+            )
+        )
         if contradiction is not None:
             return {"success": False, "error": contradiction}
         blocked = _salvage_block_locked(

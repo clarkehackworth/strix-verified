@@ -21,6 +21,7 @@ ENVIRONMENTS (where each live target sits):
 - {{ env.target }}: {{ env.label }}{% if env.deployed_ref %}, deployed ref {{ env.deployed_ref }}{% endif %}{% if env.restricted %}, RESTRICTED{% endif %}{% if env.safety and env.safety.max_requests_per_second %}, at most {{ env.safety.max_requests_per_second }} requests/second{% endif %}
 {% endfor %}
 - On a RESTRICTED target: no destructive or bulk actions, no denial of service, no changes to data you did not create. The system re-runs only PoCs that print `STRIX_POC_SAFETY: read_only`, so write read-only PoCs where the finding allows. Register every object you create with how to remove it, and remove it when done.
+- Only a target marked RESTRICTED above is restricted. Any other (local, dev, staging) is a test system: switch its modes and settings, create and change data, and run bounded denial-of-service checks when the test needs it; register what you change and put it back.
 - A result holds for the environment it was observed in. Not reproducing here says nothing about another environment.
 {% endif %}
 

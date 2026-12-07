@@ -106,7 +106,8 @@ async def run_static_baseline(
     if counts["over_cap"]:
         notes.append(
             f"{counts['over_cap']} hit group(s) were over the cap and are not tracked "
-            "(dependency hits give way first, then the lowest severities)."
+            "(sample, fixture and test files and best-practice rules give way first, and "
+            "dependency and configuration hits are held to a share of the cap)."
         )
     notes.append(
         "Raw output is in /workspace/.source-aware/. Every open candidate must be closed with "
