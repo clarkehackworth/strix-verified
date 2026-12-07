@@ -205,7 +205,7 @@ def test_premise_candidates_find_a_clearance_the_finding_contradicts() -> None:
 
 def test_refuted_finding_reopens_rows_that_cite_it() -> None:
     entry = _rec(
-        "POST /graphql (nested depth)", "query depth", "no_issue_found", "dead code per vuln-0004"
+        "POST /graphql (nested depth)", "depth limit", "no_issue_found", "dead code per vuln-0004"
     )["entry_id"]
     _rec("POST /graphql (other)", "query cost", "no_issue_found", "unrelated, cost guard holds")
 
@@ -263,7 +263,7 @@ def test_validator_refutation_reopens_rows_citing_the_finding(whitebox_state: An
         {"id": "vuln-0004", "title": "middleware dead", "severity": "high", "cvss": 7.3}
     )
     whitebox_state.save_run_data = lambda *_a, **_k: None  # no run directory in this test
-    entry = _rec("POST /graphql (depth)", "query depth", "no_issue_found", "no cap: vuln-0004")[
+    entry = _rec("POST /graphql (depth)", "depth limit", "no_issue_found", "no cap: vuln-0004")[
         "entry_id"
     ]
 
@@ -279,3 +279,96 @@ def test_validator_refutation_reopens_rows_citing_the_finding(whitebox_state: An
     )
 
     assert result["coverage_reopened"] == [entry]
+
+
+# --- second gap pass: walkthrough / companion-guide misses --------------------
+
+
+def test_extractor_seeds_extension_checks_client_credentials_and_seeded_accounts(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "app"
+    (root / "routes").mkdir(parents=True)
+    (root / "routes/fileServer.ts").write_text("return f.endsWith('.md') || f.endsWith('.pdf')\n")
+    (root / "scripts").mkdir()
+    (root / "scripts/pack.ts").write_text("if (f.endsWith('.zip')) {}\n")  # build tooling
+    (root / "frontend/src/app/login").mkdir(parents=True)
+    (root / "frontend/src/app/login/login.component.ts").write_text(
+        "public testingPassword = 'IamUsedForTesting'\n"
+    )
+    (root / "data/static").mkdir(parents=True)
+    (root / "data/static/users.yml").write_text("- email: admin\n  password: 'admin123'\n")
+    script = Path(__file__).parents[1] / "strix/tools/endpoints/routes_sandbox.py"
+
+    out = json.loads(subprocess.check_output([sys.executable, "-I", str(script), str(root)]))  # noqa: S603
+
+    got = {(s["kind"], s["file"], s["line"]) for s in out["technique_sinks"]}
+    assert ("file extension check", "routes/fileServer.ts", 1) in got
+    assert sum(1 for k, f, _ in got if f == "routes/fileServer.ts") == 1  # one row per line
+    assert not any(f.startswith("scripts/") for _k, f, _ in got)
+    assert ("client-side credential", "frontend/src/app/login/login.component.ts", 1) in got
+    assert ("seeded account credentials", "data/static/users.yml", 2) in got
+
+
+def test_spa_routes_cannot_be_waived_or_cleared_in_bulk() -> None:
+    bulk = "SPA #/administration, SPA #/accounting, SPA #/web3-sandbox"
+    waived = _rec(bulk, "client-side route guards", "not_applicable", "guards are UX only")
+    assert waived["success"] is False and "not not_applicable" in waived["error"]
+    cleared = _record_impl(
+        surface=bulk,
+        risk_area="client-side route guards",
+        outcome="no_issue_found",
+        evidence="each view loaded and its API calls were authorized",
+        operations=["SPA #/administration", "SPA #/accounting", "SPA #/web3-sandbox"],
+        agent_id=None,
+        agent_name="t",
+    )
+    assert cleared["success"] is False and "one row per route" in cleared["error"]
+    assert _rec("SPA #/web3-sandbox", "hidden feature", "no_issue_found", "only a stub")["success"]
+
+
+def test_weak_hash_over_passwords_cannot_be_cleared() -> None:
+    result = _rec(
+        "crypto sink: lib/insecurity.ts:41 (weak hash/HMAC (MD5/SHA1))",
+        "cryptographic weakness",
+        "ruled_out",
+        "security.hash() MD5 is used for password hashing (models/user.ts:73)",
+    )
+    assert result["success"] is False and "passwords" in result["error"]
+
+
+def test_graphql_technique_cannot_be_cleared_on_another_findings_claim() -> None:
+    leaning = _rec(
+        "POST /graphql (nested field depth)",
+        "GraphQL abuse technique — query depth",
+        "no_issue_found",
+        "No depth cap applies: the middleware is dead code (vuln-0004)",
+    )
+    assert leaning["success"] is False
+    assert _rec(
+        "POST /graphql (field suggestions)",
+        "GraphQL abuse technique — field suggestion",
+        "ruled_out",
+        "misspelled fields return no 'Did you mean' hint with introspection off",
+    )["success"]
+
+
+def test_coverage_row_correcting_a_finding_holds_the_scan_until_revised(
+    whitebox_state: Any,
+) -> None:
+    whitebox_state.vulnerability_reports.append(
+        {"id": "vuln-0004", "title": "middleware never executes", "severity": "high"}
+    )
+    whitebox_state.save_run_data = lambda *_a, **_k: None
+
+    result = _rec(
+        "GET /graphiql (env cookie gate)",
+        "client-controlled cookie gate",
+        "reported",
+        "Corrected mechanism: graphql-core applies middleware via MiddlewareManager, so the "
+        "claim in vuln-0004 is wrong; the gate is bypassed by setting env=graphiql:enable",
+    )
+
+    assert result["findings_to_correct"] == ["vuln-0004"]
+    report = whitebox_state.vulnerability_reports[-1]
+    assert report["premise_disputed"]["entry_id"] == result["entry_id"]

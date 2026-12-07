@@ -206,7 +206,7 @@ def preflight_fatal(facts: dict[str, Any]) -> str | None:
     )
 
 
-def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912
+def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912, PLR0915
     """Risk classes and endpoints the ledger does not account for. Pure.
 
     Checked when testing closes, and again by ``finish_scan`` in a scan that
@@ -333,6 +333,13 @@ def coverage_failures(facts: dict[str, Any]) -> list[str]:  # noqa: PLR0912
             f"Split them into {min(slots, open_endpoints)} slices and create_agent one hunter "
             "per slice in the same turn, passing todo_id: one agent working a long list "
             "alone is the slowest way to close it."
+        )
+    disputed = facts.get("disputed_findings") or []
+    if disputed:
+        failures.append(
+            f"{len(disputed)} finding(s) carry a mechanism a later coverage row says is wrong: "
+            f"{_listed(disputed)}. Revise each with update_vulnerability_report so it states what "
+            "was actually observed (or withdraw it); the report must not carry the wrong claim."
         )
     seeds = facts.get("unresolved_class_seeds") or []
     if seeds:

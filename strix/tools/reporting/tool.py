@@ -692,6 +692,7 @@ def _do_update(
     if class_error is not None:
         return class_error
 
+    content_changed = bool(changes.keys() & {"title", "description", "technical_analysis"})
     try:
         updated = report_state.update_vulnerability_report(
             report_id,
@@ -718,6 +719,8 @@ def _do_update(
             error = f"Report '{report_id}' already says this - nothing in your update changes it"
         return {"success": False, "error": error, "report_id": report_id}
 
+    if content_changed and updated.pop("premise_disputed", None):
+        report_state.save_run_data()  # the corrected mechanism is on record
     logger.info(
         "Vulnerability report %s revised by its author: severity=%s cvss=%s fields=%s",
         report_id,

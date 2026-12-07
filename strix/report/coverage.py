@@ -353,6 +353,14 @@ GRAPHQL_ABUSE_TECHNIQUES: dict[str, tuple[str, ...]] = {
     "query depth": ("query depth", "deep nesting", "nested query"),
     "batching": ("query batching", "batched query", "batch amplification"),
     "directive overload": ("directive overload", "duplicate directive", "repeated directive"),
+    "field suggestion": ("field suggestion", "did you mean", "schema suggestion"),
+    "operation name spoofing": (
+        "operation name spoofing",
+        "operation name deny",
+        "spoofed operation name",
+        "operationname spoofing",
+    ),
+    "audit log spoofing": ("log spoofing", "audit log forgery", "log injection"),
 }
 
 

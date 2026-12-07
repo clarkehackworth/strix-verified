@@ -159,6 +159,11 @@ async def _coverage_facts(inner: dict[str, Any], coordinator: Any, state: Any) -
         "graphql_techniques_unrecorded": [
             str(gap["risk_area"]) for gap in graphql_technique_gaps(entries)
         ],
+        "disputed_findings": [
+            f"{r.get('id')} (coverage {r['premise_disputed'].get('entry_id')})"
+            for r in getattr(state, "vulnerability_reports", None) or []
+            if isinstance(r.get("premise_disputed"), dict)
+        ],
         **_open_work(entries, scan_mode, record),
         **_identity_facts(entries, scan_mode),
         "practice_rechecks": [

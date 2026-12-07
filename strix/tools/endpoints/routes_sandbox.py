@@ -479,7 +479,29 @@ TECHNIQUE_SINKS = (
         "socket.io event handler",
         "websocket event handler authentication, input type validation and crash safety",
     ),
+    (
+        re.compile(r"""\.ends[Ww]ith\s*\(\s*\(?\s*['"]\.\w{1,5}['"]"""),
+        "file extension check",
+        "file extension check bypass (poison null byte %2500, double extension, case, "
+        "trailing dot or slash)",
+    ),
 )
+# Credentials a developer left in client code ship to every browser in the bundle.
+CLIENT_PATH = re.compile(
+    r"(^|/)(frontend|client|web|webapp|public|static|www|ui|src/app)/|\.(tsx|jsx|vue)$", re.I
+)
+CLIENT_CREDENTIAL = re.compile(
+    r"""\b\w*(?:password|passwd|pwd|secret|api_?key|token)\w*['"]?\s*[:=]\s*['"][^'"\s]{6,}['"]""",
+    re.IGNORECASE,
+)
+# Seed data with literal passwords: the accounts every fresh install ships with.
+SEED_PATH = re.compile(r"seed|setup|init|fixture|users?\.|accounts?\.|(^|/)data/", re.I)
+SEED_PASSWORD = re.compile(
+    r"""\bpass(?:word|wd)?['"]?\s*[:=]\s*['"][^'"\s]{3,}['"]""", re.IGNORECASE
+)
+# Build and startup tooling: its file checks never see a request.
+BUILD_PATH = re.compile(r"(^|/)(scripts?|startup|tools?|build)/|\.mjs$", re.I)
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|e2e|cypress)/|[._-](spec|test)\.", re.I)
 SOCKET_EVENT = re.compile(r"""\bsocket\.on\s*\(\s*['"]([\w:.-]+)['"]""")
 MAX_TECHNIQUE_SINKS = 60
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"}
@@ -499,11 +521,42 @@ def _scan_techniques(text, rel):
     if VENDORED.search(rel):
         return []
     sinks = []
-    for pattern, kind, risk in TECHNIQUE_SINKS:
+    patterns = list(TECHNIQUE_SINKS)
+    if CLIENT_PATH.search(rel) and not TEST_PATH.search(rel):
+        patterns.append(
+            (
+                CLIENT_CREDENTIAL,
+                "client-side credential",
+                "hard-coded credentials shipped in the client bundle (try them on the login)",
+            )
+        )
+    seen = set()
+    for pattern, kind, risk in patterns:
+        if kind == "file extension check" and BUILD_PATH.search(rel):
+            continue
         for match in pattern.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
-            sinks.append({"file": rel, "line": line, "kind": kind, "risk_area": risk})
+            if (line, kind) not in seen:
+                seen.add((line, kind))
+                sinks.append({"file": rel, "line": line, "kind": kind, "risk_area": risk})
     return sinks
+
+
+def _scan_seeded(text, rel):
+    """The first literal password in a seed/setup file: one row per file, not per account."""
+    if not SEED_PATH.search(rel) or TEST_PATH.search(rel) or VENDORED.search(rel):
+        return []
+    match = SEED_PASSWORD.search(text)
+    if not match:
+        return []
+    return [
+        {
+            "file": rel,
+            "line": text.count("\n", 0, match.start()) + 1,
+            "kind": "seeded account credentials",
+            "risk_area": "default and seeded account credentials accepted by the live login",
+        }
+    ]
 
 
 def _socket_events(text, rel, add):
@@ -580,6 +633,8 @@ def scan(root):  # noqa: PLR0915
                     text = handle.read()
             except OSError:
                 continue
+            if len(technique_sinks) < MAX_TECHNIQUE_SINKS:
+                technique_sinks.extend(_scan_seeded(text, rel))
             if ext in SPEC_EXT:
                 if OPENAPI_HEAD.search(text[:2000]) and "paths" in text:
                     _openapi(text, rel, add)

@@ -352,7 +352,81 @@ _INDEPENDENT_VERSION_SOURCE = re.compile(
     r"|snyk|retire\.?js|node_modules/[\w@.-]+/package\.json",
     re.IGNORECASE,
 )
+#: A client-side (SPA) route named in a surface, e.g. ``SPA #/administration``.
+_SPA_ROUTE = re.compile(r"#/[\w\-/:{}]*")
+_SPA_BULK = 3
+_WEAK_HASH_SURFACE = re.compile(r"md5|sha-?1", re.IGNORECASE)
+#: Evidence that a weak hash protects passwords: a weakness whatever else it is used for.
+_PASSWORD_HASHING = re.compile(
+    r"password (?:hash|storage|stor)|(?:hash(?:es|ing)?|stores?|digests?) (?:the |user |of )*"
+    r"passwords?|used for (?:user )?password|passwords? (?:are |is )?(?:hashed|stored)",
+    re.IGNORECASE,
+)
+#: Evidence that a finding's stated mechanism is wrong.
+_CORRECTION = re.compile(
+    r"\bcorrected (?:mechanism|root cause|claim|premise)"
+    r"|\b(?:claim|premise|mechanism|root cause|description)\b[^.]{0,80}?\b(?:is|was) "
+    r"(?:wrong|incorrect|false|inaccurate|mistaken|refuted|overstated)|not dead code"
+    r"|(?:actually|does in fact) (?:runs?|executes?|applies|fires)",
+    re.IGNORECASE,
+)
+_CORRECTION_WINDOW = 400
 _CI_RISK_WORDS = re.compile(r"ci ?/ ?cd|\bci\b|pipeline|github actions|workflow", re.IGNORECASE)
+
+
+def _graphql_technique_pattern() -> re.Pattern[str]:
+    from strix.report.coverage import GRAPHQL_ABUSE_TECHNIQUES  # noqa: PLC0415
+
+    phrases = [p for ps in GRAPHQL_ABUSE_TECHNIQUES.values() for p in ps]
+    return re.compile("|".join(re.escape(p) for p in phrases), re.IGNORECASE)
+
+
+_GRAPHQL_TECHNIQUE = _graphql_technique_pattern()
+
+
+def disputed_findings(evidence: str) -> list[str]:
+    """Filed finding ids the evidence says are wrong (a correction word near the id)."""
+    filed = _filed_report_ids() or set()
+    found: list[str] = []
+    for match in _VULN_ID.finditer(evidence):
+        vid = match.group(0).lower()
+        window = evidence[
+            max(0, match.start() - _CORRECTION_WINDOW) : match.end() + _CORRECTION_WINDOW
+        ]
+        if vid in filed and vid not in found and _CORRECTION.search(window):
+            found.append(vid)
+    return found
+
+
+def _flag_disputed(entry_id: str, evidence: str) -> list[str]:
+    """Mark findings a coverage row corrects; the scan cannot finish until each is revised."""
+    from strix.report.state import get_global_report_state  # noqa: PLC0415
+
+    state = get_global_report_state()
+    if state is None:
+        return []
+    ids = disputed_findings(evidence)
+    for vid in ids:
+        report_id = next(
+            str(r["id"]) for r in state.vulnerability_reports if str(r.get("id")).lower() == vid
+        )
+        state.set_system_fields(
+            report_id, {"premise_disputed": {"entry_id": entry_id, "evidence": evidence[:400]}}
+        )
+    return ids
+
+
+def _dispute_note(ids: list[str]) -> dict[str, Any]:
+    if not ids:
+        return {}
+    return {
+        "findings_to_correct": ids,
+        "correction_required": (
+            f"This evidence says {', '.join(ids)} states the wrong mechanism. Revise each with "
+            "update_vulnerability_report (or withdraw it) so the report does not carry the "
+            "wrong claim; the scan cannot finish until you do."
+        ),
+    }
 
 
 def _is_whitebox() -> bool:
@@ -374,7 +448,7 @@ def _filed_report_ids() -> set[str] | None:
     return {str(r.get("id")).lower() for r in state.vulnerability_reports if r.get("id")}
 
 
-def _closure_refusal(  # noqa: PLR0911
+def _closure_refusal(  # noqa: PLR0911, PLR0912
     normalized: str, surface: str, risk_area: str, evidence: str
 ) -> str | None:
     """Why this closure is refused, or ``None``. Each rule is a miss seen in a real run."""
@@ -412,8 +486,21 @@ def _closure_refusal(  # noqa: PLR0911
                 "pipeline security cannot be not_applicable: what the runner is does not "
                 "decide it. Resolve each 'ci workflow:' row with what you checked in that file."
             )
+    spa_routes = _SPA_ROUTE.findall(surface)
+    if spa_routes and normalized == "not_applicable":
+        return (
+            "A client-side route ships in the bundle, so it is not not_applicable. Open each "
+            "view: what API calls it makes, what config, keys or credentials its component "
+            "holds, what hidden feature it exposes. Record each route reported or ruled_out."
+        )
     if normalized not in _CLEARING_OUTCOMES:
         return None
+    if len(spa_routes) >= _SPA_BULK:
+        return (
+            f"This row clears {len(spa_routes)} client-side routes at once ({spa_routes[0]} ...). "
+            "Each view holds its own component code and API calls (a hidden sandbox, a "
+            "language file, a test login): record one row per route with what you saw there."
+        )
 
     if (
         surface.startswith(class_seeds.MANIFEST_PREFIX)
@@ -432,6 +519,27 @@ def _closure_refusal(  # noqa: PLR0911
             "weakness, whatever the algorithm: anyone with the source can compute the value. "
             "File it (precondition: the attacker holds the source or a build) and record "
             "this row 'reported' with the finding id."
+        )
+    if (
+        surface.startswith(class_seeds.CRYPTO_PREFIX)
+        and _WEAK_HASH_SURFACE.search(surface)
+        and _PASSWORD_HASHING.search(evidence)
+    ):
+        return (
+            "The evidence says this MD5/SHA-1 sink hashes passwords. A fast unsalted hash over "
+            "passwords is a cryptographic weakness by itself: a leaked hash (from any other "
+            "finding) cracks in seconds. File it and record this row 'reported' with the id."
+        )
+    if (
+        "graphql" in f"{surface} {risk_area}".lower()
+        and _GRAPHQL_TECHNIQUE.search(risk_area)
+        and _VULN_ID.search(evidence)
+    ):
+        return (
+            "A GraphQL abuse technique must stand on its own test, not on another finding's "
+            "claim: if the finding covers this technique, record 'reported' with its id; "
+            "otherwise send the attack (deep nesting, duplicated fields, suggestions, spoofed "
+            "operation names) and clear it on what the server did."
         )
     if _DEPLOYMENT_GATE.search(evidence) and _is_whitebox():
         return (
@@ -742,6 +850,7 @@ def _record_impl(
         "outcome": normalized,
         "message": f"Coverage recorded for '{entry['surface']}' ({normalized})",
         **_endpoint_feedback(entry),
+        **_dispute_note(_flag_disputed(entry_id, entry.get("evidence", ""))),
     }
 
 
@@ -839,6 +948,7 @@ def _update_impl(  # noqa: PLR0912
             "The previous state is kept as history."
         ),
         **_endpoint_feedback({"surface": surface, "operations": ops}),
+        **_dispute_note(_flag_disputed(key, evidence.strip())),
     }
 
 
