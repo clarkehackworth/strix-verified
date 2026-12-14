@@ -524,6 +524,7 @@ async def create_agent(  # noqa: PLR0911
     inherit_context: bool = False,
     skills: list[str] | None = None,
     todo_id: str | None = None,
+    model_tier: Literal["auto", "light", "main"] = "auto",
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -569,6 +570,9 @@ async def create_agent(  # noqa: PLR0911
             into the child's context.
         skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
             Max 5; prefer 1-3.
+        model_tier: Use ``light`` for reconnaissance, inventory, scanner execution,
+            and initial static-candidate triage, including custom/no-skill tasks.
+            Use ``main`` for complex vulnerability reasoning. ``auto`` selects by skills.
         todo_id: The todo of yours this agent is working (from
             ``create_todo`` / ``list_todos``). The system then moves that
             todo to in_progress now and to done when the agent completes,
@@ -632,6 +636,7 @@ async def create_agent(  # noqa: PLR0911
             task=task,
             skills=skill_list,
             parent_history=parent_history,
+            **({"model_tier": model_tier} if model_tier != "auto" else {}),
         )
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from strix.config import apply_config_override, run_config
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
 from strix.core.phases import resolve_skipped
-from strix.interface import git_state
+from strix.interface import git_state, pr_scope
 from strix.interface.scan_setup import (
     attach_context_sources,
     attach_workspace_mount,
@@ -303,6 +304,34 @@ Strix Cloud:
         ),
     )
 
+    parser.add_argument(
+        "--scope-pr",
+        action="append",
+        metavar="OWNER/REPO#NUMBER",
+        help="Use a GitHub PR as a feature-scope entry point for current local code. "
+        "Repeat for more PRs. Requires authenticated gh; not a historical diff review.",
+    )
+    parser.add_argument(
+        "--scope-pr-file",
+        action="append",
+        metavar="PATH",
+        help="Read PR feature scope from a file: one owner/repo#number per line. "
+        "Blank lines are ignored; # comment lines label groups. Repeatable.",
+    )
+    parser.add_argument(
+        "--scope-repo",
+        action="append",
+        metavar="OWNER/REPO=PATH",
+        help="Explicitly match a PR repository to a local target with mirrored Git remotes. "
+        "Repeatable; requires --scope-pr or --scope-pr-file and a matching -t PATH.",
+    )
+    parser.add_argument(
+        "--preview-scope",
+        action="store_true",
+        help="Resolve PR feature scope and print JSON, without Docker, LLM calls, or a scan. "
+        "Requires --scope-pr or --scope-pr-file and local repository targets.",
+    )
+
     git_state.add_arguments(parser)  # fork hook: --ref, --since
 
     parser.add_argument(
@@ -438,6 +467,32 @@ Strix Cloud:
     )
 
     args = parser.parse_args()
+    args.pr_scope = None
+    args.pr_references = []
+    if args.scope_pr or args.scope_pr_file:
+        if (
+            args.resume is not None
+            or args.since is not None
+            or args.ref is not None
+            or args.scope_mode == "diff"
+            or args.diff_base is not None
+        ):
+            parser.error(
+                "PR feature scope cannot combine with --resume, --since, --ref, "
+                "--scope-mode diff, or --diff-base; it reviews current local code."
+            )
+        if not args.target and not args.target_list:
+            parser.error("PR feature scope requires local repository targets (-t PATH)")
+        try:
+            args.pr_references = pr_scope.read_references(
+                args.scope_pr or [], args.scope_pr_file or []
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        args.scope_mode = "full"
+        args.fresh = True
+    elif args.preview_scope or args.scope_repo:
+        parser.error("--preview-scope and --scope-repo require --scope-pr or --scope-pr-file")
     # A resume without the flag reuses the limit the run was started with
     # (restored from run.json in load_resume_state), never a fresh default.
     try:
@@ -447,7 +502,7 @@ Strix Cloud:
     except ValueError as error:
         parser.error(str(error))
     args.budget_explicit = args.max_budget_usd is not None
-    if args.resume is None or args.budget_explicit:
+    if (args.resume is None or args.budget_explicit) and not args.preview_scope:
         args.max_budget_usd = resolve_budget(args.max_budget_usd, args.scan_mode)
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.
@@ -595,6 +650,16 @@ Strix Cloud:
             build_targets_info(args)
         except ValueError as e:
             parser.error(str(e))
+        if args.pr_references:
+            try:
+                args.pr_scope = pr_scope.resolve_scope(
+                    args.pr_references, args.targets_info, args.scope_repo or []
+                )
+            except ValueError as error:
+                parser.error(str(error))
+            if args.preview_scope:
+                sys.stdout.write(json.dumps(args.pr_scope, ensure_ascii=True, indent=2) + "\n")
+                parser.exit()
 
     # Refused before anything starts: nothing has been sent yet.
     if problem := run_config.start_problem(run_config.environment_records(args.targets_info)):
@@ -699,6 +764,9 @@ def load_resume_state(args: argparse.Namespace) -> None:
                 f"re-clone, or restore the directory before resuming."
             )
 
+    args.pr_scope = state.get("pr_scope")
+    if args.pr_scope:
+        args.scope_mode = "full"
     if args.instruction is None:
         args.instruction = state.get("instruction")
     if not args.skills:

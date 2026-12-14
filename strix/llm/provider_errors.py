@@ -132,6 +132,41 @@ def _body_codes(raw: Any) -> list[str]:
     )
 
 
+# A model-specific refusal: replaying on the same model never clears it, but
+# the fallback model can take the turn.
+_MODEL_REFUSAL_MARKERS = (
+    "cyber verification policy",
+    "enroll in the cyber verification program",
+)
+_HARD_TERMINAL_MARKERS = (
+    "devin external-tool protocol:",
+    "devin usage limit reached",
+    "devin usage telemetry unavailable",
+    "governed usage limit reached",
+)
+
+
+def _chain_has(exc: BaseException, markers: tuple[str, ...]) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if any(marker in str(current).lower() for marker in markers):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def is_model_refusal_error(exc: BaseException) -> bool:
+    """A refusal no replay on this model clears; the fallback model may still answer."""
+    return _chain_has(exc, _MODEL_REFUSAL_MARKERS)
+
+
+def is_terminal_provider_error(exc: BaseException) -> bool:
+    """Never replay on the same model (model refusals included)."""
+    return _chain_has(exc, _MODEL_REFUSAL_MARKERS + _HARD_TERMINAL_MARKERS)
+
+
 def classify_provider_failure(exc: BaseException) -> ProviderFailure | None:
     """Return ``"provider_quota"`` when ``exc`` says the provider account is out of budget."""
     status: int | None = None

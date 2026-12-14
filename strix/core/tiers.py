@@ -81,12 +81,14 @@ def _skill_categories() -> dict[str, str]:
     }
 
 
-def model_for(skills: list[str], settings: Settings, main_model: str) -> str:
+def model_for(skills: list[str], settings: Settings, main_model: str, *, tier: str = "auto") -> str:
     """The model a sub-agent with ``skills`` runs on.
 
     ``STRIX_AGENT_MODELS`` applies when every skill maps (by name, else by
     category) to the same model; then the light tier; then the main model.
     """
+    if tier not in {"auto", "light", "main"}:
+        raise ValueError(f"unknown model tier: {tier}")
     overrides = settings.tiers.agent_models
     if overrides and skills:
         categories = _skill_categories()
@@ -97,7 +99,9 @@ def model_for(skills: list[str], settings: Settings, main_model: str) -> str:
         if len(picked) == 1 and (model := (picked.pop() or "").strip()):
             return model
     light = (settings.tiers.light_model or "").strip()
-    return light if light and is_light_task(skills) else main_model
+    if tier == "main":
+        return main_model
+    return light if light and (tier == "light" or is_light_task(skills)) else main_model
 
 
 def model_of(context: dict[str, Any], default: str) -> str:

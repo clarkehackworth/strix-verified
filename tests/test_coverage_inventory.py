@@ -160,10 +160,10 @@ def test_grouped_surface_needs_operations_to_be_cleared(ledger: dict[str, Any]) 
     ("surface", "grouped"),
     [
         ("POST /auth/login/ (BaseAuthLoginView)", False),
-        ("monarch/service/transaction/split.py", False),
+        ("acme/service/transaction/split.py", False),
         ("updateTransactionSplit", False),
         ("All webhooks", True),
-        ("MCP write tools (monarch/mcp/tools/*.py)", True),
+        ("MCP write tools (acme/mcp/tools/*.py)", True),
         ("updateAccount, updateAccounts", True),
     ],
 )

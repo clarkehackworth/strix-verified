@@ -69,7 +69,7 @@ from strix.core.tiers import (
     model_for,
 )
 from strix.core.validation import make_validator_spawner, pending_validation_ids
-from strix.report.state import get_global_report_state
+from strix.report.state import get_global_report_state, record_governed_usage
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
@@ -443,6 +443,9 @@ async def run_strix_scan(
     )
 
     settings = load_settings()
+    from strix.llm.governance import configure_run
+
+    configure_run(run_dir, on_usage=record_governed_usage)
     configure_sdk_model_defaults(settings)
     resolved_model = (model or settings.llm.model or "").strip()
     if not resolved_model:
@@ -846,7 +849,12 @@ async def run_strix_scan(
             return tier_builders[model_name]
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
-            child_model = model_for(list(kwargs.get("skills") or []), settings, resolved_model)
+            child_model = model_for(
+                list(kwargs.get("skills") or []),
+                settings,
+                resolved_model,
+                tier=kwargs.pop("model_tier", "auto"),
+            )
             factory, child_run_config = _tier(child_model)
             kwargs["parent_ctx"] = {**kwargs["parent_ctx"], MODEL_NAME_KEY: child_model}
             return await start_child_agent(

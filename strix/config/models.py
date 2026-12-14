@@ -47,7 +47,11 @@ from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
 from strix.llm import request_log
 from strix.llm.audit_log import record_exchange
-from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
+from strix.llm.provider_errors import (
+    ProviderFailure,
+    classify_provider_failure,
+    is_terminal_provider_error,
+)
 
 
 if TYPE_CHECKING:
@@ -86,10 +90,14 @@ def provider_quota_pause(error: BaseException) -> ProviderFailure | None:
 def _unless_out_of_quota(policy: Any) -> Any:
     """Skip retries for an exhausted provider account when the scan pauses on those."""
 
-    def decide(context: RetryPolicyContext) -> Any:
-        if provider_quota_pause(context.error) is not None:
+    async def decide(context: RetryPolicyContext) -> Any:
+        if (
+            is_terminal_provider_error(context.error)
+            or provider_quota_pause(context.error) is not None
+        ):
             return False
-        return policy(context)
+        decision = policy(context)
+        return await decision if inspect.isawaitable(decision) else decision
 
     return decide
 
@@ -99,7 +107,7 @@ def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     normalized = context.normalized
     if normalized.is_abort:
         return False
-    if provider_quota_pause(context.error) is not None:
+    if is_terminal_provider_error(context.error) or provider_quota_pause(context.error) is not None:
         return False
     if codex.is_content_guardrail_error(context.error):
         return False

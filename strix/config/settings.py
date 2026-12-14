@@ -61,6 +61,28 @@ class LlmSettings(BaseSettings):
         repr=False,
     )
     reasoning_effort: ReasoningEffort = Field(default="high", alias="STRIX_REASONING_EFFORT")
+    # Governed-gateway run limits. STRIX_DEVIN_MAX_* are the legacy names.
+    max_cost: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("STRIX_MAX_COST", "STRIX_DEVIN_MAX_ACU"),
+    )
+    max_requests: int | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("STRIX_MAX_REQUESTS", "STRIX_DEVIN_MAX_REQUESTS"),
+    )
+    max_input_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("STRIX_MAX_INPUT_TOKENS", "STRIX_DEVIN_MAX_INPUT_TOKENS"),
+    )
+    max_prompt_bytes: int | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("STRIX_MAX_PROMPT_BYTES", "STRIX_DEVIN_MAX_PROMPT_BYTES"),
+    )
     input_cost_per_mtok: float | None = Field(
         default=None, ge=0, allow_inf_nan=False, alias="STRIX_LLM_INPUT_COST_PER_MTOK"
     )

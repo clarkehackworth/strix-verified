@@ -53,6 +53,7 @@ from strix.llm.compaction import (
     maybe_compact,
     stub_repeated_reads,
 )
+from strix.llm.provider_errors import is_model_refusal_error, is_terminal_provider_error
 from strix.report.state import last_prompt_tokens, record_compaction, set_compacting
 from strix.skills import skill_turn_limit
 
@@ -238,6 +239,8 @@ def _switch_to_fallback(context: dict[str, Any], agent_id: str, reason: str) -> 
 
 
 def _is_transient_model_error(exc: BaseException) -> bool:
+    if is_terminal_provider_error(exc):
+        return False
     if codex.is_content_guardrail_error(exc):
         return codex.is_retryable_guardrail_error(exc)
     if isinstance(
@@ -254,7 +257,7 @@ def _is_transient_model_error(exc: BaseException) -> bool:
         return True
     code = _model_error_status_code(exc)
     if code is not None:
-        return code >= 400 and code not in (401, 402, 403, 404)
+        return code in (408, 409, 429) or code >= 500
     return isinstance(exc, APIError)
 
 
@@ -1108,7 +1111,14 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             # Before the transient replay: a block the classifier may lift on a
             # replay is still better answered by a model that is not blocked.
             if (
-                isinstance(exc, ProviderRefusalError) or codex.is_content_guardrail_error(exc)
+                is_model_refusal_error(exc)
+                or (
+                    not is_terminal_provider_error(exc)
+                    and (
+                        isinstance(exc, ProviderRefusalError)
+                        or codex.is_content_guardrail_error(exc)
+                    )
+                )
             ) and (
                 fallback := _switch_to_fallback(context, agent_id, "refused by the model provider")
             ):

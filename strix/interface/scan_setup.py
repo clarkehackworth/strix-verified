@@ -17,9 +17,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from strix.config import Settings, codex, load_settings, run_config
 from strix.core.paths import run_dir_for
-from strix.interface import git_state
+from strix.interface import git_state, pr_scope
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -123,7 +125,34 @@ async def preflight_model_connection(
         extra_body=resolved_settings.llm.extra_body,
         timeout=resolved_settings.llm.preflight_timeout,
         api_base_setting="LLM_API_BASE",
+        api_key=resolved_settings.llm.api_key,
+        api_base=resolved_settings.llm.api_base,
     )
+
+
+async def _preflight_catalog(
+    model_name: str,
+    *,
+    api_key: str | None,
+    api_base: str | None,
+    extra_headers: dict[str, str] | None,
+    timeout: int,
+    api_base_setting: str,
+) -> None:
+    if not api_base:
+        raise ValueError(f"Governed preflight requires {api_base_setting}")
+    headers = httpx.Headers(extra_headers or {})
+    if api_key:
+        headers.setdefault("Authorization", f"Bearer {api_key}")
+    if "authorization" not in headers:
+        raise ValueError("Governed preflight requires gateway authentication")
+    async with httpx.AsyncClient(headers=headers, timeout=timeout) as client:
+        response = await client.get(f"{api_base.rstrip('/')}/models")
+        response.raise_for_status()
+        catalog = response.json().get("data", [])
+    model_id = model_name.removeprefix("openai/")
+    if not any(isinstance(entry, dict) and entry.get("id") == model_id for entry in catalog):
+        raise ValueError(f"Configured model is not listed by the gateway: {model_id}")
 
 
 async def preflight_request(
@@ -134,6 +163,8 @@ async def preflight_request(
     extra_body: dict[str, Any] | None,
     timeout: int,
     api_base_setting: str,
+    api_key: str | None = None,
+    api_base: str | None = None,
 ) -> None:
     """Send one tiny request to ``model`` and fail if it does not answer in ``timeout`` seconds.
 
@@ -143,6 +174,7 @@ async def preflight_request(
     from agents.models.interface import ModelTracing
 
     from strix.core.inputs import make_model_settings
+    from strix.llm.governance import governs
 
     request_settings = make_model_settings(
         None,
@@ -154,6 +186,19 @@ async def preflight_request(
         has_tools=False,
     )
     try:
+        if governs(model_name):
+            await asyncio.wait_for(
+                _preflight_catalog(
+                    model_name,
+                    api_key=api_key,
+                    api_base=api_base,
+                    extra_headers=extra_headers,
+                    timeout=timeout,
+                    api_base_setting=api_base_setting,
+                ),
+                timeout=timeout,
+            )
+            return
         await asyncio.wait_for(
             model.get_response(
                 system_instructions="You are a helpful assistant.",
@@ -169,7 +214,7 @@ async def preflight_request(
             ),
             timeout=timeout,
         )
-    except TimeoutError:
+    except (TimeoutError, httpx.TimeoutException):
         raise TimeoutError(
             f"{model_name} did not answer within {timeout}s (LLM_PREFLIGHT_TIMEOUT). "
             f"Check {api_base_setting} and that the endpoint is reachable."
@@ -278,6 +323,12 @@ def prepare_run(args: argparse.Namespace) -> None:
         else:
             args.instruction = diff_scope.instruction_block
 
+    if feature_scope := getattr(args, "pr_scope", None):
+        args.instruction = "\n\n".join(
+            block
+            for block in (pr_scope.build_instruction(feature_scope), args.instruction)
+            if block
+        )
     attach_workspace_mount(args)
     attach_context_sources(args)
     _persist_run_record(args)
@@ -475,6 +526,7 @@ def _persist_run_record(args: argparse.Namespace) -> None:
         "skip_phases": getattr(args, "skipped_phases", []),
         "scope_mode": args.scope_mode,
         "diff_base": args.diff_base,
+        "pr_scope": getattr(args, "pr_scope", None),
         # Which environment each live target is, and who said so (declared | inferred).
         "environments": getattr(args, "environments", None)
         or run_config.environment_records(args.targets_info),

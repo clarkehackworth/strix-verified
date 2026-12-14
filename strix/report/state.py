@@ -208,6 +208,12 @@ def get_global_report_state() -> Optional["ReportState"]:
     return _global_report_state
 
 
+def record_governed_usage(run_name: str, usage: dict[str, Any]) -> None:
+    state = get_global_report_state()
+    if state is not None and state.run_id == run_name:
+        state.run_record["governed_usage"] = usage
+
+
 def set_global_report_state(report_state: Optional["ReportState"]) -> None:
     global _global_report_state  # noqa: PLW0603
     _global_report_state = report_state

@@ -147,9 +147,9 @@ def test_a_scan_of_one_repository_starts_from_the_project_it_was_part_of(
 
 
 def test_a_named_project_collects_different_repository_sets(tmp_path: Path) -> None:
-    _run(tmp_path, "r1", [_ref(API, SHA_API, "api")], [], project="Monarch")
-    _run(tmp_path, "r2", [_ref(APPS, SHA_APPS, "apps")], [], project="Monarch")
-    project = json.loads((tmp_path / "knowledge/projects/monarch/project.json").read_text())
+    _run(tmp_path, "r1", [_ref(API, SHA_API, "api")], [], project="Acme")
+    _run(tmp_path, "r2", [_ref(APPS, SHA_APPS, "apps")], [], project="Acme")
+    project = json.loads((tmp_path / "knowledge/projects/acme/project.json").read_text())
     assert project["repo_ids"] == [API, APPS]
     assert project["named"] is True
     # A scan of the same repositories without --project does not land in a named project.

@@ -70,6 +70,43 @@ strix (--target <target> | --target-list <path>) [options]
   Target branch or commit to compare against (e.g., `origin/main`). Defaults to the repository's default branch.
 </ParamField>
 
+<ParamField path="--scope-pr" type="string">
+  Review a feature's current local implementation using a GitHub PR as an entry
+  point: `--scope-pr 'org/api#123'`. Repeat for multiple PRs or repositories.
+  Requires authenticated `gh` and local repository-root targets matched by their
+  GitHub remotes or explicit `--scope-repo` mappings. Changed files guide the review;
+  dependencies remain available.
+  This is not historical diff review: existing feature vulnerabilities are in scope,
+  and unmerged PRs are context, not assumed shipped code. Automatically selects
+  `--fresh --scope-mode full`; rejects `--since`, `--resume`, `--ref`, `--diff-base`,
+  and `--scope-mode diff`. PR metadata, complete file lists, local HEADs, and dirty
+  status are saved as `pr_scope` in `run.json`; no checkout or pull is performed.
+</ParamField>
+
+<ParamField path="--scope-pr-file" type="string">
+  Read one `owner/repo#number` per line from a file. Blank lines are ignored;
+  lines beginning with `#` label the following group. Repeatable and combinable
+  with `--scope-pr`; duplicate references are fetched once. Use `--instruction`
+  or `--instruction-file` to describe the feature and testing boundaries.
+</ParamField>
+
+<ParamField path="--scope-repo" type="string">
+  Explicitly map a GitHub repository to an existing local target when its remotes
+  use a mirror rather than GitHub: `--scope-repo 'org/api=/path/to/api'`.
+  Repeatable; requires PR scope and a matching `-t /path/to/api`. Unmapped targets
+  still use GitHub remote matching. The mapping must name a repository in the PR
+  list and be one-to-one; it does not change Git remotes or fetch/checkout code.
+</ParamField>
+
+<ParamField path="--preview-scope" type="boolean">
+  Resolve `--scope-pr` / `--scope-pr-file` and print the full scope as JSON, then
+  exit before Docker, LLM calls, or run creation. GitHub access is required.
+  For example: `strix -n -t ./api --scope-pr-file ./prs.txt --preview-scope`.
+  A missing/ambiguous local repository match or incomplete GitHub file list fails
+  rather than silently widening or truncating scope. Actual scans still mount
+  local targets writable and send source to the configured LLM provider.
+</ParamField>
+
 <ParamField path="--non-interactive, -n" type="boolean">
   Run in headless mode without TUI. Ideal for CI/CD. When no terminal is
   attached (CI, `nohup`, pipes) and a target is given, Strix runs headless

@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import importlib
 import time
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
 
 from strix.config import load_settings, loader
 from strix.interface import scan_setup
 from strix.interface.scan_setup import preflight_model_connection, preflight_request
+from strix.llm import governance
 
 
 # ``strix.interface`` re-exports the ``main`` function, which shadows the submodule name.
@@ -25,6 +28,57 @@ if TYPE_CHECKING:
 def _fresh_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(loader, "_override", tmp_path / "no-cli-config.json")
+
+
+@pytest.mark.parametrize(
+    "status,available,error",
+    [
+        (200, True, None),
+        (401, False, httpx.HTTPStatusError),
+        (200, False, ValueError),
+    ],
+)
+def test_governed_devin_preflight_uses_catalog_without_scan_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status: int,
+    available: bool,
+    error: type[Exception] | None,
+) -> None:
+    for name, value in {
+        "STRIX_LLM": "openai/devin/claude-sonnet-5-5-medium",
+        "LLM_API_KEY": "sk-test",
+        "LLM_API_BASE": "http://gateway.test/v1",
+        "LLM_EXTRA_BODY": '{"devin_external_tools":true}',
+        "STRIX_DEVIN_MAX_REQUESTS": "100",
+        "STRIX_DEVIN_MAX_ACU": "25",
+        "STRIX_DEVIN_MAX_INPUT_TOKENS": "5000000",
+        "STRIX_DEVIN_MAX_PROMPT_BYTES": "400000",
+    }.items():
+        monkeypatch.setenv(name, value)
+    _fresh_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr(governance, "_run", ContextVar("test_preflight", default=None))
+    requests: list[httpx.Request] = []
+
+    async def send(_client: Any, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET"
+        assert request.url == "http://gateway.test/v1/models"
+        assert request.headers["authorization"] == "Bearer sk-test"
+        return httpx.Response(
+            status,
+            request=request,
+            json={"data": [{"id": "devin/claude-sonnet-5-5-medium"}] if available else []},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    if error:
+        with pytest.raises(error):
+            asyncio.run(preflight_model_connection(load_settings().llm.model or ""))
+    else:
+        asyncio.run(preflight_model_connection(load_settings().llm.model or ""))
+    assert len(requests) == 1
+    assert governance._run.get() is None
 
 
 class _NeverAnswers:
@@ -93,9 +147,16 @@ def test_preflight_model_connection_uses_the_preflight_timeout(
     assert seen["api_base_setting"] == "LLM_API_BASE"
 
 
+@pytest.mark.parametrize("dedupe_key", [None, "sk-dedupe"])
 def test_warm_up_checks_the_dedupe_model_with_its_own_headers_and_the_preflight_timeout(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dedupe_key: str | None
 ) -> None:
+    monkeypatch.setenv("LLM_API_BASE", "http://main.test/v1")
+    monkeypatch.setenv("DEDUPE_LLM_API_BASE", "http://dedupe.test/v1")
+    if dedupe_key:
+        monkeypatch.setenv("DEDUPE_LLM_API_KEY", dedupe_key)
+    else:
+        monkeypatch.delenv("DEDUPE_LLM_API_KEY", raising=False)
     monkeypatch.setenv("STRIX_LLM", "openai/gpt-4o")
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("LLM_EXTRA_HEADERS", '{"X-Main": "1"}')
@@ -131,6 +192,8 @@ def test_warm_up_checks_the_dedupe_model_with_its_own_headers_and_the_preflight_
         "DEDUPE_LLM_API_BASE",
     ]
     assert calls[1][0] is dedupe_model
+    assert calls[1][1]["api_base"] == "http://dedupe.test/v1"
+    assert calls[1][1]["api_key"] == dedupe_key
 
 
 def test_warm_up_checks_each_model_with_its_own_body_fields(

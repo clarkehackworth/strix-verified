@@ -214,6 +214,9 @@ async def record_http_reply(response: Response) -> None:
     task's :class:`RequestLoggingModel` is the one in scope. Replies to
     requests made outside a logged attempt are ignored.
     """
+    from strix.llm.governance import observe_response
+
+    observe_response(response)
     reply = _http_reply.get()
     if reply is None:
         return
@@ -1197,6 +1200,11 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> ModelResponse:
+        from strix.llm.governance import prepare_settings
+
+        model_settings = prepare_settings(
+            self._model_name, model_settings, agent_id=current_call_context().agent_id
+        )
         started, started_mono = datetime.now(UTC), time.monotonic()
 
         def request() -> _OpenAiRequest:
@@ -1271,6 +1279,11 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]:
+        from strix.llm.governance import prepare_settings
+
+        model_settings = prepare_settings(
+            self._model_name, model_settings, agent_id=current_call_context().agent_id
+        )
         started, started_mono = datetime.now(UTC), time.monotonic()
 
         def request() -> _OpenAiRequest:

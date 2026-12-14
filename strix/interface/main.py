@@ -170,6 +170,15 @@ async def warm_up_llm() -> None:
                 extra_body=settings.dedupe.extra_body,
                 timeout=llm.preflight_timeout,
                 api_base_setting="DEDUPE_LLM_API_BASE",
+                api_base=settings.dedupe.api_base or llm.api_base,
+                api_key=settings.dedupe.api_key
+                or (
+                    llm.api_key
+                    if not settings.dedupe.api_base
+                    or (settings.dedupe.api_base or "").rstrip("/")
+                    == (llm.api_base or "").rstrip("/")
+                    else None
+                ),
             )
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 
@@ -414,6 +423,15 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     run once the user has entered a target.
     """
     set_scan_phase("preflight")
+    if resume := getattr(args, "resume", None):
+        from strix.llm.governance import validate_run
+
+        try:
+            validate_run(run_dir_for(resume))
+        except (RuntimeError, ValueError) as exc:
+            report_error("usage_check_failed", exc)
+            _print_error_panel("USAGE LIMIT CHECK FAILED", str(exc))
+            sys.exit(1)
     try:
         asyncio.run(warm_up_llm())
     except ModelConnectionError as exc:

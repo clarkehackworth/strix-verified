@@ -87,11 +87,11 @@ def test_content_guardrail_is_not_retried() -> None:
     assert execution._is_transient_model_error(guardrail) is False
 
 
-def test_client_errors_are_transient() -> None:
+def test_client_errors_are_not_transient() -> None:
     bad_request = BadRequestError(
         "bad", response=httpx.Response(400, request=_request()), body=None
     )
-    assert execution._is_transient_model_error(bad_request) is True
+    assert execution._is_transient_model_error(bad_request) is False
     for status in (401, 402, 403, 404):
         assert execution._is_transient_model_error(_status_error(status)) is False
     assert execution._is_transient_model_error(ValueError("nope")) is False
@@ -308,11 +308,19 @@ def test_anthropic_safeguard_flag_is_a_retryable_guardrail() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        _SAFEGUARD_FLAG,
+        "An error occurred: This request was flagged by Anthropic's cyber verification "
+        "policy. Please enroll in the cyber verification program.",
+    ],
+)
 async def test_safeguard_flag_switches_to_fallback_before_replaying(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, message: str
 ) -> None:
     _patch_fast_backoff(monkeypatch)
-    flagged = APIConnectionError(message=_SAFEGUARD_FLAG, request=_request())
+    flagged = APIConnectionError(message=message, request=_request())
     streams = [_FakeStream(exc=flagged), _FakeStream()]
     seen: list[Any] = []
 

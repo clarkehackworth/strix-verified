@@ -70,6 +70,10 @@ Target-specific workflows built on the same engine:
 - Python 3.12+, managed with `uv`. Install dev deps: `make dev-install`.
 - Lint/format/type-check/security, all in one: `make check-all` (ruff, mypy, bandit).
 - Tests: `uv run pytest`.
+- Governed-gateway preflight uses authenticated `GET /models`, not inference before a scan scope exists. Resume checks saved usage before model preflight; do not reset historical counters to admit a stopped run. Regression tests: `tests/test_preflight_timeout.py`, `tests/test_governance.py`.
+- An explicitly approved continuation is issued once with `strix.llm.governance.authorize_continuation(run_dir)` using configured limits. Its private `governance-continuation.json` binds the saved baseline, allowance and stable proxy scope to that run. Ordinary resumes reuse it; never delete or regenerate it to replenish spend. Historical counters remain cumulative, and earlier native usage (when available, saved as `governed_usage`) is archived in the authorization and reported continuation metadata.
 - Run from source: `uv run strix --target <target>`.
 - Layout: `strix/agents` (agent graph + prompts), `strix/tools` (proxy, browser, terminal, scanners), `strix/runtime` (Docker sandbox), `strix/report` (findings, SARIF), `strix/skills` (internal knowledge packs the pentest agents load — different from the consumer skills in `skills/`), `strix/interface` (CLI/TUI), `containers/` (sandbox image).
 - Pre-commit hooks: `make pre-commit` (or `uv run pre-commit install`).
+- Local CLI reinstall with lockfile-pinned dependencies (Bash): `uv tool install --editable --force --constraint <(uv export --locked --no-dev --no-emit-project --no-hashes) "$PWD"`. The local `rebuild.sh` does not pin dependencies to `uv.lock`.
+- In a source checkout with Go available, the TUI launches via `go run ./cmd/strix-tui`; it prefers current source over a previously built sidecar.
