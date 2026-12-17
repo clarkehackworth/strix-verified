@@ -520,6 +520,34 @@ When remote vars are set, Strix dual-writes telemetry to both local JSONL and th
   Timeout in seconds for connecting to the sandbox container.
 </ParamField>
 
+## Run Limits
+
+Limits enforced by a governed model gateway (currently `devin/*` models). Each is optional on its own, and each has a flag of the same name (`--max-cost`, `--max-requests`, `--max-input-tokens`, `--max-prompt-bytes`). These are separate from `--max-budget`, which is the local USD limit.
+
+<ParamField path="STRIX_MAX_COST" type="number">
+  Total gateway cost units (ACU) for the run. Required for `devin/*` models when any limit is set.
+</ParamField>
+
+<ParamField path="STRIX_MAX_REQUESTS" type="integer">
+  Total model requests for the run.
+</ParamField>
+
+<ParamField path="STRIX_MAX_INPUT_TOKENS" type="integer">
+  Total input tokens for the run.
+</ParamField>
+
+<ParamField path="STRIX_MAX_PROMPT_BYTES" type="integer">
+  Largest single prompt, in bytes.
+</ParamField>
+
+The first three are run totals and carry across `--resume`. To continue a run that reached one, raise the limit and resume it:
+
+```bash
+strix --resume my-run --max-requests 3000 --max-cost 800
+```
+
+Usage already recorded is never reset: the resumed run gets the new limit minus what it has used. A limit at or below the saved usage is refused with the number to exceed.
+
 ## Config File
 
 Strix stores configuration in `~/.strix/cli-config.json`. You can also specify a custom config file:

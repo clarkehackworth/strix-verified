@@ -1,6 +1,6 @@
 """Devin gateway adapter: the request protocol and usage wire format.
 
-Run limits, continuation and saved-usage checks are provider-neutral and live in
+Run limits, limit windows and saved-usage checks are provider-neutral and live in
 ``strix.llm.governance``; another gateway needs only its own module with these
 three functions and an entry in ``governance._adapters``.
 """

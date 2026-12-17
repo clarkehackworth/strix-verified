@@ -418,6 +418,25 @@ Strix Cloud:
         ),
     )
 
+    # Run limits are settings; the flags just set the env var each one is read from.
+    for flag, env, kind, what in (
+        ("--max-cost", "STRIX_MAX_COST", float, "gateway cost units (ACU)"),
+        ("--max-requests", "STRIX_MAX_REQUESTS", _positive_int, "model requests"),
+        ("--max-input-tokens", "STRIX_MAX_INPUT_TOKENS", _positive_int, "input tokens"),
+        ("--max-prompt-bytes", "STRIX_MAX_PROMPT_BYTES", _positive_int, "bytes in one prompt"),
+    ):
+        parser.add_argument(
+            flag,
+            dest=env,
+            metavar="N",
+            type=kind,
+            default=None,
+            help=(
+                f"Governed-gateway run limit: {what} (sets {env}). A run total, except "
+                "--max-prompt-bytes. To continue a run that reached it, raise it and --resume."
+            ),
+        )
+
     parser.add_argument(
         "--skip-phases",
         dest="skip_phases",
@@ -467,6 +486,9 @@ Strix Cloud:
     )
 
     args = parser.parse_args()
+    for env, value in vars(args).items():
+        if env.startswith("STRIX_MAX_") and value is not None:
+            os.environ[env] = str(value)
     args.pr_scope = None
     args.pr_references = []
     if args.scope_pr or args.scope_pr_file:

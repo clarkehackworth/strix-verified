@@ -4,11 +4,8 @@ import dataclasses
 import hashlib
 import json
 import math
-import os
-import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
@@ -27,12 +24,21 @@ if TYPE_CHECKING:
 class GovernedRun:
     scope: str
     name: str
+    budget: dict[str, Any]
     on_usage: Callable[[str, dict[str, Any]], None] | None = None
     usage: dict[str, Any] = field(default_factory=dict[str, Any])
-    continuation: dict[str, Any] | None = None
+    native_baseline: dict[str, Any] = field(default_factory=dict[str, Any])
 
 
 _run: ContextVar[GovernedRun | None] = ContextVar("strix_governed_run", default=None)
+
+# Limits that are run totals: limit name -> (usage metric, env var, CLI flag).
+# max_prompt_bytes is per request and is not in here.
+_CUMULATIVE = {
+    "max_requests": ("requests", "STRIX_MAX_REQUESTS", "--max-requests"),
+    "max_input_tokens": ("input_tokens", "STRIX_MAX_INPUT_TOKENS", "--max-input-tokens"),
+    "max_cost": ("cost", "STRIX_MAX_COST", "--max-cost"),
+}
 
 
 def _adapters() -> list[Any]:
@@ -47,157 +53,141 @@ def governs(model: str) -> bool:
 
 
 def configured_limits() -> dict[str, Any] | None:
+    """The limits that are set, each independent of the others; None when none is."""
     llm = load_settings().llm
-    required = {
-        "max_requests": llm.max_requests,
-        "max_input_tokens": llm.max_input_tokens,
-        "max_prompt_bytes": llm.max_prompt_bytes,
+    limits = {
+        name: value
+        for name in ("max_requests", "max_input_tokens", "max_prompt_bytes", "max_cost")
+        if (value := getattr(llm, name)) is not None
     }
-    cost = llm.max_cost
-    if cost is None and all(value is None for value in required.values()):
-        return None
-    if any(value is None for value in required.values()):
-        raise RuntimeError(
-            "STRIX_MAX_REQUESTS, STRIX_MAX_INPUT_TOKENS and STRIX_MAX_PROMPT_BYTES "
-            "must be configured together"
-        )
-    return {**required, **({"max_cost": cost} if cost is not None else {})}
+    return limits or None
 
 
 def _run_scope(run_dir: Path) -> str:
     return hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()
 
 
-def _continuation(run_dir: Path) -> dict[str, Any] | None:
-    path = run_dir / "governance-continuation.json"
-    if not path.exists():
+def _numbers(record: Any) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        return {}
+    return {
+        key: value
+        for key, value in cast("dict[str, Any]", record).items()
+        if isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    }
+
+
+def _saved(run_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Cumulative usage of the saved run, and the gateway's own cumulative counters."""
+    path = run_dir / "run.json"
+    record = json.loads(path.read_text()) if path.exists() else {}
+    local, native = _numbers(record.get("llm_usage")), _numbers(record.get("governed_usage"))
+    used = {
+        "requests": max(local.get("requests", 0), native.get("requests", 0)),
+        "input_tokens": max(local.get("input_tokens", 0), native.get("input_tokens", 0)),
+        "cost": native.get("cost", 0),
+    }
+    return used, native
+
+
+def _window(run_dir: Path) -> dict[str, Any] | None:
+    """The limits last sent to the gateway for this run, with the usage they started from."""
+    try:
+        window = json.loads((run_dir / "limit-window.json").read_text())
+    except (OSError, ValueError):
         return None
-    window = json.loads(path.read_text())
-    if (
-        not isinstance(window, dict)
-        or window.get("version") != 1
-        or window.get("run_scope") != _run_scope(run_dir)
-        or not isinstance(window.get("id"), str)
-        or len(window["id"]) != 32
-        or any(char not in "0123456789abcdef" for char in window["id"])
+    if not isinstance(window, dict) or not all(
+        isinstance(window.get(key), dict) for key in ("limits", "baseline", "native_baseline")
     ):
-        raise RuntimeError("Invalid continuation authorization")
-    if window.get("limits") != configured_limits():
-        raise RuntimeError("Continuation limits must remain enabled and match the authorization")
-    baseline = window.get("baseline_llm_usage")
-    if not isinstance(baseline, dict) or any(
-        type(baseline.get(key)) is not int or baseline[key] < 0
-        for key in ("requests", "input_tokens")
-    ):
-        raise RuntimeError("Invalid continuation usage baseline")
+        return None
     return cast("dict[str, Any]", window)
 
 
-def authorize_continuation(run_dir: Path) -> dict[str, Any]:
-    limits = configured_limits()
-    if limits is None:
-        raise RuntimeError("Continuation requires the run limits to be configured")
-    record = json.loads((run_dir / "run.json").read_text())
-    if record.get("status") not in {"stopped", "paused", "interrupted", "failed", "completed"}:
-        raise RuntimeError("Continuation requires a stopped scan")
-    previous = record.get("governed_usage")
-    if previous and previous.get("incomplete"):
-        raise RuntimeError("Unsettled usage must be reconciled before authorizing continuation")
-    baseline = {
-        key: (record.get("llm_usage") or {}).get(key, 0) for key in ("requests", "input_tokens")
-    }
-    if any(type(value) is not int or value < 0 for value in baseline.values()):
-        raise RuntimeError("Invalid saved usage for continuation")
-    window = {
-        "version": 1,
-        "id": uuid.uuid4().hex,
-        "created_at": datetime.now(UTC).isoformat(),
-        "run_scope": _run_scope(run_dir),
-        "limits": limits,
-        "baseline_llm_usage": baseline,
-        "previous_usage": previous,
-    }
-    fd = os.open(
-        run_dir / "governance-continuation.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-    )
-    with os.fdopen(fd, "w") as stream:
-        json.dump(window, stream, indent=2)
-        stream.write("\n")
-    return window
+def _check(run_dir: Path, limits: dict[str, Any], used: dict[str, Any]) -> None:
+    for limit, (metric, env, flag) in _CUMULATIVE.items():
+        if limit in limits and used[metric] >= limits[limit]:
+            raise RuntimeError(
+                f"Governed usage limit reached: saved run has {used[metric]:,} {metric} "
+                f"({limit}={limits[limit]:,}). Saved usage was not reset. To continue, set "
+                f"{env} (or pass {flag}) above {used[metric]:,} and run: "
+                f"strix --resume {run_dir.name}"
+            )
 
 
 def validate_run(run_dir: Path) -> bool:
-    window = _continuation(run_dir)
+    """Refuse a run whose saved usage has reached a configured limit. False when ungoverned."""
     limits = configured_limits()
     if limits is None:
         return False
-    path = run_dir / "run.json"
-    record = json.loads(path.read_text()) if path.exists() else {}
-    usage = record.get("llm_usage") or {}
-    for metric, limit in (("requests", "max_requests"), ("input_tokens", "max_input_tokens")):
-        used = usage.get(metric, 0)
-        if window:
-            used -= window["baseline_llm_usage"][metric]
-            if used < 0:
-                raise RuntimeError("Saved usage is below the authorized continuation baseline")
-        if used >= limits[limit]:
-            raise RuntimeError(
-                f"Governed usage limit reached: saved run has {used:,} {metric} "
-                f"({limit}={limits[limit]:,}). Saved usage was not reset."
-            )
-    if window:
-        native = record.get("governed_usage") or {}
-        if (native.get("continuation") or {}).get("id") == window["id"]:
-            if native.get("incomplete"):
-                raise RuntimeError("Continuation has unsettled usage; reconciliation required")
-            for metric, limit in (
-                ("requests", "max_requests"),
-                ("input_tokens", "max_input_tokens"),
-                ("cost", "max_cost"),
-            ):
-                if limit in limits and native.get(metric, 0) >= limits[limit]:
-                    raise RuntimeError(f"Governed usage limit reached: continuation {limit}")
-        elif native != (window.get("previous_usage") or {}):
-            raise RuntimeError("Saved native usage does not match the authorized continuation")
+    _check(run_dir, limits, _saved(run_dir)[0])
     return True
+
+
+def limit_change(run_dir: Path) -> str | None:
+    """One line for the user when the next resume will run under different limits."""
+    window, limits = _window(run_dir), configured_limits()
+    if window is None or limits is None or window["limits"] == limits:
+        return None
+    used = _saved(run_dir)[0]
+    left = ", ".join(
+        f"{metric} {limits[limit] - used[metric]:,}"
+        for limit, (metric, _env, _flag) in _CUMULATIVE.items()
+        if limit in limits
+    )
+    return f"Run limits changed: {window['limits']} -> {limits}. Remaining: {left or 'n/a'}."
 
 
 def configure_run(
     run_dir: Path, on_usage: Callable[[str, dict[str, Any]], None] | None = None
 ) -> None:
-    if not validate_run(run_dir):
+    """Bind the run's limits and gateway scope for this process.
+
+    Limits are run totals. A gateway pins the first budget it sees for a scope,
+    so each distinct set of limits gets its own scope ("window") and is sent
+    the limit minus what the run had used when the window opened. The window is
+    kept in ``limit-window.json``: unchanged limits reuse it across resumes,
+    changed limits open a new one. It is bookkeeping, not an authorization.
+    """
+    limits = configured_limits()
+    if limits is None:
         _run.set(None)
         return
-    window = _continuation(run_dir)
-    scope = _run_scope(run_dir)
-    usage: dict[str, Any] = {}
-    if window:
-        scope = hashlib.sha256(f"{scope}:{window['id']}".encode()).hexdigest()
-        saved = json.loads((run_dir / "run.json").read_text()).get("governed_usage") or {}
-        if (saved.get("continuation") or {}).get("id") == window["id"]:
-            usage = {key: value for key, value in saved.items() if key != "continuation"}
-    _run.set(GovernedRun(scope, run_dir.name, on_usage, usage, window))
+    used, native = _saved(run_dir)
+    _check(run_dir, limits, used)
+    window = _window(run_dir)
+    if window is None or window["limits"] != limits:
+        window = {"limits": limits, "baseline": used, "native_baseline": native}
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "limit-window.json").write_text(json.dumps(window, indent=2) + "\n")
+    baseline, native_baseline = window["baseline"], window["native_baseline"]
+    budget = dict(limits)
+    for limit, (metric, _env, _flag) in _CUMULATIVE.items():
+        if limit in budget:
+            budget[limit] -= baseline.get(metric, 0)
+    scope = hashlib.sha256(
+        f"{_run_scope(run_dir)}:{json.dumps(window, sort_keys=True)}".encode()
+    ).hexdigest()
+    usage = {key: max(0, value - native_baseline.get(key, 0)) for key, value in native.items()}
+    _run.set(GovernedRun(scope, run_dir.name, budget, on_usage, usage, native_baseline))
 
 
 def prepare_settings(
     model: str, settings: ModelSettings, *, agent_id: str | None = None
 ) -> ModelSettings:
     adapter = next((a for a in _adapters() if a.matches(model)), None)
-    if adapter is None:
+    if adapter is None or configured_limits() is None:
         return settings
-    limits = configured_limits()
     run = _run.get()
-    if run and run.continuation and limits != run.continuation["limits"]:
-        raise RuntimeError("Continuation limits must match the authorization on every call")
-    if limits is None:
-        return settings
     if run is None:
         raise RuntimeError("Governed calls require an active scan scope")
     extra = settings.extra_body
     if extra is not None and not isinstance(extra, dict):
         raise RuntimeError("Governed extra_body must be an object")
     body = dict(cast("dict[str, Any]", extra)) if extra else {}
-    adapter.apply(body, run.scope, agent_id, limits)
+    adapter.apply(body, run.scope, agent_id, run.budget)
     return dataclasses.replace(settings, extra_body=body)
 
 
@@ -210,18 +200,16 @@ def _observe_payload(payload: Any) -> None:
     if snapshot is None:
         return
     previous_requests = run.usage.get("requests", 0)
-    for key, value in snapshot.items():
-        if (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-            and value >= 0
-        ):
-            run.usage[key] = max(run.usage.get(key, 0), value)
+    for key, value in _numbers(snapshot).items():
+        run.usage[key] = max(run.usage.get(key, 0), value)
     if snapshot.get("requests", 0) >= previous_requests:
         run.usage["incomplete"] = bool(snapshot.get("incomplete"))
     if run.on_usage:
-        reported = {**run.usage, **({"continuation": run.continuation} if run.continuation else {})}
+        # The gateway counts per scope; saved usage stays a run total.
+        reported = {
+            key: value if isinstance(value, bool) else value + run.native_baseline.get(key, 0)
+            for key, value in run.usage.items()
+        }
         run.on_usage(run.name, reported)
 
 

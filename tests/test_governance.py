@@ -27,8 +27,9 @@ def governed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         max_prompt_bytes=10000,
     )
     monkeypatch.setattr(governance, "load_settings", lambda: SimpleNamespace(llm=llm))
+    llm.run_dir = tmp_path / "scan"
     token = governance._run.set(None)
-    governance.configure_run(tmp_path / "scan")
+    governance.configure_run(llm.run_dir)
     yield llm
     governance._run.reset(token)
 
@@ -86,150 +87,98 @@ def test_non_devin_models_are_unchanged(_governed: Any) -> None:
     assert governance.prepare_settings("openai/gpt-4.1", settings) is settings
 
 
-def test_partial_limits_fail_closed(_governed: Any) -> None:
+def test_devin_requires_a_cost_limit(_governed: Any) -> None:
     _governed.max_cost = None
+    governance.configure_run(_governed.run_dir)
     with pytest.raises(RuntimeError, match="STRIX_MAX_COST"):
         governance.prepare_settings("devin/claude-opus-5-5-medium", ModelSettings())
 
 
+def _budget(run_dir: Path) -> tuple[str, dict[str, Any]]:
+    governance.configure_run(run_dir)
+    sent = governance.prepare_settings(
+        "devin/claude-sonnet-5-5-medium", ModelSettings(extra_body={"devin_external_tools": True})
+    ).extra_body
+    assert sent
+    return sent["devin_external_session"]["run"], sent["devin_budget"]
+
+
 def test_old_run_cannot_reset_request_usage(_governed: Any, tmp_path: Path) -> None:
     (tmp_path / "run.json").write_text(json.dumps({"llm_usage": {"requests": 11}}))
-    with pytest.raises(RuntimeError, match="saved run"):
+    with pytest.raises(RuntimeError, match=r"STRIX_MAX_REQUESTS.*--resume"):
         governance.configure_run(tmp_path)
 
 
-def test_continuation_preserves_history_and_scope_across_resumes(
-    _governed: Any, tmp_path: Path
-) -> None:
+def test_raising_a_limit_resumes_with_the_remaining_budget(_governed: Any, tmp_path: Path) -> None:
     record = tmp_path / "run.json"
+    scope, budget = _budget(tmp_path)
+    assert budget == {
+        "max_requests": 10,
+        "max_input_tokens": 1000,
+        "max_prompt_bytes": 10000,
+        "max_acu": 1.0,
+    }
+    assert _budget(tmp_path) == (scope, budget)  # ordinary resume: same pinned budget
     saved = json.dumps(
-        {"status": "stopped", "llm_usage": {"requests": 1299, "input_tokens": 206718314}}
+        {
+            "llm_usage": {"requests": 10, "input_tokens": 400},
+            "governed_usage": {"requests": 10, "cost": 0.75},
+        }
     )
     record.write_text(saved)
-    window = governance.authorize_continuation(tmp_path)
-    settings = ModelSettings(extra_body={"devin_external_tools": True})
-    governance.configure_run(tmp_path)
-    first = governance.prepare_settings("devin/claude-sonnet-5-5-medium", settings)
-    governance.configure_run(tmp_path)
-    second = governance.prepare_settings("devin/claude-sonnet-5-5-medium", settings)
-    assert first.extra_body == second.extra_body
-    assert first.extra_body and first.extra_body["devin_budget"]["max_requests"] == 10
-    assert record.read_text() == saved
-    with pytest.raises(FileExistsError):
-        governance.authorize_continuation(tmp_path)
-    assert json.loads((tmp_path / "governance-continuation.json").read_text()) == window
-
-
-@pytest.mark.parametrize("metric,used", [("requests", 1309), ("input_tokens", 206719314)])
-def test_continuation_does_not_rebaseline_after_new_work(
-    _governed: Any, tmp_path: Path, metric: str, used: int
-) -> None:
-    record = tmp_path / "run.json"
-    saved = {"status": "stopped", "llm_usage": {"requests": 1299, "input_tokens": 206718314}}
-    record.write_text(json.dumps(saved))
-    governance.authorize_continuation(tmp_path)
-    saved["llm_usage"][metric] = used
-    record.write_text(json.dumps(saved))
     with pytest.raises(RuntimeError, match="limit reached"):
         governance.configure_run(tmp_path)
+    assert governance.limit_change(tmp_path) is None
+    _governed.max_requests, _governed.max_cost = 30, 2.0
+    assert "Run limits changed" in (governance.limit_change(tmp_path) or "")
+    raised_scope, raised = _budget(tmp_path)
+    assert raised_scope != scope
+    assert raised == {
+        "max_requests": 20,
+        "max_input_tokens": 600,
+        "max_prompt_bytes": 10000,
+        "max_acu": 1.25,
+    }
+    assert _budget(tmp_path) == (raised_scope, raised)
+    assert record.read_text() == saved
+    # Limits can change again, any number of times.
+    _governed.max_requests = 40
+    assert _budget(tmp_path)[1]["max_requests"] == 30
 
 
-def test_continuation_native_accounting_and_acu_stop_survive_resume(
-    _governed: Any, tmp_path: Path
-) -> None:
+def test_gateway_usage_stays_a_run_total_across_windows(_governed: Any, tmp_path: Path) -> None:
     record = tmp_path / "run.json"
-    saved = {
-        "status": "stopped",
-        "llm_usage": {"requests": 1299, "input_tokens": 206718314},
-        "governed_usage": {"requests": 1299, "cost": 493.0},
+    saved: dict[str, Any] = {
+        "llm_usage": {"requests": 5},
+        "governed_usage": {"requests": 5, "cost": 0.5},
     }
     record.write_text(json.dumps(saved))
-    governance.authorize_continuation(tmp_path)
+    _governed.max_cost = 2.0
     observed: list[dict[str, Any]] = []
     governance.configure_run(tmp_path, on_usage=lambda _name, usage: observed.append(usage))
     governance._observe_payload({"usage": {"devin": {"requests": 1, "acuCost": 0.3}}})
-    assert observed[-1]["cost"] == 0.3
+    assert (observed[-1]["requests"], observed[-1]["cost"]) == (6, 0.8)
     saved["governed_usage"] = observed[-1]
     record.write_text(json.dumps(saved))
-    governance.configure_run(tmp_path)
-    governance._observe_payload({"usage": {"devin": {"requests": 2, "acuCost": 1.0}}})
-    run = governance._run.get()
-    assert run is not None
-    saved["governed_usage"] = {**run.usage, "continuation": observed[-1]["continuation"]}
+    governance.configure_run(tmp_path, on_usage=lambda _name, usage: observed.append(usage))
+    governance._observe_payload({"usage": {"devin": {"requests": 2, "acuCost": 1.6}}})
+    assert (observed[-1]["requests"], observed[-1]["cost"]) == (7, 2.1)
+    saved["governed_usage"] = observed[-1]
     record.write_text(json.dumps(saved))
-    with pytest.raises(RuntimeError, match="max_cost"):
-        governance.configure_run(tmp_path)
-    window = json.loads((tmp_path / "governance-continuation.json").read_text())
-    assert window["previous_usage"]["cost"] == 493.0
-
-
-@pytest.mark.parametrize("mutation", ["limits", "disabled", "rollback", "incomplete"])
-def test_continuation_rejects_unsafe_resume(_governed: Any, tmp_path: Path, mutation: str) -> None:
-    record = tmp_path / "run.json"
-    saved: dict[str, Any] = {
-        "status": "stopped",
-        "llm_usage": {"requests": 1299, "input_tokens": 206718314},
-    }
-    record.write_text(json.dumps(saved))
-    window = governance.authorize_continuation(tmp_path)
-    if mutation == "limits":
-        _governed.max_requests = 20
-    elif mutation == "disabled":
-        for key in vars(_governed):
-            setattr(_governed, key, None)
-    elif mutation == "rollback":
-        saved["llm_usage"]["requests"] = 0
-    else:
-        saved["governed_usage"] = {
-            "requests": 1,
-            "incomplete": True,
-            "continuation": {"id": window["id"]},
-        }
-    record.write_text(json.dumps(saved))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="STRIX_MAX_COST"):
         governance.configure_run(tmp_path)
 
 
-@pytest.mark.parametrize("disable", [False, True])
-def test_continuation_rejects_runtime_limit_changes(
-    _governed: Any, tmp_path: Path, disable: bool
-) -> None:
-    (tmp_path / "run.json").write_text(
-        json.dumps({"status": "stopped", "llm_usage": {"requests": 1299}})
-    )
-    governance.authorize_continuation(tmp_path)
-    governance.configure_run(tmp_path)
-    if disable:
-        for key in vars(_governed):
-            setattr(_governed, key, None)
-    else:
-        _governed.max_cost = 100
-    with pytest.raises(RuntimeError, match="authorization"):
-        governance.prepare_settings(
-            "devin/claude-sonnet-5-5-medium",
-            ModelSettings(extra_body={"devin_external_tools": True}),
-        )
-
-
-def test_continuation_is_bound_to_its_run(_governed: Any, tmp_path: Path) -> None:
-    (tmp_path / "run.json").write_text(
-        json.dumps({"status": "stopped", "llm_usage": {"requests": 1299}})
-    )
-    window = governance.authorize_continuation(tmp_path)
-    window["run_scope"] = "another-run"
-    (tmp_path / "governance-continuation.json").write_text(json.dumps(window))
-    with pytest.raises(RuntimeError, match="authorization"):
-        governance.configure_run(tmp_path)
-
-
-def test_continuation_cannot_be_authorized_for_a_running_scan(
+def test_limits_are_independent_and_old_authorizations_are_ignored(
     _governed: Any, tmp_path: Path
 ) -> None:
-    (tmp_path / "run.json").write_text(
-        json.dumps({"status": "running", "llm_usage": {"requests": 1299}})
-    )
-    with pytest.raises(RuntimeError, match="stopped"):
-        governance.authorize_continuation(tmp_path)
+    (tmp_path / "governance-continuation.json").write_text("{}")
+    (tmp_path / "run.json").write_text(json.dumps({"llm_usage": {"requests": 9999}}))
+    _governed.max_requests = _governed.max_input_tokens = _governed.max_prompt_bytes = None
+    assert _budget(tmp_path)[1] == {"max_acu": 1.0}
+    for key in vars(_governed):
+        setattr(_governed, key, None)
+    assert governance.validate_run(tmp_path) is False
 
 
 class Chunks(httpx.AsyncByteStream):

@@ -424,10 +424,12 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     """
     set_scan_phase("preflight")
     if resume := getattr(args, "resume", None):
-        from strix.llm.governance import validate_run
+        from strix.llm.governance import limit_change, validate_run
 
         try:
             validate_run(run_dir_for(resume))
+            if note := limit_change(run_dir_for(resume)):
+                Console().print(note, style="dim", markup=False)
         except (RuntimeError, ValueError) as exc:
             report_error("usage_check_failed", exc)
             _print_error_panel("USAGE LIMIT CHECK FAILED", str(exc))
